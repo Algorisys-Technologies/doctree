@@ -1,24 +1,25 @@
 /**
- * Block editor engine: framework-agnostic, built on ProseMirror (Phase 1).
+ * Block editor engine: framework-agnostic, built on ProseMirror.
  *
  * This package must not import anything from Doctree: it is meant to move into
- * zen-ui. Apps plug in their own block types, mentions and storage.
+ * zen-ui. Apps plug in their own block items, mentions and storage.
+ * The Yjs adapter is a separate entry point: `@doctree/block-editor-core/yjs`.
  */
+export { schema, BLOCK_TYPES, TEXT_BLOCKS, MAX_INDENT, isTextBlock, type BlockType } from "./schema";
+export * from "./structure";
+export * from "./commands";
+export { idsPlugin, assignIds, type IdGenerator } from "./ids";
+export { decorationsPlugin, type PlaceholderMessages } from "./decorations";
+export { blockInputRules } from "./inputrules";
+export { blockKeymap } from "./keymap";
+export { blockNodeViews, type NodeViewMessages } from "./nodeviews";
+export { slashPlugin, slashKey, closeSlash, removeSlashText, openSlash, type SlashState, type SlashOptions } from "./slash";
+export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
+export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
+export { jsonAdapter, type JSONDoc } from "./adapters/json";
+export type { StorageAdapter } from "./adapters/types";
 
-/** Where the document lives. Adapters: `yjs` (collaborative) and `json` (plain). */
-export interface StorageAdapter {
-  readonly kind: string;
-}
-
-/** A block type the editor can show and insert (from the slash menu, markdown shortcuts, paste). */
-export interface BlockSpec {
-  /** Unique type name, e.g. "paragraph", "heading", "todo". */
-  type: string;
-  /** Words the slash menu matches on. */
-  keywords?: string[];
-}
-
-/** Inline mentions (pages, people, dates…) are supplied by the app. */
+/** Inline mentions (pages, people, dates…) are supplied by the app. Phase 1b. */
 export interface MentionProvider {
   trigger: string;
   search(query: string): Promise<Array<{ id: string; label: string }>>;

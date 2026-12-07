@@ -1,0 +1,95 @@
+import { dropCursor } from "prosemirror-dropcursor";
+import { gapCursor } from "prosemirror-gapcursor";
+import { EditorState, type Plugin } from "prosemirror-state";
+import { EditorView } from "prosemirror-view";
+import type { StorageAdapter } from "./adapters/types";
+import type { BlockItem } from "./blocks";
+import { decorationsPlugin, type PlaceholderMessages } from "./decorations";
+import { idsPlugin, type IdGenerator } from "./ids";
+import { blockInputRules } from "./inputrules";
+import { blockKeymap } from "./keymap";
+import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
+import { schema } from "./schema";
+import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
+
+export interface EditorMessages extends PlaceholderMessages, NodeViewMessages {}
+
+export const defaultMessages: EditorMessages = {
+  empty: "Type '/' for commands",
+  heading: (level) => `Heading ${level}`,
+  list: "List",
+  quote: "Quote",
+  toggleOpen: "Expand",
+  toggleClose: "Collapse",
+  todoCheck: "Done",
+};
+
+export interface BlockEditorOptions {
+  adapter: StorageAdapter;
+  messages?: Partial<EditorMessages>;
+  slash?: SlashOptions;
+  /** Extra ProseMirror plugins, placed before the editor's own. */
+  plugins?: Plugin[];
+  editable?: boolean;
+  generateId?: IdGenerator;
+  /** Called after every transaction is applied. */
+  onUpdate?: (view: EditorView) => void;
+}
+
+export interface BlockEditor {
+  view: EditorView;
+  /** Run a menu item: remove the "/query" text (if a slash command is open), then its command. */
+  runItem(item: BlockItem): void;
+  setEditable(editable: boolean): void;
+  destroy(): void;
+}
+
+/** Mount a block editor in `mount`. Framework bindings wrap this. */
+export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions): BlockEditor {
+  const messages = { ...defaultMessages, ...opts.messages };
+  let editable = opts.editable ?? true;
+  const adapter = opts.adapter;
+
+  const plugins: Plugin[] = [
+    ...(opts.plugins ?? []),
+    slashPlugin(opts.slash),
+    blockInputRules(),
+    ...blockKeymap(adapter.undo, adapter.redo),
+    ...adapter.plugins(schema),
+    idsPlugin({ generate: opts.generateId, skip: adapter.isRemote?.bind(adapter) }),
+    decorationsPlugin(messages),
+    dropCursor({ class: "zbe-drop-cursor" }),
+    gapCursor(),
+  ];
+
+  const doc = adapter.initialDoc(schema) ?? schema.node("doc", null, [schema.nodes.paragraph!.create()]);
+  const view = new EditorView(mount, {
+    state: EditorState.create({ schema, doc, plugins }),
+    nodeViews: blockNodeViews(messages),
+    editable: () => editable,
+    attributes: { class: "zbe-editor", spellcheck: "true" },
+    // `this`, not `view`: plugins (y-prosemirror) dispatch while the view is still being constructed.
+    dispatchTransaction(this: EditorView, tr) {
+      this.updateState(this.state.apply(tr));
+      opts.onUpdate?.(this);
+    },
+  });
+
+  return {
+    view,
+    runItem(item) {
+      const tr = removeSlashText(view.state);
+      if (tr) view.dispatch(tr);
+      item.command(view.state, view.dispatch, view);
+      view.focus();
+    },
+    setEditable(next) {
+      editable = next;
+      view.setProps({});
+    },
+    destroy() {
+      view.destroy();
+      adapter.destroy?.();
+    },
+  };
+}

@@ -3,7 +3,7 @@
 A local-first workspace for pages, documents and databases. It runs on the web, the
 desktop and mobile.
 
-> **Status:** Phase 0 (skeleton). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
+> **Status:** Phase 1 (local-first pages and the block editor; no server sync yet). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
 > design and the phases.
 
 ## Stack
@@ -45,7 +45,7 @@ bun run dev:desktop                  # the same UI in the Tauri desktop shell
 DATABASE_URL=postgres://doctree:doctree@127.0.0.1:54329/doctree cargo run -p doctree-server
 
 cargo test --workspace               # Rust tests
-bun run check && bun test packages   # TypeScript types + tests
+bun run check && bun run test   # TypeScript types + tests
 ```
 
 ## Licence

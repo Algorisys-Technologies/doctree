@@ -1,0 +1,131 @@
+/*
+ * Block editor styles. Colours use zen-ui's --zen-* tokens with fallbacks, so the
+ * editor follows zen-ui themes and still works without zen-ui.
+ */
+.zbe-editor {
+  --zbe-fg: var(--zen-color-foreground, #1f2328);
+  --zbe-muted: var(--zen-color-muted-fg, #6b7280);
+  --zbe-border: var(--zen-color-border, #e5e7eb);
+  --zbe-soft: var(--zen-color-muted, #f3f4f6);
+  --zbe-accent: var(--zen-color-primary, #2563eb);
+  --zbe-step: 1.625rem;           /* one indent level */
+  --zbe-marker: 1.625rem;         /* width of a bullet / checkbox / arrow */
+  outline: none;
+  color: var(--zbe-fg);
+  font-size: 1rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  padding-bottom: 30vh;           /* room to click below the last block */
+}
+
+.zbe-block {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin: 2px 0;
+  padding: 3px 2px 3px calc(var(--zbe-indent, 0) * var(--zbe-step));
+  border-radius: 4px;
+}
+.zbe-block.zbe-hidden { display: none; }
+.zbe-content { flex: 1; min-width: 0; margin: 0; position: relative; }
+.zbe-content[data-placeholder]::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  pointer-events: none;
+  color: var(--zbe-muted);
+  opacity: 0.7;
+}
+
+.zbe-marker {
+  flex: none;
+  width: var(--zbe-marker);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 1.6em;
+  user-select: none;
+}
+
+/* Headings */
+.zbe-heading h1.zbe-content { font-size: 1.875em; font-weight: 700; line-height: 1.3; margin-top: 0.6em; }
+.zbe-heading h2.zbe-content { font-size: 1.5em; font-weight: 650; line-height: 1.3; margin-top: 0.5em; }
+.zbe-heading h3.zbe-content { font-size: 1.25em; font-weight: 600; line-height: 1.3; margin-top: 0.4em; }
+
+/* Lists */
+.zbe-bullet > .zbe-marker::before { content: "•"; font-size: 1.3em; line-height: 1; }
+.zbe-bullet[data-indent="1"] > .zbe-marker::before,
+.zbe-bullet[data-indent="4"] > .zbe-marker::before,
+.zbe-bullet[data-indent="7"] > .zbe-marker::before { content: "◦"; }
+.zbe-bullet[data-indent="2"] > .zbe-marker::before,
+.zbe-bullet[data-indent="5"] > .zbe-marker::before,
+.zbe-bullet[data-indent="8"] > .zbe-marker::before { content: "▪"; font-size: 0.9em; }
+.zbe-numbered > .zbe-marker::before { content: attr(data-ordinal) "."; }
+.zbe-numbered > .zbe-marker { justify-content: flex-end; padding-right: 0.4em; font-variant-numeric: tabular-nums; }
+
+/* To-do */
+.zbe-todo input[type="checkbox"] { width: 1em; height: 1em; margin: 0; cursor: pointer; accent-color: var(--zbe-accent); }
+.zbe-todo[data-checked="true"] > .zbe-content { color: var(--zbe-muted); text-decoration: line-through; }
+
+/* Toggle */
+.zbe-toggle-btn {
+  all: unset;
+  cursor: pointer;
+  width: 1.3em;
+  height: 1.3em;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+}
+.zbe-toggle-btn:hover { background: var(--zbe-soft); }
+.zbe-toggle-btn::before {
+  content: "";
+  border-style: solid;
+  border-width: 0.32em 0 0.32em 0.5em;
+  border-color: transparent transparent transparent currentColor;
+  transition: transform 120ms ease;
+}
+.zbe-toggle[data-open="true"] .zbe-toggle-btn::before { transform: rotate(90deg); }
+
+/* Quote and callout */
+.zbe-quote > .zbe-content { border-left: 3px solid currentColor; padding-left: 0.9em; }
+.zbe-callout {
+  background: var(--zbe-soft);
+  padding-top: 12px;
+  padding-bottom: 12px;
+  margin-left: calc(var(--zbe-indent, 0) * var(--zbe-step));
+  padding-left: 8px;
+}
+.zbe-callout > .zbe-marker { font-size: 1.15em; }
+
+/* Code */
+.zbe-code {
+  display: block;
+  margin-left: calc(var(--zbe-indent, 0) * var(--zbe-step));
+  padding: 14px 16px;
+  background: var(--zbe-soft);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+.zbe-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+  background: var(--zbe-soft);
+  color: var(--zen-color-error, #c2410c);
+}
+
+/* Divider and image */
+.zbe-divider { padding-top: 8px; padding-bottom: 8px; }
+.zbe-divider hr { flex: 1; border: none; border-top: 1px solid var(--zbe-border); margin: 0; }
+.zbe-image { margin-left: calc(var(--zbe-indent, 0) * var(--zbe-step)); }
+.zbe-image img { max-width: 100%; border-radius: 4px; }
+.zbe-editor .ProseMirror-selectednode { outline: 2px solid var(--zbe-accent); outline-offset: 2px; }
+
+.zbe-editor a { color: var(--zbe-accent); text-decoration: underline; text-underline-offset: 2px; }
+.zbe-drop-cursor { background: var(--zbe-accent); }

@@ -52,4 +52,18 @@ describe("Folder", () => {
     expect(names(f1)).toEqual(["A1", "B2"]);
     expect(names(f2)).toEqual(["A1", "B2"]);
   });
+
+  test("removeForever deletes the subtree and reports its ids", () => {
+    const f = new Folder(new Y.Doc(), ROOT);
+    const a = f.addPage(ROOT, { name: "A", kind: "document" }, "u");
+    const b = f.addPage(a, { name: "B", kind: "document" }, "u");
+    f.addPage(ROOT, { name: "C", kind: "document" }, "u");
+    f.moveToTrash(a, "u");
+    expect(f.trashed().map((p) => p.name)).toEqual(["A"]);
+    expect(f.isTrashed(b)).toBe(true);
+    expect(f.removeForever(a).sort()).toEqual([a, b].sort());
+    expect(f.meta(b)).toBeUndefined();
+    expect(f.trashed()).toEqual([]);
+    expect(names(f)).toEqual(["C"]);
+  });
 });

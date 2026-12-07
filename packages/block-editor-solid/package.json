@@ -5,8 +5,23 @@
   "type": "module",
   "license": "UNLICENSED",
   "description": "Solid binding of the block editor. Destined for zen-ui: no Doctree imports.",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": {"@doctree/block-editor-core": "workspace:*"},
-  "peerDependencies": {"solid-js": "^1.9.0"},
-  "devDependencies": {"solid-js": "1.9.20"}
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "@doctree/block-editor-core": "workspace:*",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.44.1"
+  },
+  "peerDependencies": {
+    "@algorisys/zen-ui-solid": "14.2.3",
+    "solid-js": "^1.9.0"
+  },
+  "devDependencies": {
+    "@algorisys/zen-ui-solid": "14.2.3",
+    "solid-js": "1.9.20"
+  }
 }

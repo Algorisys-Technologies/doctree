@@ -1,10 +1,27 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "dist-types", "types": ["vite/client"] },
-  "include": ["src"],
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist-types",
+    "types": [
+      "vite/client"
+    ]
+  },
+  "include": [
+    "src"
+  ],
   "references": [
-    { "path": "../../packages/doctree-model" },
-    { "path": "../../packages/doctree-sync" },
-    { "path": "../../packages/block-editor-solid" }
+    {
+      "path": "../../packages/doctree-model"
+    },
+    {
+      "path": "../../packages/doctree-sync"
+    },
+    {
+      "path": "../../packages/block-editor-core"
+    },
+    {
+      "path": "../../packages/block-editor-solid"
+    }
   ]
 }

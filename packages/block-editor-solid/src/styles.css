@@ -1,0 +1,114 @@
+/* Solid binding UI: handle, slash menu, format toolbar. Core block styles come from the core package. */
+@import "@doctree/block-editor-core/styles.css";
+
+.zbe-wrap { position: relative; }
+.zbe-host { position: relative; }
+
+.zbe-handle {
+  position: absolute;
+  transform: translate(calc(-100% - 4px), -50%);
+  gap: 2px;
+  align-items: center;
+  z-index: 2;
+}
+.zbe-handle-btn {
+  all: unset;
+  width: 22px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--zen-color-muted-fg, #6b7280);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+}
+.zbe-handle-btn:hover { background: var(--zen-color-muted, #f3f4f6); }
+.zbe-grip { cursor: grab; font-size: 12px; letter-spacing: -2px; -webkit-user-drag: element; user-select: none; }
+.zbe-handle-btn:focus-visible { outline: 2px solid var(--zen-color-ring, #2563eb); }
+.zbe-menu-icon { display: inline-block; width: 1.75em; color: var(--zen-color-muted-fg, #6b7280); }
+
+.zbe-slash {
+  position: fixed;
+  z-index: 50;
+  width: 280px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--zen-color-border, #e5e7eb);
+  background: var(--zen-color-background, #fff);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+  font-size: 14px;
+}
+.zbe-slash-group {
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--zen-color-muted-fg, #6b7280);
+}
+.zbe-slash-item { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.zbe-slash-item[aria-selected="true"] { background: var(--zen-color-muted, #f3f4f6); }
+.zbe-slash-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--zen-color-border, #e5e7eb);
+  border-radius: 6px;
+  background: var(--zen-color-background, #fff);
+  font-size: 13px;
+  font-weight: 600;
+}
+.zbe-slash-text { display: flex; flex-direction: column; }
+.zbe-slash-desc { font-size: 12px; color: var(--zen-color-muted-fg, #6b7280); }
+.zbe-slash-empty { padding: 8px; color: var(--zen-color-muted-fg, #6b7280); }
+
+.zbe-toolbar {
+  position: fixed;
+  z-index: 50;
+  transform: translate(-50%, -100%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--zen-color-border, #e5e7eb);
+  background: var(--zen-color-background, #fff);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.12);
+}
+.zbe-fmt {
+  all: unset;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--zen-color-foreground, #1f2328);
+}
+.zbe-fmt:hover { background: var(--zen-color-muted, #f3f4f6); }
+.zbe-fmt[aria-pressed="true"] { color: var(--zen-color-primary, #2563eb); }
+.zbe-fmt-bold { font-weight: 700; }
+.zbe-fmt-italic { font-style: italic; }
+.zbe-fmt-underline { text-decoration: underline; }
+.zbe-fmt-strike { text-decoration: line-through; }
+.zbe-fmt-code { font-family: ui-monospace, monospace; font-size: 11px; }
+.zbe-toolbar-sep { width: 1px; height: 18px; background: var(--zen-color-border, #e5e7eb); margin: 0 2px; }
+.zbe-link-input {
+  width: 240px;
+  height: 26px;
+  border: none;
+  outline: none;
+  padding: 0 6px;
+  font-size: 13px;
+  background: transparent;
+  color: inherit;
+}

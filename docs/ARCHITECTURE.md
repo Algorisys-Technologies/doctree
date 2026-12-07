@@ -100,11 +100,21 @@ It is designed to be reusable and to move into zen-ui later. Rules:
   binding is separate, it uses UnoCSS tokens, `cn`, Kobalte popovers and menus,
   and `messages` for text.
 - **Engine: ProseMirror** (MIT). It solves contenteditable, IME, selection and
-  clipboard, which are the hard parts. We define a Notion-style block schema on
-  top of it: every top-level node is a block with an id, block attributes and
-  optional nested children.
+  clipboard, which are the hard parts.
+- **Flat block model.** The document is a flat list of blocks; nesting is an
+  `indent` attribute, and a block's children are the blocks right after it with
+  a deeper indent. Every block has a stable `id`. This keeps splitting, joining,
+  collaborative merging and drag-and-drop simple; the tree (list numbering,
+  collapsed toggles, "move with children") is derived in `structure.ts`.
+  Rules: a block is at most one level deeper than the block above it; indent,
+  outdent, move, delete and duplicate act on a block together with its children;
+  a moved block takes the indent of the block it lands before.
 - **Storage adapters:** `yjs` (via y-prosemirror; this is what Doctree uses, and it
   gives collaborative editing and remote cursors) and `json` (for plain zen-ui use).
+- **Layers:** `block-editor-core` is plain TypeScript and DOM (schema, commands,
+  keymap, markdown shortcuts, slash-menu state, node views, `createBlockEditor`).
+  `block-editor-solid` adds the UI: slash menu, block handle (+, drag, menu) and
+  the formatting toolbar.
 - Our own work in the editor: the block schema, slash menu, block handles
   (+ and drag), turn-into, markdown shortcuts, paste parsing, inline mentions,
   and block types (lists, todo, toggle, callout, quote, code, math, image/file,

@@ -119,6 +119,53 @@ export class Folder {
     this.trash.delete(id);
   }
 
+  /** A page and every page under it, depth first. */
+  subtree(id: string): string[] {
+    const out = [id];
+    for (const child of this.children.get(id)?.toArray() ?? []) out.push(...this.subtree(child));
+    return out;
+  }
+
+  /** Pages in the trash, most recently deleted first. */
+  trashed(): Array<PageMeta & { deletedAt: number }> {
+    const out: Array<PageMeta & { deletedAt: number }> = [];
+    for (const [id, info] of this.trash) {
+      const m = this.meta(id);
+      if (m) out.push({ ...m, deletedAt: info.deletedAt });
+    }
+    return out.sort((a, b) => b.deletedAt - a.deletedAt);
+  }
+
+  /** True when the page or one of its ancestors is in the trash. */
+  isTrashed(id: string): boolean {
+    for (let p: string | undefined = id; p !== undefined; p = this.parentOf(p)) {
+      if (this.trash.has(p)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Delete a page and its subtree for good. Returns the removed page ids, so the
+   * caller can delete their documents too.
+   */
+  removeForever(id: string): string[] {
+    const ids = this.subtree(id);
+    this.doc.transact(() => {
+      const parent = this.parentOf(id);
+      if (parent !== undefined) {
+        const list = this.children.get(parent)!;
+        const i = list.toArray().indexOf(id);
+        if (i >= 0) list.delete(i, 1);
+      }
+      for (const x of ids) {
+        this.pages.delete(x);
+        this.children.delete(x);
+        this.trash.delete(x);
+      }
+    });
+    return ids;
+  }
+
   meta(id: string): PageMeta | undefined {
     const p = this.pages.get(id);
     if (!p) return undefined;

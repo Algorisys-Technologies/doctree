@@ -5,6 +5,14 @@
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "description": "Doctree's sync engine, storage adapters and API client",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": {"@doctree/model": "workspace:*", "yjs": "13.6.33"}
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@doctree/model": "workspace:*",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.2.9"
+  }
 }
