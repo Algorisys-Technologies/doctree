@@ -232,3 +232,29 @@ tr:hover .dt-open-row { display: inline-block; }
 .dt-prop-input { font: inherit; width: 100%; padding: 4px 6px; border: 1px solid transparent; border-radius: 4px; background: none; color: inherit; }
 .dt-prop-input:hover, .dt-prop-input:focus { border-color: var(--zen-color-border); }
 .dt-row-body { border-top: 1px solid var(--zen-color-border); padding-top: 12px; }
+.dt-small { font-size: 0.8125rem; }
+.dt-board-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.dt-board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 12px; align-items: flex-start; }
+.dt-board-col {
+  flex: 0 0 264px; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 8px;
+  background: color-mix(in srgb, var(--zen-color-muted) 60%, transparent); border: 1px dashed transparent;
+}
+.dt-board-col[data-over] { border-color: var(--zen-color-primary); }
+.dt-board-col-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 4px; }
+.dt-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; min-height: 8px; }
+.dt-card {
+  position: relative; background: var(--zen-color-background); border: 1px solid var(--zen-color-border);
+  border-radius: 6px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+.dt-card[data-dragging] { opacity: 0.4; }
+.dt-card-open {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 8px 28px 8px 10px; text-align: left;
+  background: none; border: 0; font: inherit; color: inherit; cursor: pointer;
+}
+.dt-card-title { font-weight: 500; font-size: 0.875rem; }
+.dt-card-value { font-size: 0.8125rem; color: var(--zen-color-muted-fg); }
+.dt-card-menu { position: absolute; top: 4px; right: 4px; opacity: 0; }
+.dt-card:hover .dt-card-menu, .dt-card-menu:focus-visible, .dt-card-menu[data-expanded] { opacity: 1; }
+.dt-new-card { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: none; border: 0; font: inherit; font-size: 0.8125rem; color: var(--zen-color-muted-fg); cursor: pointer; border-radius: 4px; }
+.dt-new-card:hover { background: var(--zen-color-muted); }
+.dt-board-col-head > .dt-muted:first-child { font-size: 0.8125rem; }

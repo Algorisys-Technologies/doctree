@@ -1,8 +1,9 @@
 import { For, Show, createMemo, createResource, createSignal } from "solid-js";
-import { Button, Icon } from "@algorisys/zen-ui-solid";
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon } from "@algorisys/zen-ui-solid";
 import { PageHeader } from "../PageHeader";
 import { useDocVersion } from "../reactive";
 import type { Workspace } from "../workspace";
+import { Board } from "./Board";
 import { Grid } from "./Grid";
 import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
@@ -100,21 +101,26 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                             onClick={() => setChosen(id)}
                             onDblClick={() => !readOnly() && setRenaming(id)}
                           >
-                            <Icon name="menu" size={13} />
+                            <Icon name={db.view(id)?.layout === "board" ? "chart" : "menu"} size={13} />
                             {(open.version(), db.view(id)?.name || "Untitled")}
                           </button>
                         </Show>
                       )}
                     </For>
                     <Show when={!readOnly()}>
-                      <button
-                        type="button"
-                        class="dt-icon-btn"
-                        aria-label="Add a view"
-                        onClick={() => setChosen(db.addView(`Grid ${views().length + 1}`, "grid"))}
-                      >
-                        <Icon name="plus" size={14} />
-                      </button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger class="dt-icon-btn" aria-label="Add a view">
+                          <Icon name="plus" size={14} />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent>
+                          <DropdownMenuItem onSelect={() => setChosen(db.addView(`Grid ${views().length + 1}`, "grid"))}>
+                            <Icon name="menu" size={14} /> Grid
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setChosen(db.addView(`Board ${views().length + 1}`, "board"))}>
+                            <Icon name="chart" size={14} /> Board
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                       <Show when={views().length > 1}>
                         <button type="button" class="dt-icon-btn" aria-label="Delete this view" onClick={() => db.deleteView(v())}>
                           <Icon name="trash" size={14} />
@@ -133,8 +139,22 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                   <Show when={v()} keyed>
                     {(id) => (
                       <>
-                        <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
-                        <RowSheet ws={props.ws} open={open} viewId={id} rowId={openRow()} readOnly={readOnly()} onClose={() => setOpenRow(null)} />
+                        <Show
+                          when={(open.version(), db.view(id)?.layout === "board")}
+                          fallback={
+                            <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
+                          }
+                        >
+                          <Board ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                        </Show>
+                        <RowSheet
+                          ws={props.ws}
+                          open={open}
+                          viewId={id}
+                          rowId={openRow()}
+                          readOnly={readOnly()}
+                          onClose={() => setOpenRow(null)}
+                        />
                       </>
                     )}
                   </Show>

@@ -15,7 +15,7 @@ import { CheckboxCell, DateCell, LinkText, OptionCell, formatDate } from "./cell
 import { FieldMenu } from "./FieldMenu";
 import type { OpenDatabase } from "./useDatabase";
 
-interface GridRow {
+export interface GridRow {
   id: string;
   cells: Record<string, CellValue>;
 }

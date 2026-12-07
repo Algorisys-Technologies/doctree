@@ -108,7 +108,10 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
 - A row opens as a page in a side sheet: its title, every field as a property,
   and a body of blocks in a document doc whose id is `uuidv5("body", rowId)`,
   so every device finds the same body without asking.
-- Not yet: board and calendar views, the other field types, and
+- Board views group rows by a select field, one column per choice plus "No
+  value". Dragging a card (or "Move to…" from its menu, for keyboards) sets
+  the field and the view's row order.
+- Not yet: calendar views, the other field types, and
   sharing databases with guests (the server lets guests open documents only).
 
 ## Block editor (`packages/block-editor-*`)
@@ -303,8 +306,8 @@ One protocol, with no Redis dependency. Schema:
    with per-page sharing. Tabs share one connection. Password reset is covered
    by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
-   their cell editors, sorts and filters, several views, row pages. To do:
-   groups, board, calendar, inline databases in documents, guests on databases,
+   their cell editors, sorts and filters, several views, row pages, boards. To do:
+   grouped grids, calendar, inline databases in documents, guests on databases,
    then relation, rollup and formula.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
