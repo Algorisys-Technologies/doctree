@@ -333,3 +333,8 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
 .dt-find-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-find-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted-foreground, #777); text-align: right; }
 .dt-space-title svg { margin-left: 4px; vertical-align: -1px; }
+.dt-find [cmdk-group-heading] { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--zen-color-muted-fg); }
+.dt-find-text { align-items: flex-start; }
+.dt-find-body { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.dt-find-snippet { font-size: 12px; color: var(--zen-color-muted-fg); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.dt-find-snippet mark { background: color-mix(in srgb, var(--zen-color-primary, #f5c542) 22%, transparent); color: var(--zen-color-foreground); border-radius: 2px; padding: 0 1px; }

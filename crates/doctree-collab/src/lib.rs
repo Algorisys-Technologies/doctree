@@ -6,8 +6,10 @@
 
 mod awareness;
 mod shared;
+mod text;
 pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
 pub use shared::{SharedPage, SharedView, database_rows, shared_view};
+pub use text::plain_text;
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;

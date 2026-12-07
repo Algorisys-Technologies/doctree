@@ -19,6 +19,17 @@ pub fn spawn(db: PgPool) {
             if let Err(err) = run_once(&db, MAX_PENDING, IDLE_SECS).await {
                 tracing::warn!("compaction pass failed: {err}");
             }
+            // Then the search text of pages that changed (and of those never indexed).
+            loop {
+                match crate::search::index_pass(&db).await {
+                    Ok(n) if n > 0 => continue,
+                    Ok(_) => break,
+                    Err(err) => {
+                        tracing::warn!("search indexing failed: {err}");
+                        break;
+                    }
+                }
+            }
         }
     });
 }

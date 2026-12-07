@@ -323,6 +323,16 @@ export class Session {
     return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/access?${q}`, { method: "DELETE" });
   }
 
+  /** Pages whose text matches, best first; in each snippet matches are between \u0002 and \u0003. */
+  search(workspaceId: string, q: string, signal?: AbortSignal) {
+    return this.authed<{ hits: Array<{ oid: string; snippet: string }> }>(
+      `/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(q)}`,
+      {
+        signal,
+      },
+    );
+  }
+
   /** Make pages private to me, or the workspace's again (databases take their rows along). */
   setPrivacy(workspaceId: string, docs: Array<{ oid: string; kind: "document" | "database" }>, isPrivate: boolean) {
     return this.authed<{ changed: number }>(`/api/workspaces/${workspaceId}/docs/privacy`, {

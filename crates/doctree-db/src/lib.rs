@@ -849,3 +849,68 @@ pub async fn workspace_file_bytes(pool: &PgPool, workspace: Uuid) -> sqlx::Resul
             .await?;
     Ok(n.unwrap_or(0))
 }
+
+/// Page docs whose indexed text is missing or older than their state.
+pub async fn stale_texts(pool: &PgPool, limit: i64) -> sqlx::Result<Vec<(Uuid, Uuid, Vec<u8>)>> {
+    sqlx::query_as(
+        "SELECT c.oid, c.workspace_id, c.state FROM collab c
+         LEFT JOIN collab_text t ON t.oid = c.oid
+         WHERE c.kind = 'document' AND c.deleted_at IS NULL
+           AND (t.oid IS NULL OR t.updated_at < c.updated_at)
+         ORDER BY c.updated_at
+         LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Store a page's plain text for search.
+pub async fn set_text(pool: &PgPool, oid: Uuid, workspace: Uuid, body: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO collab_text (oid, workspace_id, body) VALUES ($1, $2, $3)
+         ON CONFLICT (oid) DO UPDATE SET body = EXCLUDED.body, updated_at = now()",
+    )
+    .bind(oid)
+    .bind(workspace)
+    .bind(body)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
+pub struct SearchHit {
+    pub oid: Uuid,
+    /// A bit of the text around the match, with matches between `\u{2}` and `\u{3}`.
+    pub snippet: String,
+}
+
+/// Pages of a workspace whose text matches `tsquery` (in `to_tsquery` syntax),
+/// best first, leaving out pages private to someone else.
+pub async fn search(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    tsquery: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<SearchHit>> {
+    sqlx::query_as(
+        "SELECT t.oid,
+                ts_headline('simple', t.body, q,
+                  'StartSel=\u{2}, StopSel=\u{3}, MaxWords=24, MinWords=8, MaxFragments=1, FragmentDelimiter= … ') AS snippet
+         FROM collab_text t
+         JOIN collab c ON c.oid = t.oid, to_tsquery('simple', $3) q
+         WHERE t.workspace_id = $1 AND c.deleted_at IS NULL
+           AND (c.owner_id IS NULL OR c.owner_id = $2)
+           AND t.tsv @@ q
+         ORDER BY ts_rank(t.tsv, q) DESC
+         LIMIT $4",
+    )
+    .bind(workspace)
+    .bind(user)
+    .bind(tsquery)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}

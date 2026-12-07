@@ -9,6 +9,7 @@ pub mod hub;
 pub mod mail;
 pub mod private;
 pub mod ratelimit;
+pub mod search;
 pub mod sync;
 pub mod workspaces;
 
@@ -108,6 +109,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
             post(workspaces::delete_docs),
         )
         .route("/workspaces/{id}/docs/privacy", post(private::set_privacy))
+        .route("/workspaces/{id}/search", get(search::search))
         .route(
             "/workspaces/{id}/files",
             post(files::upload).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE_BYTES)),

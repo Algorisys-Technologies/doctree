@@ -250,7 +250,11 @@ async fn sign_up_sync_and_collaborate() {
         &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
     );
     let pages = folder.get_or_insert_map("pages");
-    assert_eq!(pages.len(&folder.transact()), 1, "General (private pages have their own folder)");
+    assert_eq!(
+        pages.len(&folder.transact()),
+        1,
+        "General (private pages have their own folder)"
+    );
 
     // Only the workspace's own id may be a folder doc.
     send(
@@ -1542,4 +1546,156 @@ async fn private_pages_are_their_owners_only() {
         )
         .await;
     attach(&mut b, shared, CollabKind::Document, &yrs::Doc::new()).await;
+}
+
+/// Write a paragraph into a page over the socket and wait for the ack.
+async fn write_paragraph(ws: &mut Socket, page: Uuid, doc: &yrs::Doc, words: &str) {
+    use yrs::{XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+    let content = doc.get_or_insert_xml_fragment("content");
+    let update = {
+        let mut txn = doc.transact_mut();
+        let p = content.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        p.push_back(&mut txn, XmlTextPrelim::new(words));
+        txn.encode_update_v1()
+    };
+    send(
+        ws,
+        Frame::Update(Update {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Frame::Ack(_) = next_real(ws).await else {
+        panic!("expected ack")
+    };
+}
+
+#[tokio::test]
+async fn full_text_search_finds_pages_but_not_others_private_ones() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let email = new_email("searcher");
+    let mark = server.sent();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(owner_token),
+            json!({"email": email}),
+        )
+        .await;
+    let token = server.token_from_email(mark, &email, "/#/invite/").await;
+    let (_, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let member_token = joined["access_token"].as_str().unwrap();
+
+    let word = format!("zebra{}", Uuid::new_v4().simple());
+    let (shared, secret) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let shared_doc = yrs::Doc::new();
+    attach(&mut a, shared, CollabKind::Document, &shared_doc).await;
+    write_paragraph(
+        &mut a,
+        shared,
+        &shared_doc,
+        &format!("The {word} crossed the road."),
+    )
+    .await;
+    // The member writes a private page with the same word.
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(member_token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    let secret_doc = yrs::Doc::new();
+    attach(&mut b, secret, CollabKind::Document, &secret_doc).await;
+    write_paragraph(&mut b, secret, &secret_doc, &format!("My {word} diary.")).await;
+
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+    while doctree_server::search::index_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+
+    async fn search(
+        server: &Server,
+        workspace: &str,
+        token: &str,
+        q: &str,
+    ) -> Vec<(String, String)> {
+        let (status, body) = server
+            .call(
+                "GET",
+                &format!("/api/workspaces/{workspace}/search?q={q}"),
+                Some(token),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                (
+                    h["oid"].as_str().unwrap().to_owned(),
+                    h["snippet"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+    // A prefix of the word finds it; the owner does not see the member's private page.
+    let hits = search(&server, workspace, owner_token, &word[..12]).await;
+    assert_eq!(
+        hits.iter().map(|h| h.0.as_str()).collect::<Vec<_>>(),
+        [shared.to_string()]
+    );
+    assert!(
+        hits[0].1.contains(&format!("\u{2}{word}\u{3}")),
+        "{}",
+        hits[0].1
+    );
+    let mut mine: Vec<String> = search(&server, workspace, member_token, &word)
+        .await
+        .into_iter()
+        .map(|h| h.0)
+        .collect();
+    mine.sort();
+    let mut both = vec![shared.to_string(), secret.to_string()];
+    both.sort();
+    assert_eq!(mine, both);
+    // Every word must match; nothing to search for is no hits.
+    assert!(
+        search(&server, workspace, owner_token, &format!("{word}%20road"))
+            .await
+            .len()
+            == 1
+    );
+    assert!(
+        search(&server, workspace, owner_token, &format!("{word}%20ocean"))
+            .await
+            .is_empty()
+    );
+    assert!(
+        search(&server, workspace, owner_token, "%26%7C!")
+            .await
+            .is_empty()
+    );
 }

@@ -300,7 +300,8 @@ One protocol, with no Redis dependency. Schema:
   - `GET /api/workspaces/{id}/sync` (WebSocket).
   - `POST /api/workspaces/{id}/files` and `GET /api/workspaces/{id}/files/{file}`:
     see Files below.
-  - Later: `/search`, `/publish/*`, `/ai/*`.
+  - Search: `GET /api/workspaces/{id}/search?q=`.
+  - Later: `/publish/*`, `/ai/*`.
 - **Files:**
   - Bytes go through the server into an `object_store` backend: `DOCTREE_FILES_DIR`
     by default, S3 when `DOCTREE_S3_BUCKET` is set. Only members of the owning
@@ -338,10 +339,17 @@ One protocol, with no Redis dependency. Schema:
   so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
   `page_grant`, `collab(oid, workspace_id, kind, state, state_vector, compacted_seq)`,
-  `collab_update`, `email_token`, `file_object`. Later: `collab_index` (full-text search plus
-  pgvector) and `published_page`.
-- **Search:** the compactor extracts plain text into a Postgres `tsvector`.
-  Embeddings with pgvector come later.
+  `collab_update`, `email_token`, `file_object`. `collab_text` (search). Later: pgvector embeddings and `published_page`.
+- **Search:** after each compaction pass, the compactor writes the plain text
+  of page docs that changed (and of any never indexed) to `collab_text`, which
+  keeps a `tsvector` ('simple' configuration: no stemming, any language).
+  - `GET /api/workspaces/{id}/search?q=` is for members. Every word must match;
+    the last is a prefix. Pages private to someone else are left out. Snippets
+    mark matches with `\u0002`…`\u0003`.
+  - Quick find shows these as "In the text" below title matches. Text is
+    indexed from compacted state, so a page is findable by new words about a
+    minute after they are typed. Database rows, and guests, use titles only.
+  - Embeddings with pgvector come later.
 
 ## Markdown
 
@@ -378,7 +386,6 @@ One protocol, with no Redis dependency. Schema:
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
-   titles and where they are; Markdown export and import. To do: Tauri
-   iOS/Android builds and a mobile layout, full-text search (server
-   `tsvector`), publish, templates.
+   titles and where they are, and full-text search; Markdown export and import.
+   To do: Tauri iOS/Android builds and a mobile layout, publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

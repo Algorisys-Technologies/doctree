@@ -1,7 +1,7 @@
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import {
   Command,
-  CommandEmpty,
+  CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
@@ -56,6 +56,38 @@ export function QuickFind(props: { ws: Workspace; open: boolean; onOpenChange(op
       .sort((a, b) => b.score - a.score)
       .map((x) => x.hit);
   });
+  // Members of a cloud workspace also search inside pages, on the server.
+  const canSearchText = !!props.ws.session && props.ws.role !== "guest";
+  const [textHits, setTextHits] = createSignal<Array<Hit & { snippet: string }>>([]);
+  let pending: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(
+    on(query, (q) => {
+      clearTimeout(timer);
+      pending?.abort();
+      if (!canSearchText || q.trim().length < 2) return setTextHits([]);
+      timer = setTimeout(async () => {
+        pending = new AbortController();
+        try {
+          const { hits } = await props.ws.session!.search(props.ws.id, q, pending.signal);
+          const byId = new Map(all().map((h) => [h.id, h]));
+          setTextHits(hits.flatMap((h) => (byId.has(h.oid) ? [{ ...byId.get(h.oid)!, snippet: h.snippet }] : [])));
+        } catch {
+          /* offline, or a newer query took over: titles still work */
+        }
+      }, 200);
+    }),
+  );
+  onCleanup(() => {
+    clearTimeout(timer);
+    pending?.abort();
+  });
+  // Pages found by their text that the titles did not already find.
+  const moreHits = createMemo(() => {
+    const shown = new Set(hits().map((h) => h.id));
+    return textHits().filter((h) => !shown.has(h.id));
+  });
+
   const pick = (id: string) => {
     props.onOpenChange(false);
     setQuery("");
@@ -68,7 +100,9 @@ export function QuickFind(props: { ws: Workspace; open: boolean; onOpenChange(op
         <Command label="Find a page" loop shouldFilter={false}>
           <CommandInput placeholder="Find a page…" value={query()} onValueChange={setQuery} autofocus />
           <CommandList>
-            <CommandEmpty>No page is called that.</CommandEmpty>
+            <Show when={hits().length === 0 && moreHits().length === 0}>
+              <div cmdk-empty="">{canSearchText ? "No page has that in its title or text." : "No page is called that."}</div>
+            </Show>
             <For each={hits()}>
               {(hit) => (
                 <CommandItem value={hit.id} onSelect={() => pick(hit.id)}>
@@ -80,11 +114,34 @@ export function QuickFind(props: { ws: Workspace; open: boolean; onOpenChange(op
                 </CommandItem>
               )}
             </For>
+            <Show when={moreHits().length > 0}>
+              <CommandGroup heading="In the text">
+                <For each={moreHits()}>
+                  {(hit) => (
+                    <CommandItem value={`text:${hit.id}`} onSelect={() => pick(hit.id)} class="dt-find-text">
+                      <span class="dt-find-icon">{hit.icon || <Icon name="file" size={14} />}</span>
+                      <span class="dt-find-body">
+                        <span class="dt-find-name">{hit.name}</span>
+                        <span class="dt-find-snippet">
+                          <Snippet text={hit.snippet} />
+                        </span>
+                      </span>
+                    </CommandItem>
+                  )}
+                </For>
+              </CommandGroup>
+            </Show>
           </CommandList>
         </Command>
       </DialogContent>
     </Dialog>
   );
+}
+
+/** A snippet from the server, matches marked (as text: nothing in it is HTML). */
+function Snippet(props: { text: string }) {
+  const parts = () => props.text.split(/(\u0002[^\u0003]*\u0003)/).filter(Boolean);
+  return <For each={parts()}>{(p) => (p.startsWith("\u0002") ? <mark>{p.slice(1, -1)}</mark> : <>{p.replace(/\s+/g, " ")}</>)}</For>;
 }
 
 /** Open quick find on Ctrl/Cmd+P or Ctrl/Cmd+K, anywhere in the app. */
