@@ -28,16 +28,24 @@ export const FIELD_TYPES = [
   "checkbox",
   "date",
   "url",
+  "person",
   "relation",
   "rollup",
   "formula",
   "createdTime",
   "editedTime",
+  "createdBy",
+  "editedBy",
 ] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
 /** Fields whose value the app works out (from the row's history); nobody types into them. */
-export const COMPUTED_TYPES: readonly FieldType[] = ["rollup", "formula", "createdTime", "editedTime"];
+export const COMPUTED_TYPES: readonly FieldType[] = ["rollup", "formula", "createdTime", "editedTime", "createdBy", "editedBy"];
+/** Fields holding user ids. */
+export const isPersonLike = (type: FieldType) => type === "person" || type === "createdBy" || type === "editedBy";
+
+/** A user's name for showing and sorting people; the app knows the members. */
+export type PersonNames = (userId: string) => string;
 export const isComputed = (type: FieldType) => COMPUTED_TYPES.includes(type);
 /** Fields holding a day (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM): filtered by day. */
 export const isDateLike = (type: FieldType) => type === "date" || type === "createdTime" || type === "editedTime";
@@ -60,6 +68,8 @@ export interface RollupConfig {
  */
 export interface CellContext {
   database(id: string): { db: Database; row(id: string): Row | undefined } | undefined;
+  /** People's names, for person fields in rollups and formulas. */
+  personName?: PersonNames;
 }
 
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
@@ -549,6 +559,14 @@ export class Database {
         return stamp(this.rowCreated(rowId).at);
       case "editedTime":
         return stamp((row?.meta.get("editedAt") as number | undefined) ?? this.rowCreated(rowId).at);
+      case "createdBy": {
+        const by = this.rowCreated(rowId).by;
+        return by ? [by] : null;
+      }
+      case "editedBy": {
+        const by = (row?.meta.get("editedBy") as string | undefined) ?? this.rowCreated(rowId).by;
+        return by ? [by] : null;
+      }
       case "rollup":
         return depth > MAX_DEPTH ? null : this.rollup(field, row, ctx, depth);
       case "formula": {
@@ -556,7 +574,7 @@ export class Database {
         try {
           const v = compileFormula(field.formula).run((name) => {
             const f = this.fieldByName(name);
-            return f && f.id !== field.id ? formulaValue(f, this.cell(f, rowId, row, ctx, depth + 1)) : null;
+            return f && f.id !== field.id ? formulaValue(f, this.cell(f, rowId, row, ctx, depth + 1), ctx?.personName) : null;
           });
           return typeof v === "number" && !Number.isFinite(v) ? null : v;
         } catch {
@@ -581,7 +599,7 @@ export class Database {
     const values = linked.map((id) => other.db.cell(target, id, other.row(id), ctx, depth + 1));
     const filled = values.filter((v) => !(v === null || v === "" || (Array.isArray(v) && v.length === 0)));
     if (cfg.calc === "countValues") return filled.length;
-    if (cfg.calc === "show") return filled.map((v) => cellText(target, v)).join(", ") || null;
+    if (cfg.calc === "show") return filled.map((v) => cellText(target, v, ctx?.personName)).join(", ") || null;
     const nums = filled
       .map((v) => (typeof v === "number" ? v : typeof v === "boolean" ? Number(v) : Number(v)))
       .filter((n) => Number.isFinite(n));
@@ -604,8 +622,9 @@ export class Database {
 const MAX_DEPTH = 6;
 
 /** A cell as a formula sees it. */
-function formulaValue(field: FieldInfo, value: CellValue): FormulaValue {
+function formulaValue(field: FieldInfo, value: CellValue, names?: PersonNames): FormulaValue {
   if (value === null) return null;
+  if (isPersonLike(field.type)) return cellText(field, value, names) || null;
   if (field.type === "relation") return Array.isArray(value) ? value.length : 0;
   if (field.type === "select" || field.type === "multiSelect") return cellText(field, value) || null;
   if (Array.isArray(value)) return value.join(", ");
@@ -717,6 +736,10 @@ export function readCell(field: FieldInfo, raw: unknown): CellValue {
       const ids = toOptionIds(field, raw);
       return ids.length ? ids : null;
     }
+    case "person": {
+      const ids = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+      return ids.filter((x): x is string => typeof x === "string" && x !== "");
+    }
     case "relation": {
       const ids = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
       return ids.filter((x): x is string => typeof x === "string" && x !== "");
@@ -743,8 +766,9 @@ function optionNames(field: FieldInfo, ids: unknown[]): string[] {
 }
 
 /** The cell as plain text: for search, sorting and copying. */
-export function cellText(field: FieldInfo, value: CellValue): string {
+export function cellText(field: FieldInfo, value: CellValue, names?: PersonNames): string {
   if (value === null) return "";
+  if (isPersonLike(field.type)) return (Array.isArray(value) ? value : [String(value)]).map((id) => names?.(id) ?? id).join(", ");
   if (field.type === "select" || field.type === "multiSelect") {
     const ids = Array.isArray(value) ? value : [String(value)];
     return optionNames(field, ids).join(", ");
@@ -759,7 +783,7 @@ export function cellText(field: FieldInfo, value: CellValue): string {
 const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
 /** Compare two cells of one field for sorting. Empty cells go last either way. */
-export function compareCells(field: FieldInfo, a: CellValue, b: CellValue): number {
+export function compareCells(field: FieldInfo, a: CellValue, b: CellValue, names?: PersonNames): number {
   const ea = isEmpty(a);
   const eb = isEmpty(b);
   if (field.type !== "checkbox" && (ea || eb)) return ea === eb ? 0 : ea ? 1 : -1;
@@ -770,6 +794,10 @@ export function compareCells(field: FieldInfo, a: CellValue, b: CellValue): numb
       return Number(a === true) - Number(b === true);
     case "relation":
       return (Array.isArray(a) ? a.length : 0) - (Array.isArray(b) ? b.length : 0);
+    case "person":
+    case "createdBy":
+    case "editedBy":
+      return cellText(field, a, names).localeCompare(cellText(field, b, names), undefined, { sensitivity: "base" });
     case "rollup":
     case "formula":
       if (typeof a === "number" && typeof b === "number") return a - b;
@@ -796,6 +824,9 @@ export function filterOps(type: FieldType): FilterOp[] {
     case "select":
       return ["is", "isNot", "isEmpty", "isNotEmpty"];
     case "multiSelect":
+    case "person":
+    case "createdBy":
+    case "editedBy":
       return ["contains", "notContains", "isEmpty", "isNotEmpty"];
     case "date":
       return ["is", "gt", "lt", "isEmpty", "isNotEmpty"];
@@ -830,7 +861,10 @@ export function matchesFilter(field: FieldInfo, value: CellValue, filter: Filter
     }
     case "select":
       return op === "is" ? value === target : op === "isNot" ? value !== target : true;
-    case "multiSelect": {
+    case "multiSelect":
+    case "person":
+    case "createdBy":
+    case "editedBy": {
       const has = Array.isArray(value) && value.includes(String(target));
       return op === "contains" ? has : op === "notContains" ? !has : true;
     }

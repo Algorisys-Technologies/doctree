@@ -124,6 +124,7 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
               </div>
               <ViewBar
                 db={db}
+                people={props.ws.people()}
                 viewId={v()}
                 version={open.version()}
                 readOnly={readOnly()}

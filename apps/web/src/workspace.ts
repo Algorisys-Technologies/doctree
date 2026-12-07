@@ -42,10 +42,21 @@ export interface Workspace {
   deleteDocs(oids: string[]): Promise<void>;
   /** Uploads and stored images for the editor. */
   files: FileHandler;
+  /** The people of the workspace, for person fields (yourself at least). */
+  people: Accessor<Person[]>;
   /** Re-announce our name and colour to people on the pages we have open. */
   refreshPresence?(): void;
   close(): Promise<void>;
 }
+
+export interface Person {
+  id: string;
+  name: string;
+  email?: string;
+}
+
+/** A person's name, or "Someone" for people we cannot see (a guest does not get the member list). */
+export const personName = (people: Person[], id: string) => people.find((p) => p.id === id)?.name ?? "Someone";
 
 /** The fragment a page's blocks live in. */
 export const contentOf = (doc: Y.Doc) => doc.getXmlFragment("content");
@@ -108,6 +119,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     status: () => "local",
     role: "local",
     canEdit: () => true,
+    people: () => [{ id: userId, name: "You" }],
     files: fileHandler(workspaceId),
     openPage: (pageId) => openLocal(pageId),
     openCollab: (oid) => openLocal(oid),
@@ -201,6 +213,29 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   let closed = false;
 
   const user = session.user;
+  // The member list, cached for offline use. Guests may not read it: they know only themselves.
+  const peopleKey = `doctree.people.${workspaceId}`;
+  const self = (): Person => ({ id: user.id, name: user.name || user.email, email: user.email });
+  const cachedPeople = (): Person[] => {
+    try {
+      const list = JSON.parse(localStorage.getItem(peopleKey) ?? "[]") as Person[];
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  };
+  const withSelf = (list: Person[]) => [self(), ...list.filter((p) => p.id !== user.id)];
+  const [people, setPeople] = createSignal<Person[]>(withSelf(cachedPeople()));
+  const refreshPeople = async () => {
+    if (role === "guest") return;
+    try {
+      const list = (await session.members(workspaceId)).map((m) => ({ id: m.user_id, name: m.name || m.email, email: m.email }));
+      localStorage.setItem(peopleKey, JSON.stringify(list));
+      setPeople(withSelf(list));
+    } catch {
+      /* offline: keep the cached list */
+    }
+  };
   const me = () => ({ name: session.user.name || session.user.email, color: colorFor(user.id) });
 
   // Server-side deletions wait here until they go through (we may be offline).
@@ -258,7 +293,18 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     awareness?.setLocalState(null); // no cursor until a page view shows it
     let markSynced!: () => void;
     const synced = new Promise<void>((r) => (markSynced = r));
-    const e: OpenEntry = { doc, kind, awareness, loaded: Promise.resolve(), isLoaded: false, refs: 1, visible: 0, peers: new Set(), synced, markSynced };
+    const e: OpenEntry = {
+      doc,
+      kind,
+      awareness,
+      loaded: Promise.resolve(),
+      isLoaded: false,
+      refs: 1,
+      visible: 0,
+      peers: new Set(),
+      synced,
+      markSynced,
+    };
     const previous = closing.get(oid);
     e.loaded = (async () => {
       await previous;
@@ -316,6 +362,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         if (s === "online") {
           flushPending();
           void flushDeletes();
+          void refreshPeople();
           if (isGuest) {
             void refreshShared();
             tell({ treeChanged: true });
@@ -454,6 +501,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   if (sync) void addWelcome();
 
   const ws: Workspace = {
+    people,
     id: workspaceId,
     name: session.workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace",
     folder,

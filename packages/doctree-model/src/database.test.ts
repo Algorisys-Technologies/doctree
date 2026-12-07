@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { Database, Row, compareCells, matchesFilter, readCell, type CellContext } from "./database";
+import { Database, Row, cellText, compareCells, matchesFilter, readCell, type CellContext } from "./database";
 
 const sync = (a: Y.Doc, b: Y.Doc) => {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
@@ -275,5 +275,33 @@ describe("relations, rollups and formulas", () => {
     expect(compareCells(f, 9, 10)).toBeLessThan(0);
     expect(matchesFilter(f, 200, { fieldId: cost, op: "gt", value: "150" })).toBe(true);
     expect(matchesFilter(projects.field(label)!, "3 tasks, big", { fieldId: label, op: "contains", value: "BIG" })).toBe(true);
+  });
+});
+
+describe("people", () => {
+  test("person cells, created by and last edited by", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const owner = db.addField("Owner", "person");
+    const by = db.addField("Created by", "createdBy");
+    const editedBy = db.addField("Edited by", "editedBy");
+    const id = db.addRow("ann");
+    const row = new Row(new Y.Doc());
+    const names: Record<string, string> = { ann: "Ann", bo: "Bo", cy: "Cy" };
+    const ctx: CellContext = { database: () => undefined, personName: (u) => names[u] ?? "Someone" };
+    const cell = (f: string) => db.cell(db.field(f)!, id, row, ctx);
+    expect(cell(by)).toEqual(["ann"]);
+    expect(cell(editedBy)).toEqual(["ann"]);
+    row.set(owner, ["cy", "bo"], "bo");
+    expect(cell(owner)).toEqual(["cy", "bo"]);
+    expect(cell(editedBy)).toEqual(["bo"]);
+    const f = db.field(owner)!;
+    expect(cellText(f, ["cy", "bo"], ctx.personName)).toBe("Cy, Bo");
+    expect(compareCells(f, ["bo"], ["ann"], ctx.personName)).toBeGreaterThan(0);
+    expect(matchesFilter(f, ["cy", "bo"], { fieldId: owner, op: "contains", value: "bo" })).toBe(true);
+    expect(matchesFilter(f, ["cy"], { fieldId: owner, op: "notContains", value: "bo" })).toBe(true);
+    const fx = db.addField("Who", "formula");
+    db.setFormula(fx, 'concat(prop("Owner"), " / ", prop("Created by"))');
+    expect(cell(fx)).toBe("Cy, Bo / Ann");
   });
 });

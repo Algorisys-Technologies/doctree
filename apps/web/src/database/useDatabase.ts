@@ -1,6 +1,6 @@
 import { CollabKind, Database, Row, type CellContext } from "@doctree/model";
 import { createEffect, createSignal, getOwner, on, onCleanup, runWithOwner, type Accessor } from "solid-js";
-import type { PageHandle, Workspace } from "../workspace";
+import { personName, type PageHandle, type Workspace } from "../workspace";
 
 export interface OpenDatabase {
   db: Database;
@@ -98,6 +98,7 @@ export function useDatabase(ws: Workspace, databaseId: string, opts: { related?:
     row: (id) => rows.get(id)?.row,
     other: (id) => (id === databaseId ? self : related.get(id)),
     ctx: {
+      personName: (id) => personName(ws.people(), id),
       database: (id) => {
         const o = id === databaseId ? self : related.get(id);
         return o && { db: o.db, row: o.row };

@@ -13,6 +13,7 @@ import { compareCells, isDateLike, matchesFilter, rowBodyId, type CellValue, typ
 import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
+import { PersonCell } from "./people";
 import { ComputedText, RelationCell } from "./relation";
 import type { OpenDatabase } from "./useDatabase";
 
@@ -50,7 +51,7 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
           const f = byId.get(s.fieldId)!;
           const x = a.r.cells[s.fieldId] ?? null;
           const y = b.r.cells[s.fieldId] ?? null;
-          let c = compareCells(f, x, y);
+          let c = compareCells(f, x, y, open.ctx.personName);
           // Empty cells stay last whichever the direction.
           const ex = x === null || x === "";
           const ey = y === null || y === "";
@@ -127,6 +128,20 @@ export function Grid(props: {
         );
       case "url":
         return <LinkText value={typeof value === "string" ? value : ""} />;
+      case "person":
+      case "createdBy":
+      case "editedBy":
+        return (
+          <PersonCell
+            people={props.ws.people()}
+            field={f}
+            value={value}
+            readOnly={props.readOnly}
+            onChange={(v) => setCell(r.id, f.id, v)}
+            isOpen={pickerCell() === `${r.id}:${f.id}`}
+            onOpenChange={(o) => setPickerCell(o ? `${r.id}:${f.id}` : null)}
+          />
+        );
       case "relation":
         return (
           <RelationCell

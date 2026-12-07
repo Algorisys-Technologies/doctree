@@ -2,8 +2,9 @@ import { For, Match, Show, Switch, createMemo, createResource, createSignal, onC
 import { Icon, Sheet, SheetContent, SheetTitle } from "@algorisys/zen-ui-solid";
 import { BlockEditor } from "@doctree/block-editor-solid";
 import { yjsAdapter } from "@doctree/block-editor-core/yjs";
-import { isComputed, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
+import { isComputed, isPersonLike, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import { contentOf, type Workspace } from "../workspace";
+import { PersonCell } from "./people";
 import { ComputedText, RelationCell } from "./relation";
 import { CheckboxCell, DateCell, LinkText, OptionCell, TYPE_ICON, formatDate } from "./cells";
 import type { OpenDatabase } from "./useDatabase";
@@ -77,6 +78,17 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
                       readOnly={props.readOnly}
                       onChange={(v) => set(f, v)}
                       open={picker() === f.id}
+                      onOpenChange={(o) => setPicker(o ? f.id : null)}
+                    />
+                  </Match>
+                  <Match when={isPersonLike(f.type)}>
+                    <PersonCell
+                      people={props.ws.people()}
+                      field={f}
+                      value={value(f)}
+                      readOnly={props.readOnly}
+                      onChange={(v) => set(f, v)}
+                      isOpen={picker() === f.id}
                       onOpenChange={(o) => setPicker(o ? f.id : null)}
                     />
                   </Match>

@@ -12,7 +12,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@algorisys/zen-ui-solid";
-import { filterOps, isDateLike, type Database, type FieldInfo, type Filter, type FilterOp } from "@doctree/model";
+import type { Person } from "../workspace";
+import { filterOps, isDateLike, isPersonLike, type Database, type FieldInfo, type Filter, type FilterOp } from "@doctree/model";
 import { TYPE_ICON } from "./cells";
 
 const OP_LABEL: Record<FilterOp, string> = {
@@ -36,6 +37,8 @@ const needsValue = (op: FilterOp) => !["isEmpty", "isNotEmpty", "checked", "unch
 /** Sorts, filters and visible fields of one view. Everyone sees the same (they are saved in the view). */
 export function ViewBar(props: {
   db: Database;
+  /** For filters on person fields. */
+  people: Person[];
   viewId: string;
   version: number;
   readOnly: boolean;
@@ -149,7 +152,7 @@ export function ViewBar(props: {
                   </NativeSelect>
                 </div>
                 <Show when={needsValue(flt.op)}>
-                  <FilterValue field={field()} filter={flt} onChange={(value) => updateFilter(i(), { value })} />
+                  <FilterValue field={field()} filter={flt} people={props.people} onChange={(value) => updateFilter(i(), { value })} />
                 </Show>
                 <button type="button" class="dt-menu-item dt-danger" onClick={() => removeFilter(i())}>
                   <Icon name="trash" size={14} /> Remove filter
@@ -238,33 +241,47 @@ function valueLabel(field: FieldInfo, value: Filter["value"]): string {
   return String(value);
 }
 
-function FilterValue(props: { field: FieldInfo; filter: Filter; onChange(v: string | number | undefined): void }) {
+function FilterValue(props: { field: FieldInfo; filter: Filter; people: Person[]; onChange(v: string | number | undefined): void }) {
   const type = () => props.field.type;
   return (
     <Show
-      when={type() === "select" || type() === "multiSelect"}
+      when={!isPersonLike(type())}
       fallback={
-        <input
-          class="dt-field-rename"
+        <NativeSelect
           aria-label="Value"
-          type={type() === "number" ? "number" : isDateLike(type()) ? "date" : "text"}
-          value={props.filter.value ?? ""}
-          autofocus
-          onInput={(e) => {
-            const raw = e.currentTarget.value;
-            props.onChange(type() === "number" ? (raw === "" ? undefined : Number(raw)) : raw);
-          }}
-        />
+          value={String(props.filter.value ?? "")}
+          onChange={(e) => props.onChange(e.currentTarget.value || undefined)}
+        >
+          <option value="">Choose someone…</option>
+          <For each={props.people}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+        </NativeSelect>
       }
     >
-      <NativeSelect
-        aria-label="Value"
-        value={String(props.filter.value ?? "")}
-        onChange={(e) => props.onChange(e.currentTarget.value || undefined)}
+      <Show
+        when={type() === "select" || type() === "multiSelect"}
+        fallback={
+          <input
+            class="dt-field-rename"
+            aria-label="Value"
+            type={type() === "number" ? "number" : isDateLike(type()) ? "date" : "text"}
+            value={props.filter.value ?? ""}
+            autofocus
+            onInput={(e) => {
+              const raw = e.currentTarget.value;
+              props.onChange(type() === "number" ? (raw === "" ? undefined : Number(raw)) : raw);
+            }}
+          />
+        }
       >
-        <option value="">Choose…</option>
-        <For each={props.field.options}>{(o) => <option value={o.id}>{o.name}</option>}</For>
-      </NativeSelect>
+        <NativeSelect
+          aria-label="Value"
+          value={String(props.filter.value ?? "")}
+          onChange={(e) => props.onChange(e.currentTarget.value || undefined)}
+        >
+          <option value="">Choose…</option>
+          <For each={props.field.options}>{(o) => <option value={o.id}>{o.name}</option>}</For>
+        </NativeSelect>
+      </Show>
     </Show>
   );
 }

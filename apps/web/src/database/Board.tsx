@@ -8,7 +8,7 @@ import {
   Icon,
   NativeSelect,
 } from "@algorisys/zen-ui-solid";
-import { cellText, isDateLike, type CellValue, type FieldInfo, type SelectOption } from "@doctree/model";
+import { cellText, isDateLike, type CellValue, type PersonNames, type FieldInfo, type SelectOption } from "@doctree/model";
 import type { Workspace } from "../workspace";
 import { OptionChip, formatDate } from "./cells";
 import { viewRows, type GridRow } from "./Grid";
@@ -197,7 +197,7 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
                               ) || "Untitled"}
                             </span>
                             <For each={cardFields().filter((f) => !isEmpty(r.cells[f.id] ?? null))}>
-                              {(f) => <CardValue field={f} value={r.cells[f.id] ?? null} />}
+                              {(f) => <CardValue field={f} value={r.cells[f.id] ?? null} names={props.open.ctx.personName} />}
                             </For>
                           </button>
                           <Show when={!props.readOnly}>
@@ -238,13 +238,13 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
 
 const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
-function CardValue(props: { field: FieldInfo; value: CellValue }) {
+function CardValue(props: { field: FieldInfo; value: CellValue; names?: PersonNames }) {
   const f = () => props.field;
   return (
     <span class="dt-card-value">
       <Show
         when={f().type === "select" || f().type === "multiSelect"}
-        fallback={isDateLike(f().type) ? formatDate(props.value) : cellText(f(), props.value)}
+        fallback={isDateLike(f().type) ? formatDate(props.value) : cellText(f(), props.value, props.names)}
       >
         <span class="dt-chips">
           <For
