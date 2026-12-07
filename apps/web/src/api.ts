@@ -51,9 +51,15 @@ interface Stored {
 
 const KEY = "doctree.session";
 
-/** In the browser the app is served by (or proxied to) the server; the desktop app needs an address. */
+/**
+ * In the browser the app is served by (or proxied to) the server, and so is
+ * the desktop or mobile app while it runs from the dev server. A packaged
+ * app (served from tauri://localhost or http://tauri.localhost) needs an
+ * address: a local server by default, changed on the sign-in screen.
+ */
 export function defaultServer(): string {
-  return inTauri ? "http://127.0.0.1:8730" : location.origin;
+  const packaged = location.protocol === "tauri:" || location.hostname === "tauri.localhost";
+  return inTauri && packaged ? "http://127.0.0.1:8730" : location.origin;
 }
 
 async function request<T>(server: string, path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
