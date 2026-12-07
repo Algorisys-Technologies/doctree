@@ -157,6 +157,9 @@ pub fn page_meta(
 
 /// The guest's view, given the folder doc and their grants (page id → can write).
 /// The rows of a database doc: the keys of its `rows` map.
+/// The ids of a database's rows. Given one update alone (an empty `state`),
+/// the rows that update adds: a new row is a new key in the root `rows` map,
+/// which needs nothing earlier to read.
 pub fn database_rows(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, CollabError> {
     let doc = load(state, updates)?;
     let txn = doc.transact();
@@ -263,5 +266,38 @@ mod tests {
     fn grants_in_the_trash_or_on_missing_pages_give_nothing() {
         let view = shared_view(&folder(), &[], &grants(&[("b1", true), ("gone", true)])).unwrap();
         assert_eq!(view, SharedView::default());
+    }
+
+    #[test]
+    fn one_update_tells_the_rows_it_adds() {
+        let doc = Doc::new();
+        let add = |id: &str| {
+            let before = doc.transact().state_vector();
+            {
+                let mut txn = doc.transact_mut();
+                let rows = txn.get_or_insert_map("rows");
+                rows.insert(
+                    &mut txn,
+                    id,
+                    MapPrelim::from([("createdBy", yrs::Any::from("me"))]),
+                );
+                txn.get_or_insert_map("fields")
+                    .insert(&mut txn, format!("f-{id}"), "x");
+            }
+            doc.transact().encode_state_as_update_v1(&before)
+        };
+        let first = add("r1");
+        let second = add("r2");
+        assert_eq!(
+            database_rows(&[], std::slice::from_ref(&first)).unwrap(),
+            vec!["r1"]
+        );
+        assert_eq!(
+            database_rows(&[], std::slice::from_ref(&second)).unwrap(),
+            vec!["r2"]
+        );
+        let mut both = database_rows(&[], &[first, second]).unwrap();
+        both.sort();
+        assert_eq!(both, vec!["r1", "r2"]);
     }
 }

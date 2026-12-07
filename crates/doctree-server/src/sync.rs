@@ -380,6 +380,9 @@ impl Conn<'_> {
         let seq = doctree_db::append_update(db, self.workspace, oid, &update.update, self.user)
             .await
             .map_err(internal)?;
+        if kind == CollabKind::Database {
+            self.own_new_rows(oid, &update.update).await?;
+        }
 
         let relay = Envelope {
             body: Some(Body::Update(Update {
@@ -401,6 +404,53 @@ impl Conn<'_> {
             oid: update.oid,
             seq: seq as u64,
         }))])
+    }
+
+    /// Rows added to a private database are private too: only its owner can
+    /// add them (nobody else may open it), so they become the owner's.
+    async fn own_new_rows(
+        &self,
+        database: Uuid,
+        update: &[u8],
+    ) -> Result<(), (&'static str, String)> {
+        let db = self
+            .state
+            .db()
+            .map_err(|_| ("no_database", String::new()))?;
+        let update = update.to_vec();
+        let rows =
+            tokio::task::spawn_blocking(move || doctree_collab::database_rows(&[], &[update]))
+                .await
+                .map_err(internal)?
+                .unwrap_or_default();
+        let rows: Vec<Uuid> = rows
+            .iter()
+            .filter_map(|r| Uuid::parse_str(r).ok())
+            .collect();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let head = doctree_db::collab_head(db, database)
+            .await
+            .map_err(internal)?;
+        if head.and_then(|h| h.owner_id) != Some(self.user) {
+            return Ok(());
+        }
+        let changed = doctree_db::own_rows(db, self.workspace, &rows, self.user)
+            .await
+            .map_err(internal)?;
+        // Anyone else who has one of these open checks whether they still may.
+        for oid in changed {
+            self.state.hub.publish(
+                self.workspace,
+                Event {
+                    origin: 0,
+                    oid,
+                    frame: Bytes::new(),
+                },
+            );
+        }
+        Ok(())
     }
 
     fn awareness(&mut self, awareness: Awareness) -> Result<Vec<Message>, (&'static str, String)> {

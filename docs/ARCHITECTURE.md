@@ -282,8 +282,10 @@ One protocol, with no Redis dependency. Schema:
   - The client sees both folders through `Pages` (doctree-model), which finds a
     page in either and carries a subtree across when it moves. Privacy changes
     are queued until the server confirms them, like deletions.
-  - New rows of a private database are not owned, but their ids are only in the
-    private database doc. A device that had a page open before it became
+  - Rows added to a private database become its owner's as the update
+    arrives: the server reads the new keys of the database's `rows` map from
+    that update alone, and owns the row and body docs, creating them first if
+    they do not exist yet. A device that had a page open before it became
     private may keep its local copy.
   - Workspaces made before this had a shared "Private" space. On first load it
     is removed if empty, else renamed "Shared (was Private)".

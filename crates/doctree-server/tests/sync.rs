@@ -1980,3 +1980,126 @@ async fn writer_actions_stream_from_claude_for_members_only() {
     let (_, body) = off.call("GET", "/api/ai", None, Value::Null).await;
     assert_eq!(body["enabled"], false);
 }
+
+#[tokio::test]
+async fn rows_added_to_a_private_database_are_private() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let email = new_email("rows");
+    let mark = server.sent();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(owner_token),
+            json!({"email": email}),
+        )
+        .await;
+    let token = server.token_from_email(mark, &email, "/#/invite/").await;
+    let (_, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let member_token = joined["access_token"].as_str().unwrap();
+
+    let (secret_db, shared_db) = (Uuid::new_v4(), Uuid::new_v4());
+    let (fresh, squatted, open_row) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let body = |row: Uuid| Uuid::new_v5(&row, b"body");
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(owner_token),
+            json!({"docs": [{"oid": secret_db, "kind": "database"}], "private": true}),
+        )
+        .await;
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    // The member happens to have a row doc open before the owner adds it.
+    attach(&mut b, squatted, CollabKind::Row, &yrs::Doc::new()).await;
+
+    let (secret, shared) = (yrs::Doc::new(), yrs::Doc::new());
+    attach(&mut a, secret_db, CollabKind::Database, &secret).await;
+    attach(&mut a, shared_db, CollabKind::Database, &shared).await;
+    let add_row = |row: Uuid| {
+        move |txn: &mut yrs::TransactionMut| {
+            use yrs::{MapPrelim, WriteTxn};
+            let rows = txn.get_or_insert_map("rows");
+            rows.insert(
+                txn,
+                row.to_string(),
+                MapPrelim::from([("createdBy", yrs::Any::from("owner"))]),
+            );
+        }
+    };
+    push(
+        &mut a,
+        secret_db,
+        CollabKind::Database,
+        &secret,
+        add_row(fresh),
+    )
+    .await;
+    push(
+        &mut a,
+        secret_db,
+        CollabKind::Database,
+        &secret,
+        add_row(squatted),
+    )
+    .await;
+    push(
+        &mut a,
+        shared_db,
+        CollabKind::Database,
+        &shared,
+        add_row(open_row),
+    )
+    .await;
+
+    // The open row closes for the member…
+    let Frame::AccessChanged(c) = next_real(&mut b).await else {
+        panic!("expected the row to close")
+    };
+    assert_eq!(
+        (c.oid.as_slice(), c.can_read),
+        (squatted.as_bytes().as_slice(), false)
+    );
+    // …who can open none of the private database's rows or their bodies.
+    for (oid, kind) in [
+        (fresh, CollabKind::Row),
+        (body(fresh), CollabKind::Document),
+        (squatted, CollabKind::Row),
+        (body(squatted), CollabKind::Document),
+    ] {
+        send(
+            &mut b,
+            Frame::SyncRequest(SyncRequest {
+                oid: oid.as_bytes().to_vec(),
+                kind: kind as i32,
+                state_vector: vec![0],
+            }),
+        )
+        .await;
+        let Frame::Notice(n) = next_real(&mut b).await else {
+            panic!("expected a refusal for {oid}")
+        };
+        assert_eq!(n.code, "forbidden", "{oid}");
+    }
+    // The owner can; and rows of a shared database stay everyone's.
+    attach(&mut a, fresh, CollabKind::Row, &yrs::Doc::new()).await;
+    attach(&mut a, body(fresh), CollabKind::Document, &yrs::Doc::new()).await;
+    attach(&mut b, open_row, CollabKind::Row, &yrs::Doc::new()).await;
+    attach(
+        &mut b,
+        body(open_row),
+        CollabKind::Document,
+        &yrs::Doc::new(),
+    )
+    .await;
+}

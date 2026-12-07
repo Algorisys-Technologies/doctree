@@ -670,6 +670,43 @@ pub async fn set_owner(
     Ok(rows.into_iter().map(|(o,)| o).collect())
 }
 
+/// The new rows of a private database are its owner's too: their docs (the
+/// row, and its body) are made the owner's, created first when they do not
+/// exist yet. Docs that are someone else's are left alone. Returns the
+/// existing docs whose owner changed.
+pub async fn own_rows(
+    pool: &PgPool,
+    workspace: Uuid,
+    rows: &[Uuid],
+    owner: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    let bodies: Vec<Uuid> = rows.iter().map(|r| Uuid::new_v5(r, b"body")).collect();
+    sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, owner_id)
+         SELECT oid, $1, kind::collab_kind, '', '', $4
+         FROM unnest($2::uuid[], $3::text[]) AS t(oid, kind)
+         ON CONFLICT (oid) DO NOTHING",
+    )
+    .bind(workspace)
+    .bind([rows, &bodies[..]].concat())
+    .bind(
+        std::iter::repeat_n("row", rows.len())
+            .chain(std::iter::repeat_n("document", bodies.len()))
+            .collect::<Vec<_>>(),
+    )
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    set_owner(
+        pool,
+        workspace,
+        &[rows, &bodies[..]].concat(),
+        Some(owner),
+        owner,
+    )
+    .await
+}
+
 /// Make a member's private folder theirs (it is a folder, so `set_owner` skips it).
 pub async fn own_folder(pool: &PgPool, oid: Uuid, owner: Uuid) -> sqlx::Result<()> {
     sqlx::query("UPDATE collab SET owner_id = $2 WHERE oid = $1 AND owner_id IS NULL")
