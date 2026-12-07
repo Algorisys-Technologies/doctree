@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,6 +49,11 @@ export interface BlockEditorProps {
   files?: FileHandler;
   /** Draws embed blocks; see `EmbedRenderer` in the core. */
   embeds?: EmbedRenderer;
+  /**
+   * More buttons for the bubble over a text selection (after the marks and
+   * the link). They get the editor's view and act on its selection.
+   */
+  toolbarExtra?: (view: EditorView) => JSX.Element;
   /** Called once the editor is mounted. */
   onReady?: (editor: CoreEditor) => void;
 }
@@ -229,7 +234,13 @@ export function BlockEditor(props: BlockEditorProps) {
     v.dom.addEventListener("blur", onBlur);
     props.onReady?.(core);
     // Editable can change later (e.g. someone's access to the page changed).
-    createEffect(on(() => props.editable ?? true, (editable) => core?.setEditable(editable), { defer: true }));
+    createEffect(
+      on(
+        () => props.editable ?? true,
+        (editable) => core?.setEditable(editable),
+        { defer: true },
+      ),
+    );
     onCleanup(() => {
       v.dom.removeEventListener("focus", onFocus);
       v.dom.removeEventListener("blur", onBlur);
@@ -240,12 +251,7 @@ export function BlockEditor(props: BlockEditorProps) {
   const turnIntoItems = createMemo(() => items().filter((i) => i.turnInto));
 
   return (
-    <div
-      ref={wrap}
-      class={`zbe-wrap ${props.class ?? ""}`}
-      onMouseMove={onMouseMove}
-      onMouseLeave={() => !menuOpen() && setHover(null)}
-    >
+    <div ref={wrap} class={`zbe-wrap ${props.class ?? ""}`} onMouseMove={onMouseMove} onMouseLeave={() => !menuOpen() && setHover(null)}>
       <div ref={host} class="zbe-host" />
 
       <div
@@ -335,7 +341,7 @@ export function BlockEditor(props: BlockEditorProps) {
         onHover={setActiveItem}
       />
       <Show when={view()}>
-        <FormatToolbar view={view()} version={version()} focused={focused()} messages={messages()} />
+        <FormatToolbar view={view()} version={version()} focused={focused()} messages={messages()} extra={props.toolbarExtra} />
       </Show>
     </div>
   );

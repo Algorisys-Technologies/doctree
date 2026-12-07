@@ -7,6 +7,7 @@ import { DatabasePage } from "./database/DatabasePage";
 import { route } from "./route";
 import { Sidebar } from "./Sidebar";
 import { MobileBar } from "./MobileBar";
+import { AiPanel } from "./ai/assist";
 import { QuickFind, findOpen, openQuickFind, setFindOpen, useQuickFindShortcut } from "./QuickFind";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
@@ -158,6 +159,7 @@ export function App() {
                   <main class="dt-main">
                     <MobileBar ws={w} onFind={openQuickFind} />
                     <QuickFind ws={w} open={findOpen()} onOpenChange={setFindOpen} />
+                    <AiPanel />
                     <Show when={w.status() === "unauthorized"}>
                       <div class="dt-banner">
                         Your session ended, so changes are saved on this device only.

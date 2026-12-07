@@ -1,5 +1,6 @@
 //! Doctree's HTTP and realtime server.
 
+pub mod ai;
 pub mod auth;
 pub mod compactor;
 pub mod error;
@@ -39,6 +40,8 @@ pub struct AppState {
     pub mailer: Arc<Mailer>,
     pub limits: Arc<RateLimiter>,
     pub files: Arc<dyn object_store::ObjectStore>,
+    /// Claude, when the server has an API key.
+    pub ai: Option<Arc<ai::Ai>>,
 }
 
 impl AppState {
@@ -50,7 +53,13 @@ impl AppState {
             mailer: Arc::new(mailer),
             limits: Arc::default(),
             files: files::memory_store(),
+            ai: None,
         }
+    }
+
+    pub fn with_ai(mut self, ai: Option<ai::Ai>) -> Self {
+        self.ai = ai.map(Arc::new);
+        self
     }
 
     pub fn with_files(mut self, store: Arc<dyn object_store::ObjectStore>) -> Self {
@@ -111,6 +120,8 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         )
         .route("/workspaces/{id}/docs/privacy", post(private::set_privacy))
         .route("/workspaces/{id}/search", get(search::search))
+        .route("/ai", get(ai::status))
+        .route("/workspaces/{id}/ai/write", post(ai::write))
         .route("/workspaces/{id}/published", get(publish::list))
         .route(
             "/workspaces/{id}/pages/{page}/publish",

@@ -51,6 +51,23 @@ interface Stored {
 
 const KEY = "doctree.session";
 
+export type AiAction = "improve" | "fix" | "shorter" | "longer" | "simplify" | "summarize" | "continue" | "custom";
+export interface AiWriteRequest {
+  action: AiAction;
+  text: string;
+  instruction?: string;
+}
+
+/** Whether a server offers AI (it has an API key for Claude). */
+export async function aiEnabled(server: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${server}/api/ai`);
+    return res.ok && ((await res.json()) as { enabled?: boolean }).enabled === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * In the browser the app is served by (or proxied to) the server, and so is
  * the desktop or mobile app while it runs from the dev server. A packaged
@@ -348,6 +365,35 @@ export class Session {
   }
 
   /** Pages whose text matches, best first; in each snippet matches are between \u0002 and \u0003. */
+  /**
+   * A writer action, streamed: yields the answer's text as it comes.
+   * Fails with an ApiError (say, AI is off or busy) before the first piece.
+   */
+  async *aiWrite(workspaceId: string, req: AiWriteRequest, signal?: AbortSignal): AsyncGenerator<string> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/ai/write`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(req),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        if (value) yield value;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   search(workspaceId: string, q: string, signal?: AbortSignal) {
     return this.authed<{ hits: Array<{ oid: string; snippet: string }> }>(
       `/api/workspaces/${workspaceId}/search?q=${encodeURIComponent(q)}`,

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import { Portal } from "solid-js/web";
 import { toggleMark } from "prosemirror-commands";
 import type { MarkType } from "prosemirror-model";
@@ -19,6 +19,8 @@ export interface FormatToolbarProps {
   version: number;
   focused: boolean;
   messages: BlockEditorMessages;
+  /** More buttons at the end of the bubble, from the app. */
+  extra?: (view: EditorView) => JSX.Element;
 }
 
 /** The bubble over a text selection: marks and links. */
@@ -121,6 +123,14 @@ export function FormatToolbar(props: FormatToolbarProps) {
                 <button type="button" class="zbe-fmt" aria-pressed="true" title={props.messages.removeLink} onClick={() => applyLink("")}>
                   {props.messages.link}
                 </button>
+              </Show>
+              <Show when={props.extra}>
+                {(extra) => (
+                  <>
+                    <span class="zbe-toolbar-sep" />
+                    {extra()(props.view!)}
+                  </>
+                )}
               </Show>
             </Show>
           </div>

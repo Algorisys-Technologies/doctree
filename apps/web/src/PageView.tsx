@@ -7,6 +7,7 @@ import { yjsAdapter } from "@doctree/block-editor-core/yjs";
 import { useFolderVersion } from "./reactive";
 import { contentOf, type Workspace } from "./workspace";
 import { databaseEmbeds, documentBlockItems } from "./database/InlineDatabase";
+import { AiToolbarButton, aiBlockItems } from "./ai/assist";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -31,7 +32,11 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   const onUploadError = (e: Event) => {
     const err = (e as CustomEvent<{ error?: unknown }>).detail?.error;
     setUploadError(
-      err instanceof ApiError ? err.message : navigator.onLine ? "The image could not be uploaded." : "Uploading images needs a connection.",
+      err instanceof ApiError
+        ? err.message
+        : navigator.onLine
+          ? "The image could not be uploaded."
+          : "Uploading images needs a connection.",
     );
     clearTimeout(errorTimer);
     errorTimer = setTimeout(() => setUploadError(""), 6000);
@@ -50,10 +55,7 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   };
 
   return (
-    <Show
-      when={meta()}
-      fallback={<p class="dt-empty">{isGuest ? "This page is not shared with you." : "This page does not exist."}</p>}
-    >
+    <Show when={meta()} fallback={<p class="dt-empty">{isGuest ? "This page is not shared with you." : "This page does not exist."}</p>}>
       {(m) => (
         <article class="dt-page" on:zbe-upload-error={onUploadError}>
           <Show when={uploadError()}>
@@ -68,7 +70,8 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
               files={props.ws.files}
               embeds={databaseEmbeds(props.ws)}
-              items={documentBlockItems(props.ws, props.pageId)}
+              items={[...documentBlockItems(props.ws, props.pageId), ...aiBlockItems(props.ws)]}
+              toolbarExtra={props.ws.ai() ? (view) => <AiToolbarButton ws={props.ws} view={view} /> : undefined}
               editable={canEdit()}
               onReady={(ed) => {
                 editor = ed;

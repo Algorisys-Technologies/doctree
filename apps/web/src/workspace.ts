@@ -4,7 +4,7 @@ import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { FileHandler } from "@doctree/block-editor-core";
-import { colorFor, type Session, type SharedPage } from "./api";
+import { aiEnabled, colorFor, type Session, type SharedPage } from "./api";
 import { fileHandler } from "./files";
 import { fillWelcome } from "./seed";
 
@@ -43,6 +43,8 @@ export interface Workspace {
   deleteDocs(oids: string[]): Promise<void>;
   /** Uploads and stored images for the editor. */
   files: FileHandler;
+  /** Whether writing with AI is offered: the server has it, and we are not a guest. */
+  ai: Accessor<boolean>;
   /** The people of the workspace, for person fields (yourself at least). */
   people: Accessor<Person[]>;
   /** Re-announce our name and colour to people on the pages we have open. */
@@ -123,6 +125,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     role: "local",
     canEdit: () => true,
     people: () => [{ id: userId, name: "You" }],
+    ai: () => false,
     files: fileHandler(workspaceId),
     openPage: (pageId) => openLocal(pageId),
     openCollab: (oid) => openLocal(oid),
@@ -229,6 +232,8 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   };
   const withSelf = (list: Person[]) => [self(), ...list.filter((p) => p.id !== user.id)];
   const [people, setPeople] = createSignal<Person[]>(withSelf(cachedPeople()));
+  const [ai, setAi] = createSignal(false);
+  if (role !== "guest") void aiEnabled(session.server).then(setAi);
   const refreshPeople = async () => {
     if (role === "guest") return;
     try {
@@ -611,6 +616,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         },
       };
     },
+    ai,
     files: fileHandler(workspaceId, {
       upload: (file) => session.uploadFile(workspaceId, file),
       download: (id) => session.downloadFile(workspaceId, id),

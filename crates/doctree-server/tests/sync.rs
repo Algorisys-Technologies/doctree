@@ -32,13 +32,17 @@ struct Server {
 }
 
 async fn start() -> Option<Server> {
+    start_with(None).await
+}
+
+async fn start_with(ai: Option<doctree_server::ai::Ai>) -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = doctree_db::connect_and_migrate(&url)
         .await
         .expect("database");
     let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
     let app = router(
-        AppState::new(Some(db.clone()), Keys::random(), mailer),
+        AppState::new(Some(db.clone()), Keys::random(), mailer).with_ai(ai),
         None,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1857,4 +1861,122 @@ async fn published_pages_are_public_until_unpublished_or_trashed() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A stand-in for the Messages API: checks the request, streams a fixed answer.
+async fn fake_claude() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use axum::http::HeaderMap;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().route(
+        "/v1/messages",
+        axum::routing::post(move |headers: HeaderMap, body: String| {
+            let log = log.clone();
+            async move {
+                let h = |k: &str| headers.get(k).map(|v| v.to_str().unwrap().to_owned());
+                let body: Value = serde_json::from_str(&body).unwrap();
+                log.lock().unwrap().push(json!({
+                    "key": h("x-api-key"), "version": h("anthropic-version"), "beta": h("anthropic-beta"), "body": body,
+                }));
+                let delta = |t: &str| {
+                    format!(
+                        "event: content_block_delta\ndata: {}\n\n",
+                        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}})
+                    )
+                };
+                let sse = format!(
+                    "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{}}}}\n\n{}{}\
+event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}}}}\n\n\
+event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+                    delta("Better "),
+                    delta("words.")
+                );
+                ([("content-type", "text/event-stream")], sse)
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn writer_actions_stream_from_claude_for_members_only() {
+    let (url, seen) = fake_claude().await;
+    let ai = doctree_server::ai::Ai::new("test-key".into(), "claude-opus-5-5".into(), url);
+    let Some(server) = start_with(Some(ai)).await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (status, body) = server.call("GET", "/api/ai", None, Value::Null).await;
+    assert_eq!(
+        (status, body["enabled"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let path = format!("/api/workspaces/{workspace}/ai/write");
+    let ask = |body: Value, token: String| {
+        let req = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let app = server.app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    };
+
+    let (status, text) = ask(
+        json!({"action": "improve", "text": "Some wrds."}),
+        token.into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(text, "Better words.");
+    let call = seen.lock().unwrap()[0].clone();
+    assert_eq!(call["key"], "test-key");
+    assert_eq!(call["version"], "2026-10-21");
+    assert_eq!(call["beta"], "server-side-fallback-2026-07-01");
+    assert_eq!(call["body"]["model"], "claude-opus-5-5");
+    assert_eq!(call["body"]["fallbacks"], "default");
+    assert!(
+        call["body"]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<text>\nSome wrds.\n</text>")
+    );
+
+    // Nothing to work on, or a custom action without an instruction.
+    let (status, _) = ask(json!({"action": "improve", "text": "  "}), token.into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = ask(json!({"action": "custom", "text": "Hi"}), token.into()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Someone else's workspace.
+    let stranger = server.sign_up().await;
+    let (status, _) = ask(
+        json!({"action": "improve", "text": "Hi"}),
+        stranger["access_token"].as_str().unwrap().into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "refused requests never reach Claude"
+    );
+
+    // Without a key, AI is off.
+    let off = start().await.unwrap();
+    let (_, body) = off.call("GET", "/api/ai", None, Value::Null).await;
+    assert_eq!(body["enabled"], false);
 }

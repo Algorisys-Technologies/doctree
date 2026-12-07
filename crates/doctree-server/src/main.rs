@@ -39,8 +39,19 @@ async fn main() -> anyhow::Result<()> {
     }
     let mailer = doctree_server::mail::Mailer::from_env()?;
     let files = doctree_server::files::store_from_env()?;
+    let ai = doctree_server::ai::Ai::from_env();
+    tracing::info!(
+        "AI {}",
+        if ai.is_some() {
+            "on"
+        } else {
+            "off (no ANTHROPIC_API_KEY)"
+        }
+    );
     let app = doctree_server::router(
-        doctree_server::AppState::new(db, keys, mailer).with_files(files),
+        doctree_server::AppState::new(db, keys, mailer)
+            .with_files(files)
+            .with_ai(ai),
         web_dir,
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;

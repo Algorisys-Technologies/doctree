@@ -306,7 +306,7 @@ One protocol, with no Redis dependency. Schema:
   - Publish: `POST|DELETE /api/workspaces/{id}/pages/{page}/publish`,
     `GET /api/workspaces/{id}/published`, and for anyone
     `GET /api/public/{slug}` and `GET /api/public/{slug}/files/{file}`.
-  - Later: `/ai/*`.
+  - AI: `GET /api/ai` (is it on?) and `POST /api/workspaces/{id}/ai/write`.
 - **Files:**
   - Bytes go through the server into an `object_store` backend: `DOCTREE_FILES_DIR`
     by default, S3 when `DOCTREE_S3_BUCKET` is set. Only members of the owning
@@ -406,6 +406,23 @@ One protocol, with no Redis dependency. Schema:
   and a task tracker database with a board and a calendar. Making a page from
   a template is a duplicate.
 
+## Writing with AI
+
+- The server calls Claude (the Messages API, over HTTP: there is no Rust SDK)
+  with its own key, `ANTHROPIC_API_KEY`. Without one, AI is off and the apps
+  hide it. Guests never get it; members get 120 requests an hour each.
+- `POST /api/workspaces/{id}/ai/write` takes an action (improve, fix, shorter,
+  longer, simplify, summarize, continue, or custom with an instruction) and
+  the text, and streams the answer back as plain text. It asks for low effort
+  (quick, everyday edits) and turns on server-side fallbacks for requests a
+  safety check declines.
+- In the editor: an "AI" button in the selection bubble (an app-supplied
+  `toolbarExtra`, so the editor package knows nothing of AI) opens a panel
+  with quick actions and a free-text instruction; slash items continue
+  writing or summarize the page so far. The answer streams into a preview,
+  then replaces the selection or goes below it, read as Markdown. If the
+  selection changed meanwhile, Replace inserts below instead.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -428,4 +445,5 @@ One protocol, with no Redis dependency. Schema:
    narrow screens (below 720px the sidebar is an overlay opened from a top bar,
    and touch screens show row actions on the selected row). To do: Tauri
    iOS/Android builds.
-5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.
+5. **AI.** Done: writer actions in the editor. To do: chat over the workspace
+   with pgvector.
