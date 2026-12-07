@@ -163,3 +163,15 @@ describe("cells", () => {
     expect(matchesFilter(field("text"), "x", { fieldId: "f", op: "contains" })).toBe(true); // no value yet
   });
 });
+
+describe("calendar views", () => {
+  test("a calendar view picks the first date field, and forgets it when deleted", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const due = db.addField("Due", "date");
+    const cal = db.addView("Calendar", "calendar");
+    expect(db.view(cal)?.dateField).toBe(due);
+    db.deleteField(due);
+    expect(db.view(cal)?.dateField).toBeUndefined();
+  });
+});

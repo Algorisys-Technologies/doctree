@@ -114,7 +114,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
 - Guests can be given a database page: they may open its database doc, its
   rows and the rows' bodies, and edit them if the page was shared for editing.
   The server reads the rows from the database doc (`doctree_collab::database_rows`).
-- Not yet: calendar views and the other field types.
+- Calendar views place rows on a month grid by a date field (the week starts
+  on the locale's first day). Dragging a card to a day sets its date.
+- Not yet: the other field types.
 
 ## Block editor (`packages/block-editor-*`)
 
@@ -308,8 +310,8 @@ One protocol, with no Redis dependency. Schema:
    with per-page sharing. Tabs share one connection. Password reset is covered
    by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
-   their cell editors, sorts and filters, several views, row pages, boards. To do:
-   grouped grids, calendar, inline databases in documents, then relation, rollup and formula.
+   their cell editors, sorts and filters, several views, row pages, boards, calendars. To do:
+   grouped grids, inline databases in documents, then relation, rollup and formula.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

@@ -39,7 +39,7 @@ export interface FieldInfo {
   options: SelectOption[];
 }
 
-export type ViewLayout = "grid" | "board";
+export type ViewLayout = "grid" | "board" | "calendar";
 
 export interface Sort {
   fieldId: string;
@@ -62,6 +62,8 @@ export interface ViewInfo {
   layout: ViewLayout;
   /** For boards: the select field that makes the columns. */
   groupBy?: string;
+  /** For calendars: the date field that places rows on days. */
+  dateField?: string;
 }
 
 /** What a cell holds, by field type. */
@@ -171,6 +173,7 @@ export class Database {
           filters.toArray().filter((x) => x.fieldId !== id),
         );
         if (v.get("groupBy") === id) v.delete("groupBy");
+        if (v.get("dateField") === id) v.delete("dateField");
       }
     });
   }
@@ -251,6 +254,10 @@ export class Database {
         const group = [...this.fields.keys()].find((f) => this.field(f)?.type === "select");
         if (group) v.set("groupBy", group);
       }
+      if (layout === "calendar") {
+        const date = [...this.fields.keys()].find((f) => this.field(f)?.type === "date");
+        if (date) v.set("dateField", date);
+      }
     });
     return id;
   }
@@ -270,6 +277,7 @@ export class Database {
       name: (v.get("name") as string) ?? "",
       layout: (v.get("layout") as ViewLayout) ?? "grid",
       groupBy: v.get("groupBy") as string | undefined,
+      dateField: v.get("dateField") as string | undefined,
     };
   }
 
@@ -279,6 +287,10 @@ export class Database {
 
   setGroupBy(viewId: string, fieldId: string) {
     this.views.get(viewId)?.set("groupBy", fieldId);
+  }
+
+  setDateField(viewId: string, fieldId: string) {
+    this.views.get(viewId)?.set("dateField", fieldId);
   }
 
   /** The last view cannot be deleted. */

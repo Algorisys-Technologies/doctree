@@ -258,3 +258,27 @@ tr:hover .dt-open-row { display: inline-block; }
 .dt-new-card { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: none; border: 0; font: inherit; font-size: 0.8125rem; color: var(--zen-color-muted-fg); cursor: pointer; border-radius: 4px; }
 .dt-new-card:hover { background: var(--zen-color-muted); }
 .dt-board-col-head > .dt-muted:first-child { font-size: 0.8125rem; }
+.dt-calendar { display: flex; flex-direction: column; gap: 8px; }
+.dt-cal-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dt-cal-month { margin: 0 4px; font-size: 1rem; font-weight: 600; min-width: 10rem; }
+.dt-cal-grid { border: 1px solid var(--zen-color-border); border-radius: 8px; overflow: hidden; }
+.dt-cal-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.dt-cal-row + .dt-cal-row { border-top: 1px solid var(--zen-color-border); }
+.dt-cal-weekday { padding: 6px 8px; font-size: 0.75rem; color: var(--zen-color-muted-fg); text-align: right; }
+.dt-cal-day { min-height: 108px; padding: 4px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dt-cal-day + .dt-cal-day { border-left: 1px solid var(--zen-color-border); }
+.dt-cal-day[data-out] { background: color-mix(in srgb, var(--zen-color-muted) 50%, transparent); }
+.dt-cal-day[data-out] .dt-cal-num { color: var(--zen-color-muted-fg); }
+.dt-cal-day[data-over] { outline: 2px solid var(--zen-color-primary); outline-offset: -2px; }
+.dt-cal-day-head { display: flex; align-items: center; justify-content: flex-end; gap: 2px; flex-direction: row-reverse; }
+.dt-cal-day-head { justify-content: space-between; }
+.dt-cal-num { font-size: 0.8125rem; padding: 1px 6px; border-radius: 999px; margin-left: auto; }
+.dt-cal-day[data-today] .dt-cal-num { background: var(--zen-color-primary); color: var(--zen-color-background); }
+.dt-cal-add { opacity: 0; padding: 2px; }
+.dt-cal-day:hover .dt-cal-add, .dt-cal-add:focus-visible { opacity: 1; }
+.dt-cal-card {
+  display: block; width: 100%; text-align: left; font: inherit; font-size: 0.8125rem; padding: 2px 6px; border-radius: 4px; cursor: pointer;
+  background: var(--zen-color-background); border: 1px solid var(--zen-color-border); color: inherit;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dt-cal-card[data-dragging] { opacity: 0.4; }

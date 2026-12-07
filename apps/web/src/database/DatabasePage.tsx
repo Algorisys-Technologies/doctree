@@ -1,13 +1,16 @@
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createResource, createSignal } from "solid-js";
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon } from "@algorisys/zen-ui-solid";
 import { PageHeader } from "../PageHeader";
 import { useDocVersion } from "../reactive";
 import type { Workspace } from "../workspace";
 import { Board } from "./Board";
+import { Calendar } from "./Calendar";
 import { Grid } from "./Grid";
 import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
 import { ViewBar } from "./ViewBar";
+
+const LAYOUT_ICON = { grid: "menu", board: "chart", calendar: "calendar" } as const;
 
 /** A database page: its title, its views as tabs, and the current view. The database doc has the page's id. */
 export function DatabasePage(props: { ws: Workspace; pageId: string }) {
@@ -98,7 +101,7 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                             onClick={() => setChosen(id)}
                             onDblClick={() => !readOnly() && setRenaming(id)}
                           >
-                            <Icon name={db.view(id)?.layout === "board" ? "chart" : "menu"} size={13} />
+                            <Icon name={LAYOUT_ICON[db.view(id)?.layout ?? "grid"]} size={13} />
                             {(open.version(), db.view(id)?.name || "Untitled")}
                           </button>
                         </Show>
@@ -115,6 +118,9 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                           </DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => setChosen(db.addView(`Board ${views().length + 1}`, "board"))}>
                             <Icon name="chart" size={14} /> Board
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setChosen(db.addView(`Calendar ${views().length + 1}`, "calendar"))}>
+                            <Icon name="calendar" size={14} /> Calendar
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
@@ -136,14 +142,18 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                   <Show when={v()} keyed>
                     {(id) => (
                       <>
-                        <Show
-                          when={(open.version(), db.view(id)?.layout === "board")}
+                        <Switch
                           fallback={
                             <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
                           }
                         >
-                          <Board ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
-                        </Show>
+                          <Match when={(open.version(), db.view(id)?.layout === "board")}>
+                            <Board ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                          </Match>
+                          <Match when={(open.version(), db.view(id)?.layout === "calendar")}>
+                            <Calendar ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                          </Match>
+                        </Switch>
                         <RowSheet
                           ws={props.ws}
                           open={open}
