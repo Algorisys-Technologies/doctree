@@ -127,6 +127,16 @@ impl Tree {
 }
 
 /// The guest's view, given the folder doc and their grants (page id → can write).
+/// The rows of a database doc: the keys of its `rows` map.
+pub fn database_rows(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, CollabError> {
+    let doc = load(state, updates)?;
+    let txn = doc.transact();
+    Ok(txn
+        .get_map("rows")
+        .map(|rows| rows.keys(&txn).map(str::to_owned).collect())
+        .unwrap_or_default())
+}
+
 pub fn shared_view(
     state: &[u8],
     updates: &[Vec<u8>],

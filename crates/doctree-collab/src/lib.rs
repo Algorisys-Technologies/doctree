@@ -7,7 +7,7 @@
 mod awareness;
 mod shared;
 pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
-pub use shared::{SharedPage, SharedView, shared_view};
+pub use shared::{SharedPage, SharedView, database_rows, shared_view};
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;

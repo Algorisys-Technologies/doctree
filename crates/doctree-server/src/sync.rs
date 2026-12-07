@@ -255,15 +255,22 @@ impl Conn<'_> {
             ));
         }
         if self.guest.is_some() {
-            if kind != CollabKind::Document {
+            if !matches!(
+                kind,
+                CollabKind::Document | CollabKind::Database | CollabKind::Row
+            ) {
                 return Err(("forbidden", "Guests open shared pages only.".into()));
             }
-            self.refresh_guest().await?;
-            if !self
-                .guest
-                .as_ref()
-                .is_some_and(|g| g.pages.contains_key(&oid.to_string()))
-            {
+            let known = |c: &Self| {
+                c.guest
+                    .as_ref()
+                    .is_some_and(|g| g.pages.contains_key(&oid.to_string()))
+            };
+            // A row added since we last looked is not in the map yet.
+            if !known(self) {
+                self.refresh_guest().await?;
+            }
+            if !known(self) {
                 return Err(("forbidden", "This page is not shared with you.".into()));
             }
         }
@@ -397,11 +404,14 @@ impl Conn<'_> {
             .await
             .map_err(|_| internal("guest view"))?;
         let tree = serde_json::to_string(&view.roots).unwrap_or_default();
+        let access = crate::guests::guest_access(self.state, self.workspace, &view)
+            .await
+            .map_err(|_| internal("guest access"))?;
         let Some(g) = self.guest.as_mut() else {
             return Ok(false);
         };
         let changed = g.tree != tree;
-        g.pages = view.access;
+        g.pages = access;
         g.tree = tree;
         g.stale = false;
         Ok(changed)

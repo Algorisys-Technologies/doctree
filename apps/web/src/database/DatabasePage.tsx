@@ -52,10 +52,7 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
       {(m) => (
         <article class="dt-page dt-database-page">
           <PageHeader ws={props.ws} pageId={props.pageId} name={m().name} />
-          <Show when={isGuest}>
-            <p class="dt-empty">Databases cannot be shared with guests yet.</p>
-          </Show>
-          <Show when={!isGuest && loaded()}>
+          <Show when={loaded()}>
             <Show
               when={viewId()}
               fallback={

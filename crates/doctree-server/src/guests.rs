@@ -64,6 +64,53 @@ pub async fn guest_view(
     view_for(state, workspace, grants).await
 }
 
+/// Everything a guest may open, with whether they may edit it: the shared pages,
+/// and for shared databases, their rows and the rows' bodies.
+pub async fn guest_access(
+    state: &AppState,
+    workspace: Uuid,
+    view: &doctree_collab::SharedView,
+) -> ApiResult<HashMap<String, bool>> {
+    let mut access = view.access.clone();
+    let mut databases = Vec::new();
+    let mut stack: Vec<&doctree_collab::SharedPage> = view.roots.iter().collect();
+    while let Some(page) = stack.pop() {
+        if page.kind == "database" {
+            databases.push((page.id.clone(), page.can_write));
+        }
+        stack.extend(page.children.iter());
+    }
+    let db = state.db()?;
+    for (id, can_write) in databases {
+        let Ok(oid) = Uuid::parse_str(&id) else {
+            continue;
+        };
+        let updates = doctree_db::pending_updates(db, oid).await?;
+        let Some(head) = doctree_db::collab_head(db, oid).await? else {
+            continue;
+        };
+        // Only this workspace's databases: a page id could name another workspace's doc.
+        if head.workspace_id != workspace || head.kind != "database" {
+            continue;
+        }
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let rows =
+            tokio::task::spawn_blocking(move || doctree_collab::database_rows(&head.state, &logs))
+                .await
+                .map_err(ApiError::internal)?
+                .map_err(ApiError::internal)?;
+        for row in rows {
+            let Ok(row_id) = Uuid::parse_str(&row) else {
+                continue;
+            };
+            // A row's body: uuidv5("body", rowId), as the client makes it.
+            access.insert(Uuid::new_v5(&row_id, b"body").to_string(), can_write);
+            access.insert(row, can_write);
+        }
+    }
+    Ok(access)
+}
+
 /// Tell guest connections of `workspace` to check what they may still see.
 pub fn access_changed(state: &AppState, workspace: Uuid) {
     // An empty frame on the folder's id: guests recheck, everyone else ignores it.

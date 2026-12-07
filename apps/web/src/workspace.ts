@@ -523,6 +523,8 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       await Promise.all(ids.map((id) => store.remove(id)));
       for (const id of ids) dirty?.delete(id); // nothing left to send
       tell({ deleted: ids });
+      // Guests may not delete on the server; what they removed is no longer reachable anyway.
+      if (isGuest) return;
       queueDeletes(ids);
       void flushDeletes();
     },

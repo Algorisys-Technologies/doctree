@@ -1251,3 +1251,148 @@ async fn guests_see_and_edit_only_what_is_shared_with_them() {
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn guests_open_the_rows_of_a_shared_database() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    let (tasks, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let (row, other_row) = (Uuid::new_v4(), Uuid::new_v4());
+
+    // Two database pages in the folder; each database doc lists one row.
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    let update = {
+        use yrs::{Array, MapPrelim, WriteTxn};
+        let mut txn = folder.transact_mut();
+        let pages = txn.get_or_insert_map("pages");
+        for (id, name) in [(tasks, "Tasks"), (other, "Payroll")] {
+            pages.insert(
+                &mut txn,
+                id.to_string(),
+                MapPrelim::from([
+                    ("name", yrs::Any::from(name)),
+                    ("kind", yrs::Any::from("database")),
+                ]),
+            );
+        }
+        let children = txn.get_or_insert_map("children");
+        let yrs::Out::YArray(top) = children.get(&txn, workspace).unwrap() else {
+            panic!("root list")
+        };
+        top.push_back(&mut txn, tasks.to_string());
+        top.push_back(&mut txn, other.to_string());
+        txn.encode_update_v1()
+    };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: ws_id.as_bytes().to_vec(),
+            kind: CollabKind::Folder as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Ok(Frame::Ack(_)) = next(&mut a).await else {
+        panic!("expected ack")
+    };
+    for (db_id, row_id) in [(tasks, row), (other, other_row)] {
+        let doc = yrs::Doc::new();
+        attach(&mut a, db_id, CollabKind::Database, &doc).await;
+        let update = {
+            use yrs::{MapPrelim, WriteTxn};
+            let mut txn = doc.transact_mut();
+            txn.get_or_insert_map("rows").insert(
+                &mut txn,
+                row_id.to_string(),
+                MapPrelim::from([("createdBy", yrs::Any::from("owner"))]),
+            );
+            txn.encode_update_v1()
+        };
+        send(
+            &mut a,
+            Frame::Update(Update {
+                oid: db_id.as_bytes().to_vec(),
+                kind: CollabKind::Database as i32,
+                seq: 0,
+                update,
+            }),
+        )
+        .await;
+        let Ok(Frame::Ack(_)) = next(&mut a).await else {
+            panic!("expected ack")
+        };
+    }
+
+    // Share Tasks with a guest, for editing.
+    let guest_email = new_email("dbguest");
+    let mark = server.sent();
+    let invites = format!("/api/workspaces/{workspace}/pages/{tasks}/invites");
+    server
+        .call(
+            "POST",
+            &invites,
+            Some(owner_token),
+            json!({"email": guest_email, "can_write": true}),
+        )
+        .await;
+    let token = server
+        .token_from_email(mark, &guest_email, "/#/invite/")
+        .await;
+    let (_, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let guest_token = joined["access_token"].as_str().unwrap();
+
+    let mut g = server.socket(workspace, guest_token).await;
+    ready(&mut g).await;
+    let body = Uuid::new_v5(&row, b"body");
+    for (oid, kind) in [
+        (tasks, CollabKind::Database),
+        (row, CollabKind::Row),
+        (body, CollabKind::Document),
+    ] {
+        send(
+            &mut g,
+            Frame::SyncRequest(SyncRequest {
+                oid: oid.as_bytes().to_vec(),
+                kind: kind as i32,
+                state_vector: vec![0],
+            }),
+        )
+        .await;
+        match next_real(&mut g).await {
+            Frame::Update(_) => {}
+            other => panic!("{kind:?} {oid}: {other:?}"),
+        }
+        let Frame::SyncRequest(_) = next_real(&mut g).await else {
+            panic!("expected the server's sync request")
+        };
+    }
+    for (oid, kind) in [(other, CollabKind::Database), (other_row, CollabKind::Row)] {
+        send(
+            &mut g,
+            Frame::SyncRequest(SyncRequest {
+                oid: oid.as_bytes().to_vec(),
+                kind: kind as i32,
+                state_vector: vec![0],
+            }),
+        )
+        .await;
+        let Frame::Notice(n) = next_real(&mut g).await else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(n.code, "forbidden", "{oid}");
+    }
+}
