@@ -125,7 +125,19 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
 - Computed fields: "Created time" (from the database's row entry) and "Last
   edited" (`editedAt` in the row doc's `meta`, set by every `Row.set`). Nobody
   types into them; they sort as text and filter by day.
-- Not yet: the other field types.
+- Relations link a row to rows of a database (another, or the same one): the
+  cell holds row ids, and the field's `options.relation.databaseId` says where.
+  `useDatabase` opens the databases relations point to, one level deep, and
+  passes them to `Database.cell` as a `CellContext`.
+- Rollups sum up a relation's rows (show, count, count values, sum, average,
+  smallest, largest) and update live when those rows change.
+- Formulas (`formula.ts`) are a small expression language, parsed and
+  evaluated by hand (no `eval`): `prop("Name")`, arithmetic, comparisons,
+  `and`/`or`/`not`, `if`, `concat`, `round` and a few more. They refer to
+  fields by name; a formula that reads itself stops at a depth limit.
+- A guest sees a relation's titles only if the linked database is shared with
+  them too.
+- Not yet: checklist, person and media fields.
 
 ## Block editor (`packages/block-editor-*`)
 
@@ -319,8 +331,9 @@ One protocol, with no Redis dependency. Schema:
    with per-page sharing. Tabs share one connection. Password reset is covered
    by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
-   their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids. To do:
-   relation, rollup and formula.
+   their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
+   times, relations, rollups and formulas. To do: checklist, person and media
+   fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

@@ -13,6 +13,7 @@ import { compareCells, isDateLike, matchesFilter, rowBodyId, type CellValue, typ
 import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
+import { ComputedText, RelationCell } from "./relation";
 import type { OpenDatabase } from "./useDatabase";
 
 export interface GridRow {
@@ -34,7 +35,7 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
   let rows = db.rowOrder(viewId).map((id) => {
     const row = open.row(id);
     const cells: Record<string, CellValue> = {};
-    for (const f of needed.values()) cells[f.id] = db.cell(f, id, row);
+    for (const f of needed.values()) cells[f.id] = db.cell(f, id, row, open.ctx);
     return { id, cells };
   });
   const filters = db.filters(viewId);
@@ -66,6 +67,8 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
 export function Grid(props: {
   ws: Workspace;
   open: OpenDatabase;
+  /** The database's id (its page's id). */
+  databaseId: string;
   viewId: string;
   readOnly: boolean;
   onFilter(fieldId: string): void;
@@ -124,6 +127,22 @@ export function Grid(props: {
         );
       case "url":
         return <LinkText value={typeof value === "string" ? value : ""} />;
+      case "relation":
+        return (
+          <RelationCell
+            open={props.open}
+            field={f}
+            rowId={r.id}
+            value={value}
+            readOnly={props.readOnly}
+            onChange={(v) => setCell(r.id, f.id, v)}
+            isOpen={pickerCell() === `${r.id}:${f.id}`}
+            onOpenChange={(o) => setPickerCell(o ? `${r.id}:${f.id}` : null)}
+          />
+        );
+      case "rollup":
+      case "formula":
+        return <ComputedText field={f} value={value} />;
       case "createdTime":
       case "editedTime":
         return <span class="dt-cell-text dt-cell-fill dt-muted">{formatDate(value)}</span>;
@@ -165,6 +184,9 @@ export function Grid(props: {
           <Show when={fieldMap().get(f.id)}>
             {(live) => (
               <FieldMenu
+                ws={props.ws}
+                source={props.open}
+                databaseId={props.databaseId}
                 db={db}
                 viewId={props.viewId}
                 field={live()}

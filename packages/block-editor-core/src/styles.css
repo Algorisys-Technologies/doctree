@@ -178,3 +178,6 @@
 /* Embeds: the app draws the inside. */
 .zbe-embed { margin: 0.5rem 0; margin-left: calc(var(--zbe-indent, 0) * var(--zbe-step)); }
 .zbe-embed-unknown { padding: 0.75rem; border: 1px dashed currentColor; border-radius: 6px; opacity: 0.6; font-size: 0.875rem; }
+/* Wide embeds scroll inside their block, not the page. */
+.zbe-embed { min-width: 0; max-width: 100%; }
+.zbe-embed-body { overflow-x: auto; }

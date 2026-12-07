@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { Database, Row, compareCells, matchesFilter, readCell } from "./database";
+import { Database, Row, compareCells, matchesFilter, readCell, type CellContext } from "./database";
 
 const sync = (a: Y.Doc, b: Y.Doc) => {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
@@ -209,5 +209,71 @@ describe("computed time fields", () => {
     expect(row.meta.get("editedBy")).toBe("you");
     expect(matchesFilter(db.field(created)!, "2030-01-02T09:05", { fieldId: created, op: "is", value: "2030-01-02" })).toBe(true);
     expect(matchesFilter(db.field(created)!, "2030-01-02T09:05", { fieldId: created, op: "gt", value: "2030-01-01" })).toBe(true);
+  });
+});
+
+describe("relations, rollups and formulas", () => {
+  test("a rollup sums up the linked rows; a formula reads the row", () => {
+    // Projects link to tasks; tasks have hours.
+    const tasks = new Database(new Y.Doc());
+    tasks.init("me", { rows: 0 });
+    const hours = tasks.addField("Hours", "number");
+    const taskRows = new Map<string, Row>();
+    for (const [title, h] of [
+      ["Design", 3],
+      ["Build", 5],
+      ["Ship", null],
+    ] as const) {
+      const id = tasks.addRow("me");
+      const r = new Row(new Y.Doc());
+      r.set(tasks.primaryField()!.id, title);
+      if (h !== null) r.set(hours, h);
+      taskRows.set(id, r);
+    }
+    const projects = new Database(new Y.Doc());
+    projects.init("me", { rows: 0 });
+    const link = projects.addField("Tasks", "relation");
+    projects.setRelation(link, "tasks-db");
+    const total = projects.addField("Total", "rollup");
+    projects.setRollup(total, { relationField: link, targetField: hours, calc: "sum" });
+    const names = projects.addField("Names", "rollup");
+    projects.setRollup(names, { relationField: link, targetField: tasks.primaryField()!.id, calc: "show" });
+    const count = projects.addField("Count", "rollup");
+    projects.setRollup(count, { relationField: link, calc: "count" });
+    const rate = projects.addField("Rate", "number");
+    const cost = projects.addField("Cost", "formula");
+    projects.setFormula(cost, 'prop("Total") * prop("Rate")');
+    const label = projects.addField("Label", "formula");
+    projects.setFormula(label, 'concat(prop("Tasks"), " tasks, ", if(prop("Cost") > 100, "big", "small"))');
+
+    const pid = projects.addRow("me");
+    const p = new Row(new Y.Doc());
+    p.set(link, [...taskRows.keys()]);
+    p.set(rate, 25);
+    const ctx: CellContext = {
+      database: (id) => (id === "tasks-db" ? { db: tasks, row: (r) => taskRows.get(r) } : undefined),
+    };
+    const cell = (f: string) => projects.cell(projects.field(f)!, pid, p, ctx);
+    expect(projects.field(link)?.relation).toEqual({ databaseId: "tasks-db" });
+    expect(cell(link)).toEqual([...taskRows.keys()]);
+    expect(cell(total)).toBe(8);
+    expect(cell(names)).toBe("Design, Build, Ship");
+    expect(cell(count)).toBe(3);
+    expect(cell(cost)).toBe(200);
+    expect(cell(label)).toBe("3 tasks, big");
+    // Without the other database, the rollup is empty, and so is what reads it.
+    expect(projects.cell(projects.field(total)!, pid, p)).toBeNull();
+    expect(projects.cell(projects.field(cost)!, pid, p)).toBeNull();
+    // A formula that reads itself (through another) stops instead of looping.
+    const a = projects.addField("A", "formula");
+    const b = projects.addField("B", "formula");
+    projects.setFormula(a, 'prop("B") + 1');
+    projects.setFormula(b, 'prop("A") + 1');
+    expect(cell(a)).toBeNull();
+    // Sorting and filtering computed values.
+    const f = projects.field(cost)!;
+    expect(compareCells(f, 9, 10)).toBeLessThan(0);
+    expect(matchesFilter(f, 200, { fieldId: cost, op: "gt", value: "150" })).toBe(true);
+    expect(matchesFilter(projects.field(label)!, "3 tasks, big", { fieldId: label, op: "contains", value: "BIG" })).toBe(true);
   });
 });

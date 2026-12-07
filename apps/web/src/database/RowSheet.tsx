@@ -4,6 +4,7 @@ import { BlockEditor } from "@doctree/block-editor-solid";
 import { yjsAdapter } from "@doctree/block-editor-core/yjs";
 import { isComputed, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import { contentOf, type Workspace } from "../workspace";
+import { ComputedText, RelationCell } from "./relation";
 import { CheckboxCell, DateCell, LinkText, OptionCell, TYPE_ICON, formatDate } from "./cells";
 import type { OpenDatabase } from "./useDatabase";
 
@@ -34,7 +35,10 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
   const db = props.open.db;
   const fields = createMemo(() => (props.open.version(), db.fieldOrder(props.viewId).map((id) => db.field(id)!)));
   const primary = () => fields().find((f) => f.primary);
-  const value = (f: FieldInfo): CellValue => (props.open.version(), props.open.db.cell(f, props.rowId!, props.open.row(props.rowId!)));
+  const value = (f: FieldInfo): CellValue => (
+    props.open.version(),
+    props.open.db.cell(f, props.rowId!, props.open.row(props.rowId!), props.open.ctx)
+  );
   const set = (f: FieldInfo, v: CellValue) => props.open.row(props.rowId)?.set(f.id, v, props.ws.userId);
   const [picker, setPicker] = createSignal<string | null>(null);
   const [bodyId] = createResource(() => rowBodyId(props.rowId));
@@ -75,6 +79,21 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
                       open={picker() === f.id}
                       onOpenChange={(o) => setPicker(o ? f.id : null)}
                     />
+                  </Match>
+                  <Match when={f.type === "relation"}>
+                    <RelationCell
+                      open={props.open}
+                      field={f}
+                      rowId={props.rowId!}
+                      value={value(f)}
+                      readOnly={props.readOnly}
+                      onChange={(v) => set(f, v)}
+                      isOpen={picker() === f.id}
+                      onOpenChange={(o) => setPicker(o ? f.id : null)}
+                    />
+                  </Match>
+                  <Match when={f.type === "rollup" || f.type === "formula"}>
+                    <ComputedText field={f} value={value(f)} />
                   </Match>
                   <Match when={isComputed(f.type)}>
                     <span class="dt-muted">{formatDate(value(f))}</span>

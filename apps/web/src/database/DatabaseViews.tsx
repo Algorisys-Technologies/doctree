@@ -135,7 +135,7 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
                   <>
                     <Switch
                       fallback={
-                        <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
+                        <Grid ws={props.ws} open={open} databaseId={props.pageId} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
                       }
                     >
                       <Match when={(open.version(), db.view(id)?.layout === "board")}>

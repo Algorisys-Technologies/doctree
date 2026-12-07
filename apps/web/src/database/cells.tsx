@@ -10,6 +10,9 @@ export const TYPE_LABEL: Record<FieldType, string> = {
   checkbox: "Checkbox",
   date: "Date",
   url: "Link",
+  relation: "Relation",
+  rollup: "Rollup",
+  formula: "Formula",
   createdTime: "Created time",
   editedTime: "Last edited",
 };
@@ -22,6 +25,9 @@ export const TYPE_ICON: Record<FieldType, IconName> = {
   checkbox: "check-circle",
   date: "calendar",
   url: "external-link",
+  relation: "arrow-right",
+  rollup: "inbox",
+  formula: "cog",
   createdTime: "clock",
   editedTime: "clock",
 };

@@ -1,5 +1,5 @@
-import { CollabKind, Database, Row } from "@doctree/model";
-import { createSignal, onCleanup, type Accessor } from "solid-js";
+import { CollabKind, Database, Row, type CellContext } from "@doctree/model";
+import { createEffect, createSignal, getOwner, on, onCleanup, runWithOwner, type Accessor } from "solid-js";
 import type { PageHandle, Workspace } from "../workspace";
 
 export interface OpenDatabase {
@@ -9,6 +9,10 @@ export interface OpenDatabase {
   /** Changes on any edit to the database or one of its rows. */
   version: Accessor<number>;
   row(id: string): Row | undefined;
+  /** For cells that read other databases (relations, rollups). */
+  ctx: CellContext;
+  /** Another open database by id (this one, or one a relation points to). */
+  other(id: string): OpenDatabase | undefined;
 }
 
 /**
@@ -16,7 +20,7 @@ export interface OpenDatabase {
  * component lives. Rows that join or leave the database are opened and closed
  * as they do.
  */
-export function useDatabase(ws: Workspace, databaseId: string): OpenDatabase {
+export function useDatabase(ws: Workspace, databaseId: string, opts: { related?: boolean } = { related: true }): OpenDatabase {
   const handle = ws.openCollab(databaseId, CollabKind.Database);
   const db = new Database(handle.doc);
   const [version, setVersion] = createSignal(0);
@@ -49,13 +53,30 @@ export function useDatabase(ws: Workspace, databaseId: string): OpenDatabase {
       rows.delete(id);
     }
   };
+  // The databases relations point to, opened (one level deep) while this one is.
+  const owner = getOwner();
+  const related = new Map<string, OpenDatabase>();
+  const syncRelated = () => {
+    if (closed || !opts.related) return;
+    for (const id of db.fields.keys()) {
+      const target = db.field(id)?.relation?.databaseId;
+      if (!target || target === databaseId || related.has(target)) continue;
+      runWithOwner(owner, () => {
+        const other = useDatabase(ws, target, { related: false });
+        related.set(target, other);
+        createEffect(on(other.version, bump, { defer: true }));
+      });
+    }
+  };
   const onDatabase = () => {
     syncRows();
+    syncRelated();
     bump();
   };
   handle.doc.on("update", onDatabase);
   const ready = handle.ready.then(() => {
     syncRows();
+    syncRelated();
     bump();
   });
 
@@ -70,5 +91,18 @@ export function useDatabase(ws: Workspace, databaseId: string): OpenDatabase {
     void handle.destroy();
   });
 
-  return { db, ready, version, row: (id) => rows.get(id)?.row };
+  const self: OpenDatabase = {
+    db,
+    ready,
+    version,
+    row: (id) => rows.get(id)?.row,
+    other: (id) => (id === databaseId ? self : related.get(id)),
+    ctx: {
+      database: (id) => {
+        const o = id === databaseId ? self : related.get(id);
+        return o && { db: o.db, row: o.row };
+      },
+    },
+  };
+  return self;
 }

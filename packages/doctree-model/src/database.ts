@@ -1,9 +1,12 @@
 import * as Y from "yjs";
+import { compileFormula, type FormulaValue } from "./formula";
 
 /**
  * The database doc: the schema and the views of one database, with no cell data.
  *
  *   fields: Map<fieldId, Map{name, type, primary?, options: Map<optionKind, Map>}>
+ *           (option kinds: select {choices}, relation {databaseId},
+ *            rollup {relationField, targetField, calc}, formula {expression})
  *   rows:   Map<rowId, Map{createdAt, createdBy}>     which rows belong here
  *   views:  Map<viewId, Map{name, layout, rowOrder: Array, fieldOrder: Array,
  *                           widths: Map, hidden: Map, sorts: Array, filters: Array}>
@@ -17,14 +20,47 @@ import * as Y from "yjs";
  * type (`readCell`), and the old value comes back if the type is changed back.
  */
 
-export const FIELD_TYPES = ["text", "number", "select", "multiSelect", "checkbox", "date", "url", "createdTime", "editedTime"] as const;
+export const FIELD_TYPES = [
+  "text",
+  "number",
+  "select",
+  "multiSelect",
+  "checkbox",
+  "date",
+  "url",
+  "relation",
+  "rollup",
+  "formula",
+  "createdTime",
+  "editedTime",
+] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
 
 /** Fields whose value the app works out (from the row's history); nobody types into them. */
-export const COMPUTED_TYPES: readonly FieldType[] = ["createdTime", "editedTime"];
+export const COMPUTED_TYPES: readonly FieldType[] = ["rollup", "formula", "createdTime", "editedTime"];
 export const isComputed = (type: FieldType) => COMPUTED_TYPES.includes(type);
 /** Fields holding a day (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM): filtered by day. */
-export const isDateLike = (type: FieldType) => type === "date" || isComputed(type);
+export const isDateLike = (type: FieldType) => type === "date" || type === "createdTime" || type === "editedTime";
+
+/** How a rollup sums up the related rows' values. */
+export const ROLLUP_CALCS = ["show", "count", "countValues", "sum", "average", "min", "max"] as const;
+export type RollupCalc = (typeof ROLLUP_CALCS)[number];
+
+export interface RollupConfig {
+  /** A relation field of this database. */
+  relationField?: string;
+  /** A field of the related database. */
+  targetField?: string;
+  calc: RollupCalc;
+}
+
+/**
+ * Other databases a cell may need: a relation's titles, a rollup's values.
+ * The app passes the ones it has open; a missing one reads as empty.
+ */
+export interface CellContext {
+  database(id: string): { db: Database; row(id: string): Row | undefined } | undefined;
+}
 
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 export type OptionColor = (typeof OPTION_COLORS)[number];
@@ -43,6 +79,12 @@ export interface FieldInfo {
   primary: boolean;
   /** The select choices. Shown for select types; kept (and used to read old values) for the rest. */
   options: SelectOption[];
+  /** For relations: the database whose rows it links to. */
+  relation?: { databaseId: string };
+  /** For rollups. */
+  rollup?: RollupConfig;
+  /** For formulas: the expression (see formula.ts). */
+  formula?: string;
 }
 
 export type ViewLayout = "grid" | "board" | "calendar";
@@ -122,7 +164,69 @@ export class Database {
       primary: f.get("primary") === true,
       // Kept whatever the type, so values chosen before a type change still read.
       options: this.optionList(f, SELECT).map(readOption),
+      relation: type === "relation" ? this.relationOf(f) : undefined,
+      rollup: type === "rollup" ? this.rollupOf(f) : undefined,
+      formula: type === "formula" ? ((this.config(f, "formula")?.get("expression") as string | undefined) ?? "") : undefined,
     };
+  }
+
+  private config(f: Y.Map<unknown>, kind: string): Y.Map<unknown> | undefined {
+    return (f.get("options") as Y.Map<Y.Map<unknown>> | undefined)?.get(kind);
+  }
+
+  private setConfig(fieldId: string, kind: string, values: Record<string, unknown>) {
+    const f = this.fields.get(fieldId);
+    if (!f) return;
+    this.doc.transact(() => {
+      const all = f.get("options") as Y.Map<Y.Map<unknown>>;
+      let entry = all.get(kind);
+      if (!entry) {
+        entry = new Y.Map();
+        all.set(kind, entry);
+      }
+      for (const [k, v] of Object.entries(values)) {
+        if (v === undefined) entry.delete(k);
+        else entry.set(k, v);
+      }
+    });
+  }
+
+  private relationOf(f: Y.Map<unknown>): { databaseId: string } | undefined {
+    const id = this.config(f, "relation")?.get("databaseId");
+    return typeof id === "string" ? { databaseId: id } : undefined;
+  }
+
+  private rollupOf(f: Y.Map<unknown>): RollupConfig {
+    const c = this.config(f, "rollup");
+    const calc = c?.get("calc") as RollupCalc | undefined;
+    return {
+      relationField: c?.get("relationField") as string | undefined,
+      targetField: c?.get("targetField") as string | undefined,
+      calc: calc && ROLLUP_CALCS.includes(calc) ? calc : "show",
+    };
+  }
+
+  /** Link a relation field to a database (this one included). */
+  setRelation(fieldId: string, databaseId: string) {
+    this.setConfig(fieldId, "relation", { databaseId });
+  }
+
+  setRollup(fieldId: string, config: Partial<RollupConfig>) {
+    this.setConfig(fieldId, "rollup", { ...config });
+  }
+
+  setFormula(fieldId: string, expression: string) {
+    this.setConfig(fieldId, "formula", { expression });
+  }
+
+  /** A field by name (formulas refer to fields by name); the first one wins. */
+  fieldByName(name: string): FieldInfo | undefined {
+    const wanted = name.trim().toLowerCase();
+    for (const id of this.fields.keys()) {
+      const f = this.field(id);
+      if (f && f.name.trim().toLowerCase() === wanted) return f;
+    }
+    return undefined;
   }
 
   primaryField(): FieldInfo | undefined {
@@ -435,17 +539,77 @@ export class Database {
     return { at: r?.get("createdAt") as number | undefined, by: r?.get("createdBy") as string | undefined };
   }
 
-  /** A cell as a view shows it: stored cells read through the field's type, computed ones worked out. */
-  cell(field: FieldInfo, rowId: string, row: Row | undefined): CellValue {
+  /**
+   * A cell as a view shows it: stored cells read through the field's type,
+   * computed ones worked out. Rollups need `ctx` for the related database.
+   */
+  cell(field: FieldInfo, rowId: string, row: Row | undefined, ctx?: CellContext, depth = 0): CellValue {
     switch (field.type) {
       case "createdTime":
         return stamp(this.rowCreated(rowId).at);
       case "editedTime":
         return stamp((row?.meta.get("editedAt") as number | undefined) ?? this.rowCreated(rowId).at);
+      case "rollup":
+        return depth > MAX_DEPTH ? null : this.rollup(field, row, ctx, depth);
+      case "formula": {
+        if (depth > MAX_DEPTH || !field.formula) return null;
+        try {
+          const v = compileFormula(field.formula).run((name) => {
+            const f = this.fieldByName(name);
+            return f && f.id !== field.id ? formulaValue(f, this.cell(f, rowId, row, ctx, depth + 1)) : null;
+          });
+          return typeof v === "number" && !Number.isFinite(v) ? null : v;
+        } catch {
+          return null; // the field menu shows the error
+        }
+      }
       default:
         return readCell(field, row?.raw(field.id));
     }
   }
+
+  private rollup(field: FieldInfo, row: Row | undefined, ctx: CellContext | undefined, depth: number): CellValue {
+    const cfg = field.rollup;
+    const rel = cfg?.relationField ? this.field(cfg.relationField) : undefined;
+    if (!cfg || rel?.type !== "relation" || !rel.relation) return null;
+    const ids = readCell(rel, row?.raw(rel.id));
+    const linked = Array.isArray(ids) ? ids : [];
+    if (cfg.calc === "count") return linked.length;
+    const other = ctx?.database(rel.relation.databaseId);
+    const target = cfg.targetField ? other?.db.field(cfg.targetField) : undefined;
+    if (!other || !target) return null;
+    const values = linked.map((id) => other.db.cell(target, id, other.row(id), ctx, depth + 1));
+    const filled = values.filter((v) => !(v === null || v === "" || (Array.isArray(v) && v.length === 0)));
+    if (cfg.calc === "countValues") return filled.length;
+    if (cfg.calc === "show") return filled.map((v) => cellText(target, v)).join(", ") || null;
+    const nums = filled
+      .map((v) => (typeof v === "number" ? v : typeof v === "boolean" ? Number(v) : Number(v)))
+      .filter((n) => Number.isFinite(n));
+    if (!nums.length) return null;
+    switch (cfg.calc) {
+      case "sum":
+        return nums.reduce((a, b) => a + b, 0);
+      case "average":
+        return nums.reduce((a, b) => a + b, 0) / nums.length;
+      case "min":
+        return Math.min(...nums);
+      case "max":
+        return Math.max(...nums);
+    }
+    return null;
+  }
+}
+
+/** How deep computed fields may read other computed fields (a formula of a rollup of …). */
+const MAX_DEPTH = 6;
+
+/** A cell as a formula sees it. */
+function formulaValue(field: FieldInfo, value: CellValue): FormulaValue {
+  if (value === null) return null;
+  if (field.type === "relation") return Array.isArray(value) ? value.length : 0;
+  if (field.type === "select" || field.type === "multiSelect") return cellText(field, value) || null;
+  if (Array.isArray(value)) return value.join(", ");
+  return value;
 }
 
 /** A local time as YYYY-MM-DDTHH:MM, which sorts as text and starts with its day. */
@@ -553,6 +717,10 @@ export function readCell(field: FieldInfo, raw: unknown): CellValue {
       const ids = toOptionIds(field, raw);
       return ids.length ? ids : null;
     }
+    case "relation": {
+      const ids = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+      return ids.filter((x): x is string => typeof x === "string" && x !== "");
+    }
     default:
       return null; // computed: see Database.cell
   }
@@ -582,6 +750,9 @@ export function cellText(field: FieldInfo, value: CellValue): string {
     return optionNames(field, ids).join(", ");
   }
   if (field.type === "checkbox") return value ? "Yes" : "No";
+  if (field.type === "relation") return Array.isArray(value) ? `${value.length} linked` : "";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") return String(Math.round(value * 1e6) / 1e6);
   return String(value);
 }
 
@@ -597,6 +768,13 @@ export function compareCells(field: FieldInfo, a: CellValue, b: CellValue): numb
       return (a as number) - (b as number);
     case "checkbox":
       return Number(a === true) - Number(b === true);
+    case "relation":
+      return (Array.isArray(a) ? a.length : 0) - (Array.isArray(b) ? b.length : 0);
+    case "rollup":
+    case "formula":
+      if (typeof a === "number" && typeof b === "number") return a - b;
+      if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+      return cellText(field, a).localeCompare(cellText(field, b), undefined, { numeric: true, sensitivity: "base" });
     case "select":
     case "multiSelect": {
       // By the options' order, which the user controls.
@@ -624,6 +802,11 @@ export function filterOps(type: FieldType): FilterOp[] {
     case "createdTime":
     case "editedTime":
       return ["is", "gt", "lt"];
+    case "relation":
+      return ["isNotEmpty", "isEmpty"];
+    case "rollup":
+    case "formula":
+      return ["is", "isNot", "contains", "gt", "lt", "isEmpty", "isNotEmpty"];
     default:
       return ["contains", "notContains", "is", "isNot", "isEmpty", "isNotEmpty"];
   }
@@ -650,6 +833,25 @@ export function matchesFilter(field: FieldInfo, value: CellValue, filter: Filter
     case "multiSelect": {
       const has = Array.isArray(value) && value.includes(String(target));
       return op === "contains" ? has : op === "notContains" ? !has : true;
+    }
+    case "rollup":
+    case "formula": {
+      const n = Number(target);
+      if (typeof value === "number" && String(target).trim() !== "" && Number.isFinite(n)) {
+        return op === "is"
+          ? value === n
+          : op === "isNot"
+            ? value !== n
+            : op === "gt"
+              ? value > n
+              : op === "lt"
+                ? value < n
+                : String(value).includes(String(target));
+      }
+      const v = cellText(field, value).toLowerCase();
+      const t = String(target).toLowerCase();
+      if (op === "gt" || op === "lt") return value !== null && (op === "gt" ? v > t : v < t);
+      return op === "is" ? v === t : op === "isNot" ? v !== t : op === "contains" ? v.includes(t) : true;
     }
     case "date":
     case "createdTime":

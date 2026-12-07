@@ -291,3 +291,16 @@ tr:hover .dt-open-row { display: inline-block; }
 input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var(--zen-color-border); outline: none; }
 .dt-group + .dt-group { margin-top: 12px; }
 .dt-group-head { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.dt-link-chip {
+  display: inline-block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+  padding: 0 6px; border-radius: 4px; font-size: 0.8125rem; text-decoration: underline; text-decoration-color: var(--zen-color-border);
+  background: var(--zen-color-muted);
+}
+.dt-menu-col { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
+.dt-menu-note { margin: 2px 0 6px; max-width: 18rem; }
+.dt-formula-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; padding: 6px; border-radius: 6px; resize: vertical;
+  border: 1px solid var(--zen-color-border); background: var(--zen-color-background); color: inherit; min-width: 16rem;
+}
+.dt-formula-input[aria-invalid] { border-color: var(--zen-color-error, #c0392b); }
+.dt-inline-db { min-width: 0; max-width: 100%; }
