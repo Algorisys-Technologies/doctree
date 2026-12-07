@@ -213,7 +213,7 @@ function FieldConfig(props: { ws: Workspace; source: OpenDatabase; databaseId: s
   const db = () => props.source.db;
   const folder = props.ws.folder;
   const databases = () =>
-    [...folder.pages.keys()]
+    folder.ids()
       .filter((id) => folder.meta(id)?.kind === "database" && !folder.isTrashed(id))
       .map((id) => ({ id, name: (id === props.databaseId ? "This database" : folder.meta(id)?.name) || "Untitled" }));
   const relations = () => (

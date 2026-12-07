@@ -250,7 +250,7 @@ async fn sign_up_sync_and_collaborate() {
         &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
     );
     let pages = folder.get_or_insert_map("pages");
-    assert_eq!(pages.len(&folder.transact()), 2, "General and Private");
+    assert_eq!(pages.len(&folder.transact()), 1, "General (private pages have their own folder)");
 
     // Only the workspace's own id may be a folder doc.
     send(
@@ -1395,4 +1395,151 @@ async fn guests_open_the_rows_of_a_shared_database() {
         };
         assert_eq!(n.code, "forbidden", "{oid}");
     }
+}
+
+#[tokio::test]
+async fn private_pages_are_their_owners_only() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let owner_id = Uuid::parse_str(owner["user"]["id"].as_str().unwrap()).unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    let email = new_email("member");
+    let mark = server.sent();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(owner_token),
+            json!({"email": email}),
+        )
+        .await;
+    let token = server.token_from_email(mark, &email, "/#/invite/").await;
+    let (_, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let member_token = joined["access_token"].as_str().unwrap();
+    let member_id = Uuid::parse_str(joined["user"]["id"].as_str().unwrap()).unwrap();
+    let private_folder = |user: Uuid| Uuid::new_v5(&ws_id, format!("private:{user}").as_bytes());
+
+    // The member cannot squat the owner's private folder before the owner opens it.
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    let refused = |oid: Uuid, kind: CollabKind| {
+        Frame::SyncRequest(SyncRequest {
+            oid: oid.as_bytes().to_vec(),
+            kind: kind as i32,
+            state_vector: vec![0],
+        })
+    };
+    send(
+        &mut b,
+        refused(private_folder(owner_id), CollabKind::Document),
+    )
+    .await;
+    let Frame::Notice(n) = next_real(&mut b).await else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(n.code, "forbidden");
+
+    // The owner opens their private folder, and writes a page that starts private.
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    attach(
+        &mut a,
+        private_folder(owner_id),
+        CollabKind::Folder,
+        &yrs::Doc::new(),
+    )
+    .await;
+    let (secret, shared) = (Uuid::new_v4(), Uuid::new_v4());
+    let privacy = format!("/api/workspaces/{workspace}/docs/privacy");
+    let (status, body) = server
+        .call(
+            "POST",
+            &privacy,
+            Some(owner_token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["changed"], 1);
+    attach(&mut a, secret, CollabKind::Document, &yrs::Doc::new()).await;
+
+    // The member can open neither the folder (as anything) nor the page, nor delete the page.
+    send(
+        &mut b,
+        refused(private_folder(owner_id), CollabKind::Folder),
+    )
+    .await;
+    let Frame::Notice(n) = next_real(&mut b).await else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(n.code, "bad_kind");
+    for oid in [private_folder(owner_id), secret] {
+        send(&mut b, refused(oid, CollabKind::Document)).await;
+        let Frame::Notice(n) = next_real(&mut b).await else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(n.code, "forbidden", "{oid}");
+    }
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/delete"),
+            Some(member_token),
+            json!({"oids": [secret]}),
+        )
+        .await;
+    attach(&mut a, secret, CollabKind::Document, &yrs::Doc::new()).await; // still there
+    // Nor can they take it over.
+    let (_, body) = server
+        .call(
+            "POST",
+            &privacy,
+            Some(member_token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": false}),
+        )
+        .await;
+    assert_eq!(body["changed"], 0);
+    // But the member has a private folder of their own.
+    attach(
+        &mut b,
+        private_folder(member_id),
+        CollabKind::Folder,
+        &yrs::Doc::new(),
+    )
+    .await;
+
+    // A shared page the member has open closes for them when the owner makes it private…
+    attach(&mut a, shared, CollabKind::Document, &yrs::Doc::new()).await;
+    attach(&mut b, shared, CollabKind::Document, &yrs::Doc::new()).await;
+    server
+        .call(
+            "POST",
+            &privacy,
+            Some(owner_token),
+            json!({"docs": [{"oid": shared, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let Frame::AccessChanged(c) = next_real(&mut b).await else {
+        panic!("expected the page to close")
+    };
+    assert_eq!(
+        (c.oid.as_slice(), c.can_read),
+        (shared.as_bytes().as_slice(), false)
+    );
+    // …and opens again when it is shared back.
+    server
+        .call(
+            "POST",
+            &privacy,
+            Some(owner_token),
+            json!({"docs": [{"oid": shared, "kind": "document"}], "private": false}),
+        )
+        .await;
+    attach(&mut b, shared, CollabKind::Document, &yrs::Doc::new()).await;
 }

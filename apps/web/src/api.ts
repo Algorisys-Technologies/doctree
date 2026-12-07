@@ -148,7 +148,10 @@ export class Session {
   }
 
   static async signUp(server: string, email: string, password: string, name: string): Promise<Session> {
-    const res = await request<SessionResponse>(server, "/api/auth/signup", { method: "POST", body: JSON.stringify({ email, password, name }) });
+    const res = await request<SessionResponse>(server, "/api/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({ email, password, name }),
+    });
     return Session.start(server, res);
   }
 
@@ -232,7 +235,8 @@ export class Session {
     });
     const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; message?: string };
     if (res.status === 413) throw new ApiError(413, "too_large", "Images can be at most 20 MB.");
-    if (!res.ok || !body.id) throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+    if (!res.ok || !body.id)
+      throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
     return body.id;
   }
 
@@ -319,6 +323,14 @@ export class Session {
     return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/access?${q}`, { method: "DELETE" });
   }
 
+  /** Make pages private to me, or the workspace's again (databases take their rows along). */
+  setPrivacy(workspaceId: string, docs: Array<{ oid: string; kind: "document" | "database" }>, isPrivate: boolean) {
+    return this.authed<{ changed: number }>(`/api/workspaces/${workspaceId}/docs/privacy`, {
+      method: "POST",
+      body: JSON.stringify({ docs, private: isPrivate }),
+    });
+  }
+
   /** Delete docs on the server for good (pages emptied from the trash). */
   deleteDocs(workspaceId: string, oids: string[]) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/docs/delete`, { method: "POST", body: JSON.stringify({ oids }) });
@@ -326,7 +338,10 @@ export class Session {
 
   async signOut() {
     localStorage.removeItem(KEY);
-    await request(this.server, "/api/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token: this.stored.refreshToken }) }).catch(() => {});
+    await request(this.server, "/api/auth/logout", {
+      method: "POST",
+      body: JSON.stringify({ refresh_token: this.stored.refreshToken }),
+    }).catch(() => {});
   }
 }
 

@@ -184,7 +184,17 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
                     if event.oid == workspace && let Some(g) = conn.guest.as_mut() {
                         g.stale = true;
                     }
-                    if event.frame.is_empty() { continue; }
+                    if event.frame.is_empty() {
+                        // A doc's privacy changed: close it if we may no longer open it.
+                        if event.oid != workspace && conn.attached.contains_key(&event.oid) {
+                            let mut failed = false;
+                            for reply in conn.recheck_doc(event.oid).await {
+                                if socket.send(reply).await.is_err() { failed = true; break; }
+                            }
+                            if failed { break; }
+                        }
+                        continue;
+                    }
                     if event.origin != conn.id && conn.attached.contains_key(&event.oid)
                         && socket.send(Message::Binary(event.frame.clone())).await.is_err() {
                         break;
@@ -247,11 +257,14 @@ impl Conn<'_> {
         let kind = CollabKind::try_from(req.kind).unwrap_or(CollabKind::Unspecified);
         let name =
             kind_name(kind).ok_or(("bad_kind", "Say what kind of doc this is.".to_owned()))?;
-        // The folder doc's id is the workspace id, and nothing else may use it.
-        if (kind == CollabKind::Folder) != (oid == self.workspace) {
+        // The folder doc's id is the workspace id; a member's private folder has
+        // an id made from theirs. Nothing else is a folder.
+        let private_folder = crate::private::private_folder_id(self.workspace, self.user);
+        let folder_id = oid == self.workspace || (self.guest.is_none() && oid == private_folder);
+        if (kind == CollabKind::Folder) != folder_id {
             return Err((
                 "bad_kind",
-                "Only the workspace's own folder doc is a folder.".into(),
+                "Only the workspace's folder and your private folder are folders.".into(),
             ));
         }
         if self.guest.is_some() {
@@ -278,11 +291,30 @@ impl Conn<'_> {
             .state
             .db()
             .map_err(|_| ("no_database", String::new()))?;
+        // Someone's private folder id must not be taken first as another kind of doc.
+        if kind != CollabKind::Folder
+            && doctree_db::collab_head(db, oid)
+                .await
+                .map_err(internal)?
+                .is_none()
+            && doctree_db::members(db, self.workspace)
+                .await
+                .map_err(internal)?
+                .iter()
+                .any(|m| crate::private::private_folder_id(self.workspace, m.user_id) == oid)
+        {
+            return Err(("forbidden", "This id is taken.".into()));
+        }
         let owner = doctree_db::ensure_collab(db, oid, self.workspace, name)
             .await
             .map_err(internal)?;
         if owner != self.workspace {
             return Err(("forbidden", "This doc belongs to another workspace.".into()));
+        }
+        if oid == private_folder {
+            doctree_db::own_folder(db, oid, self.user)
+                .await
+                .map_err(internal)?;
         }
 
         // Updates first, then the head: see `doctree_db::pending_updates`.
@@ -293,6 +325,9 @@ impl Conn<'_> {
             .await
             .map_err(internal)?
             .ok_or(("gone", "This doc was deleted.".into()))?;
+        if !crate::private::may_open(head.owner_id, self.user) {
+            return Err(("forbidden", "This page is private.".into()));
+        }
         let seq = updates
             .last()
             .map_or(head.compacted_seq, |(seq, _)| *seq.max(&head.compacted_seq));
@@ -453,6 +488,26 @@ impl Conn<'_> {
             out.push(notice(Level::Info, "tree_changed", ""));
         }
         out
+    }
+
+    /// After a doc's privacy changed: close it if it is someone else's now.
+    async fn recheck_doc(&mut self, oid: Uuid) -> Vec<Message> {
+        let Ok(db) = self.state.db() else {
+            return vec![];
+        };
+        let Ok(head) = doctree_db::collab_head(db, oid).await else {
+            return vec![];
+        };
+        if head.is_some_and(|h| crate::private::may_open(h.owner_id, self.user)) {
+            return vec![];
+        }
+        self.attached.remove(&oid);
+        self.clear_presence(oid);
+        vec![frame(Body::AccessChanged(AccessChanged {
+            oid: oid.as_bytes().to_vec(),
+            can_read: false,
+            can_write: false,
+        }))]
     }
 
     /// Tell everyone that this connection's cursors on `oid` are gone.

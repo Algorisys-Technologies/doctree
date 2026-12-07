@@ -1,11 +1,11 @@
 import { For, Show, createMemo } from "solid-js";
 import { Button, EmptyState, EmptyStateDescription, EmptyStateTitle } from "@algorisys/zen-ui-solid";
-import { useDocVersion } from "./reactive";
+import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
 export function TrashView(props: { ws: Workspace }) {
   const folder = props.ws.folder;
-  const version = useDocVersion(folder.doc);
+  const version = useFolderVersion(folder);
   const items = createMemo(() => {
     version();
     return folder.trashed();

@@ -43,22 +43,16 @@ pub async fn create_in(
     name: &str,
 ) -> ApiResult<WorkspaceView> {
     let id = Uuid::new_v4();
-    let (general, private) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    // Private pages live in each member's own private folder, not here.
+    let general = Uuid::new_v4().to_string();
     let now_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as f64;
     let seed = folder_seed(
         &id.to_string(),
-        &[
-            SeedPage {
-                id: &general,
-                name: "General",
-                kind: "space",
-            },
-            SeedPage {
-                id: &private,
-                name: "Private",
-                kind: "space",
-            },
-        ],
+        &[SeedPage {
+            id: &general,
+            name: "General",
+            kind: "space",
+        }],
         &owner.to_string(),
         now_ms,
     );
@@ -286,6 +280,6 @@ pub async fn delete_docs(
             "Delete at most 10000 docs at once.",
         ));
     }
-    doctree_db::delete_collabs(state.db()?, workspace, &body.oids).await?;
+    doctree_db::delete_collabs(state.db()?, workspace, &body.oids, user).await?;
     Ok(StatusCode::NO_CONTENT)
 }

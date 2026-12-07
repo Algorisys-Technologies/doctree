@@ -2,7 +2,7 @@ import { Show, createMemo, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { Icon } from "@algorisys/zen-ui-solid";
 import { defaultBlockItems, insertEmbed, type BlockItem, type EmbedRenderer } from "@doctree/block-editor-core";
-import { useDocVersion } from "../reactive";
+import { useFolderVersion } from "../reactive";
 import { go } from "../route";
 import type { Workspace } from "../workspace";
 import { createDatabasePage } from "./create";
@@ -11,7 +11,7 @@ import { DatabaseViews } from "./DatabaseViews";
 /** A database shown inside a document: its name, a link to its page, and its views. */
 function InlineDatabase(props: { ws: Workspace; pageId: string; editable: boolean }) {
   const folder = props.ws.folder;
-  const version = useDocVersion(folder.doc);
+  const version = useFolderVersion(folder);
   const meta = createMemo(() => (version(), folder.isTrashed(props.pageId) ? undefined : folder.meta(props.pageId)));
   const readOnly = () => !props.editable || !props.ws.canEdit(props.pageId);
   return (

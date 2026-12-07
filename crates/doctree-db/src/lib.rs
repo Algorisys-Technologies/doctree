@@ -579,13 +579,15 @@ pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(
 pub struct CollabHead {
     pub workspace_id: Uuid,
     pub kind: String,
+    /// Set for private docs: only this user may open them.
+    pub owner_id: Option<Uuid>,
     pub state: Vec<u8>,
     pub compacted_seq: i64,
 }
 
 pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<CollabHead>> {
     sqlx::query_as(
-        "SELECT workspace_id, kind::text AS kind, state, compacted_seq FROM collab WHERE oid = $1 AND deleted_at IS NULL",
+        "SELECT workspace_id, kind::text AS kind, owner_id, state, compacted_seq FROM collab WHERE oid = $1 AND deleted_at IS NULL",
     )
     .bind(oid)
     .fetch_optional(pool)
@@ -644,28 +646,72 @@ pub async fn append_update(
     Ok(row.0)
 }
 
-/// Delete docs for good (a page deleted from the trash). The row stays as a
-/// tombstone with its content wiped, so a device that still has a copy cannot
-/// bring the doc back by attaching it. The folder doc is never deleted here.
-pub async fn delete_collabs(pool: &PgPool, workspace: Uuid, oids: &[Uuid]) -> sqlx::Result<u64> {
-    let mut tx = pool.begin().await?;
-    let done = sqlx::query(
-        "UPDATE collab SET deleted_at = now(), state = '', state_vector = '', updated_at = now()
-         WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder' AND deleted_at IS NULL",
+/// Make docs private to `owner`, or (None) the workspace's again. Only docs
+/// that are the workspace's or already `by`'s change. Returns the ids changed.
+pub async fn set_owner(
+    pool: &PgPool,
+    workspace: Uuid,
+    oids: &[Uuid],
+    owner: Option<Uuid>,
+    by: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "UPDATE collab SET owner_id = $3
+         WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder'
+           AND (owner_id IS NULL OR owner_id = $4) AND owner_id IS DISTINCT FROM $3
+         RETURNING oid",
     )
     .bind(workspace)
     .bind(oids)
-    .execute(&mut *tx)
+    .bind(owner)
+    .bind(by)
+    .fetch_all(pool)
     .await?;
+    Ok(rows.into_iter().map(|(o,)| o).collect())
+}
+
+/// Make a member's private folder theirs (it is a folder, so `set_owner` skips it).
+pub async fn own_folder(pool: &PgPool, oid: Uuid, owner: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE collab SET owner_id = $2 WHERE oid = $1 AND owner_id IS NULL")
+        .bind(oid)
+        .bind(owner)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete docs for good (a page deleted from the trash). The row stays as a
+/// tombstone with its content wiped, so a device that still has a copy cannot
+/// bring the doc back by attaching it. The folder doc is never deleted here.
+pub async fn delete_collabs(
+    pool: &PgPool,
+    workspace: Uuid,
+    oids: &[Uuid],
+    by: Uuid,
+) -> sqlx::Result<u64> {
+    let mut tx = pool.begin().await?;
+    // Someone else's private docs are not ours to delete.
+    let deleted: Vec<(Uuid,)> = sqlx::query_as(
+        "UPDATE collab SET deleted_at = now(), state = '', state_vector = '', updated_at = now()
+         WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder' AND deleted_at IS NULL
+           AND (owner_id IS NULL OR owner_id = $3)
+         RETURNING oid",
+    )
+    .bind(workspace)
+    .bind(oids)
+    .bind(by)
+    .fetch_all(&mut *tx)
+    .await?;
+    let deleted: Vec<Uuid> = deleted.into_iter().map(|(o,)| o).collect();
     sqlx::query(
         "DELETE FROM collab_update WHERE workspace_id = $1 AND oid = ANY($2) AND oid <> $1",
     )
     .bind(workspace)
-    .bind(oids)
+    .bind(&deleted)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(done.rows_affected())
+    Ok(deleted.len() as u64)
 }
 
 /// Docs worth compacting: many pending updates, or quiet for `idle_secs`.

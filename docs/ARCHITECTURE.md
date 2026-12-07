@@ -230,7 +230,7 @@ One protocol, with no Redis dependency. Schema:
     They rotate on each use, and a used token stays valid for 30 seconds so a
     client that lost the response can retry. Sign-out ends a token at once.
   - Sign-up creates the user and a workspace. The server writes that workspace's
-    folder doc (General and Private spaces) itself, so two devices signing in
+    folder doc (a General space) itself, so two devices signing in
     at once never both create it.
   - **Email links** are single-use random tokens stored as hashes (`email_token`):
     - a magic sign-in link lasts 15 minutes and creates the account if needed;
@@ -267,6 +267,25 @@ One protocol, with no Redis dependency. Schema:
     lost, and a `tree_changed` notice when the visible tree changed.
   - Guests cannot list members, invite, delete docs, or upload to view-only pages.
     Inviting a guest to the whole workspace makes them a member.
+- **Private pages:** each member has a private folder doc, with the id
+  `uuidv5("private:" + userId, workspaceId)`, holding their private page tree.
+  - The server lets only that member attach it as a folder, and refuses that id
+    to anyone else as any other kind of doc, so nobody can take it first.
+  - The docs of private pages have an owner (`collab.owner_id`): the server
+    refuses them to everyone else, and other members cannot delete them.
+    `POST /api/workspaces/{id}/docs/privacy` makes docs private or the
+    workspace's again; for a database it takes the rows and their bodies along.
+  - When a doc becomes private, connections that have it open get
+    `AccessChanged` and close it (an empty hub event on the doc's id).
+  - The client sees both folders through `Pages` (doctree-model), which finds a
+    page in either and carries a subtree across when it moves. Privacy changes
+    are queued until the server confirms them, like deletions.
+  - New rows of a private database are not owned, but their ids are only in the
+    private database doc. A device that had a page open before it became
+    private may keep its local copy.
+  - Workspaces made before this had a shared "Private" space. On first load it
+    is removed if empty, else renamed "Shared (was Private)".
+  - The device-only workspace keeps a "Private" space in its one folder.
 - **REST:**
   - Auth: `POST /api/auth/{signup,login,refresh,logout,magic,link}`.
   - `POST /api/invites/accept`, `GET /api/me`, `POST /api/workspaces`.
@@ -335,7 +354,8 @@ One protocol, with no Redis dependency. Schema:
    and members, the WebSocket sync with compaction, offline edits, remote
    cursors, server-side deletion, rate limits, profiles, image uploads, guests
    with per-page sharing. Tabs share one connection. Password reset is covered
-   by magic links. Known gap: the "Private" space is visible to all members.
+   by magic links. Private pages, in a folder only their
+   owner can open.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.

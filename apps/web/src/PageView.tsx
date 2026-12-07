@@ -4,14 +4,14 @@ import { ApiError } from "./api";
 import { PageHeader } from "./PageHeader";
 import { BlockEditor, type BlockEditorHandle } from "@doctree/block-editor-solid";
 import { yjsAdapter } from "@doctree/block-editor-core/yjs";
-import { useDocVersion } from "./reactive";
+import { useFolderVersion } from "./reactive";
 import { contentOf, type Workspace } from "./workspace";
 import { databaseEmbeds, documentBlockItems } from "./database/InlineDatabase";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
   const folder = props.ws.folder;
-  const version = useDocVersion(folder.doc);
+  const version = useFolderVersion(folder);
   const meta = createMemo(() => {
     version();
     return folder.meta(props.pageId);

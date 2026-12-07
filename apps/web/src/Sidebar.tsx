@@ -20,7 +20,7 @@ import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { ShareDialog } from "./ShareDialog";
-import { useDocVersion } from "./reactive";
+import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
 /** A small icon button inside a tree row; it must not select the row. */
@@ -57,7 +57,11 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
   const refresh = (open: boolean) => {
     const session = props.ws.session;
     // Someone may have added us to a workspace since we opened this one.
-    if (open && session) void session.refreshMe().then(() => setList(session.workspaces), () => {});
+    if (open && session)
+      void session.refreshMe().then(
+        () => setList(session.workspaces),
+        () => {},
+      );
   };
   return (
     <Show when={props.ws.session} fallback={<SidebarHeaderLabel>{props.ws.name}</SidebarHeaderLabel>}>
@@ -91,7 +95,7 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
 
 export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): void; onSwitch(id: string): void }) {
   const folder = props.ws.folder;
-  const version = useDocVersion(folder.doc);
+  const version = useFolderVersion(folder);
   // Guests cannot change the page tree: no adding, moving or deleting pages.
   const canArrange = props.ws.role !== "guest";
   const [expanded, setExpanded] = createSignal<string[]>([]);
@@ -101,10 +105,28 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   // Re-read the name after a rename (the session object is not reactive).
   const [nameVersion, setNameVersion] = createSignal(0);
 
-  const spaces = createMemo(() => {
+  // The workspace's spaces, then my private folder as one more space at the end.
+  const spaces = createMemo<TreeItem[]>(() => {
     version();
-    return folder.tree();
+    const root = folder.privateRootId;
+    const shared = folder.tree();
+    return root ? [...shared, { id: root, name: "Private", kind: "space", icon: "", children: folder.tree(root) }] : shared;
   });
+
+  /** Move a page to the top level of another space (Private included). */
+  const moveTo = (id: string, spaceId: string) => {
+    folder.move(id, spaceId);
+    setExpanded((e) => (e.includes(spaceId) ? e : [...e, spaceId]));
+  };
+  const spaceOf = (id: string): string | undefined => {
+    let p: string | undefined = id;
+    while (p !== undefined) {
+      const parent = folder.parentOf(p);
+      if (parent === folder.rootId || parent === folder.privateRootId) return p === id ? undefined : p;
+      p = parent;
+    }
+    return undefined;
+  };
 
   const selected = () => {
     const r = route();
@@ -130,8 +152,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
     if (r.name === "page" && folder.isTrashed(r.id)) go({ name: "home" });
   };
 
-  const matches = (item: TreeItem, q: string): boolean =>
-    item.name.toLowerCase().includes(q) || item.children.some((c) => matches(c, q));
+  const matches = (item: TreeItem, q: string): boolean => item.name.toLowerCase().includes(q) || item.children.some((c) => matches(c, q));
 
   const toNodes = (items: TreeItem[]): TreeNode[] => {
     const q = filter().trim().toLowerCase();
@@ -149,6 +170,27 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <span class="dt-row-actions">
                 <RowButton label="Add a page inside" icon="plus" onClick={() => addPage(item.id)} />
                 <RowButton label="Add a database inside" icon="chart" onClick={() => void addDatabase(item.id)} />
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    class="dt-row-btn"
+                    aria-label="Move to another space"
+                    title="Move to another space"
+                    onClick={(e: MouseEvent) => e.stopPropagation()}
+                    onKeyDown={(e: KeyboardEvent) => e.stopPropagation()}
+                  >
+                    <Icon name="arrow-right" size={14} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuLabel>Move to</DropdownMenuLabel>
+                    <For each={spaces().filter((sp) => sp.id !== spaceOf(item.id))}>
+                      {(sp) => (
+                        <DropdownMenuItem onSelect={() => moveTo(item.id, sp.id)}>
+                          <Icon name={sp.id === folder.privateRootId ? "lock" : "folder"} size={13} /> {sp.name}
+                        </DropdownMenuItem>
+                      )}
+                    </For>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <RowButton label="Move to trash" icon="trash" onClick={() => trash(item.id)} />
               </span>
             </Show>
@@ -182,7 +224,12 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           {(space) => (
             <section class="dt-space">
               <div class="dt-space-head">
-                <h2 class="dt-space-title">{space.name}</h2>
+                <h2 class="dt-space-title" title={space.id === folder.privateRootId ? "Only you can see these pages" : undefined}>
+                  {space.name}
+                  <Show when={space.id === folder.privateRootId}>
+                    <Icon name="lock" size={11} aria-label="Only you can see these pages" />
+                  </Show>
+                </h2>
                 <Show when={canArrange}>
                   <span class="dt-space-actions">
                     <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
@@ -208,47 +255,52 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
       </SidebarContent>
       <SidebarFooter>
         <div class="dt-footer">
-        <Show when={canArrange}>
-          <button type="button" class="dt-footer-btn" aria-current={route().name === "trash" ? "page" : undefined} onClick={() => go({ name: "trash" })}>
-            <Icon name="trash" size={16} /> Trash
-          </button>
-        </Show>
-        {props.ws.session ? (
-          <>
-            <Show when={canArrange}>
-              <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
-                <Icon name="users" size={16} /> Share
-              </button>
-            </Show>
-            <div class="dt-account">
-              <button
-                type="button"
-                class="dt-account-name dt-plain-btn"
-                title={`${props.ws.session.user.email}: profile and password`}
-                onClick={() => setProfile(true)}
-              >
-                {(nameVersion(), props.ws.session.user.name || props.ws.session.user.email)}
-              </button>
-              <button type="button" class="dt-link" onClick={props.onSignOut}>
-                Sign out
-              </button>
-            </div>
-            <ShareDialog session={props.ws.session} workspaceId={props.ws.id} open={sharing()} onOpenChange={setSharing} />
-            <ProfileDialog
-              session={props.ws.session}
-              open={profile()}
-              onOpenChange={setProfile}
-              onRenamed={() => {
-                setNameVersion((v) => v + 1);
-                props.ws.refreshPresence?.();
-              }}
-            />
-          </>
-        ) : (
-          <button type="button" class="dt-footer-btn" onClick={props.onSignIn}>
-            <Icon name="lock" size={16} /> Sign in to sync
-          </button>
-        )}
+          <Show when={canArrange}>
+            <button
+              type="button"
+              class="dt-footer-btn"
+              aria-current={route().name === "trash" ? "page" : undefined}
+              onClick={() => go({ name: "trash" })}
+            >
+              <Icon name="trash" size={16} /> Trash
+            </button>
+          </Show>
+          {props.ws.session ? (
+            <>
+              <Show when={canArrange}>
+                <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
+                  <Icon name="users" size={16} /> Share
+                </button>
+              </Show>
+              <div class="dt-account">
+                <button
+                  type="button"
+                  class="dt-account-name dt-plain-btn"
+                  title={`${props.ws.session.user.email}: profile and password`}
+                  onClick={() => setProfile(true)}
+                >
+                  {(nameVersion(), props.ws.session.user.name || props.ws.session.user.email)}
+                </button>
+                <button type="button" class="dt-link" onClick={props.onSignOut}>
+                  Sign out
+                </button>
+              </div>
+              <ShareDialog session={props.ws.session} workspaceId={props.ws.id} open={sharing()} onOpenChange={setSharing} />
+              <ProfileDialog
+                session={props.ws.session}
+                open={profile()}
+                onOpenChange={setProfile}
+                onRenamed={() => {
+                  setNameVersion((v) => v + 1);
+                  props.ws.refreshPresence?.();
+                }}
+              />
+            </>
+          ) : (
+            <button type="button" class="dt-footer-btn" onClick={props.onSignIn}>
+              <Icon name="lock" size={16} /> Sign in to sync
+            </button>
+          )}
         </div>
       </SidebarFooter>
     </ZenSidebar>

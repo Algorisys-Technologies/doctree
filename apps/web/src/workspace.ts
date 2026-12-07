@@ -1,4 +1,4 @@
-import { CollabKind, Database, Folder, rowBodyId } from "@doctree/model";
+import { CollabKind, Database, Folder, Pages, rowBodyId, uuidv5, type PrivacyChange } from "@doctree/model";
 import { LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
@@ -20,7 +20,8 @@ export interface PageHandle {
 export interface Workspace {
   id: string;
   name: string;
-  folder: Folder;
+  /** The page tree: the workspace's folder, and (members with an account) their private folder. */
+  folder: Pages;
   userId: string;
   /** "local" for the device-only workspace. */
   status: Accessor<SyncStatus | "local">;
@@ -111,10 +112,12 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     };
   };
 
+  // On this device only, so the "Private" space in its one folder is private already.
+  const pages = new Pages(folder);
   return {
     id: workspaceId,
     name: "On this device",
-    folder,
+    folder: pages,
     userId,
     status: () => "local",
     role: "local",
@@ -124,7 +127,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     openPage: (pageId) => openLocal(pageId),
     openCollab: (oid) => openLocal(oid),
     async deleteForever(pageId) {
-      const ids = await removePages(folder, pageId, openLocal);
+      const ids = await removePages(pages, pageId, openLocal);
       await Promise.all(ids.map((id) => store.remove(id)));
     },
     async deleteDocs(oids) {
@@ -144,7 +147,7 @@ const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  * Remove pages from the folder for good, and list every doc that goes with
  * them: the pages' own docs, and the rows (and row bodies) of any database among them.
  */
-async function removePages(folder: Folder, pageId: string, open: (oid: string, kind: CollabKind) => PageHandle): Promise<string[]> {
+async function removePages(folder: Pages, pageId: string, open: (oid: string, kind: CollabKind) => PageHandle): Promise<string[]> {
   const pages = folder.subtree(pageId);
   const rows: string[] = [];
   for (const id of pages) {
@@ -258,11 +261,37 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     }
   }
 
+  // Pages made private (or shared again) wait here until the server knows, in order.
+  const privacyKey = `doctree.privacy.${workspaceId}`;
+  const pendingPrivacy = (): PrivacyChange[] => JSON.parse(localStorage.getItem(privacyKey) ?? "[]") as PrivacyChange[];
+  const queuePrivacy = (change: PrivacyChange) => {
+    localStorage.setItem(privacyKey, JSON.stringify([...pendingPrivacy(), change]));
+    void flushPrivacy();
+  };
+  let sendingPrivacy = false;
+  async function flushPrivacy() {
+    if (sendingPrivacy) return;
+    sendingPrivacy = true;
+    try {
+      for (;;) {
+        const [next] = pendingPrivacy();
+        if (!next) break;
+        await session.setPrivacy(workspaceId, next.docs, next.private);
+        localStorage.setItem(privacyKey, JSON.stringify(pendingPrivacy().slice(1)));
+      }
+    } catch {
+      /* offline: retried on the next reconnect */
+    } finally {
+      sendingPrivacy = false;
+    }
+  }
+
   const tell = (msg: AppMessage, to?: string) => tabs?.app(msg, to);
 
   // The page tree (set up below; declared here because leadership can start at once).
   let folderEntry: OpenEntry | null = null;
   let folder!: Folder;
+  let mine: Folder | undefined;
   const [writable, setWritable] = createSignal(new Map<string, boolean>());
   const sharedKey = `doctree.shared.${workspaceId}`;
   let refreshShared: () => Promise<void> = async () => {};
@@ -362,6 +391,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         if (s === "online") {
           flushPending();
           void flushDeletes();
+          void flushPrivacy();
           void refreshPeople();
           if (isGuest) {
             void refreshShared();
@@ -476,7 +506,13 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     folderEntry = acquire(workspaceId, CollabKind.Folder);
     await folderEntry.loaded;
     folder = new Folder(folderEntry.doc, workspaceId);
+    // My private folder: a doc only I may open, with an id made from mine.
+    const privateId = await uuidv5(`private:${user.id}`, workspaceId);
+    const privateEntry = acquire(privateId, CollabKind.Folder);
+    await privateEntry.loaded;
+    mine = new Folder(privateEntry.doc, privateId);
   }
+  const pages = new Pages(folder, mine, queuePrivacy);
   if (!(await leadership.leadsNow)) tell({ askStatus: true });
   // First time on this device: there is nothing to show until the server (or the leader) answers.
   if (folderEntry && folder.pages.size === 0) await folderEntry.synced;
@@ -500,11 +536,29 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   }
   if (sync) void addWelcome();
 
+  // Workspaces made before private folders had a shared "Private" space, which
+  // every member could see. Once per workspace: drop it if empty, else say what it is.
+  function migratePrivateSpace() {
+    if (isGuest || folder.pages.size === 0) return;
+    const settings = folder.doc.getMap("settings");
+    if (settings.get("privateSpaceMigrated")) return;
+    folder.doc.transact(() => {
+      for (const space of folder.tree()) {
+        if (space.kind !== "space" || space.name !== "Private") continue;
+        if (space.children.length === 0) folder.removeForever(space.id);
+        else folder.rename(space.id, "Shared (was Private)");
+      }
+      settings.set("privateSpaceMigrated", true);
+    });
+  }
+  migratePrivateSpace();
+  if (folderEntry && folder.pages.size === 0) void folderEntry.synced.then(migratePrivateSpace);
+
   const ws: Workspace = {
     people,
     id: workspaceId,
     name: session.workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace",
-    folder,
+    folder: pages,
     userId: user.id,
     status,
     role,
@@ -565,7 +619,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       for (const e of docs.values()) if (e.visible > 0) showCursor(e);
     },
     async deleteForever(pageId) {
-      await ws.deleteDocs(await removePages(folder, pageId, (oid, kind) => ws.openCollab(oid, kind)));
+      await ws.deleteDocs(await removePages(pages, pageId, (oid, kind) => ws.openCollab(oid, kind)));
     },
     async deleteDocs(ids) {
       await Promise.all(ids.map((id) => store.remove(id)));
