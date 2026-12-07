@@ -376,3 +376,15 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
   .dt-space-head .dt-row-btn { opacity: 1 !important; }
   .dt-row-btn { padding: 6px; }
 }
+
+/* Files & media cells */
+.dt-media-thumbs { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; }
+.dt-media-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; background: var(--zen-color-muted); }
+.dt-media { width: 280px; }
+.dt-media-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
+.dt-media-grid:empty { display: none; }
+.dt-media-item { position: relative; margin: 0; }
+.dt-media-big { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: var(--zen-color-muted); }
+.dt-media-remove { position: absolute; top: 2px; right: 2px; display: flex; padding: 3px; border: 0; border-radius: 50%; background: rgb(0 0 0 / 0.55); color: white; cursor: pointer; }
+.dt-thumb-empty { display: inline-block; }
+.dt-media-add { width: 100%; justify-content: flex-start; }

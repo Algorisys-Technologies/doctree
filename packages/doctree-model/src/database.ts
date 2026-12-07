@@ -29,6 +29,7 @@ export const FIELD_TYPES = [
   "date",
   "url",
   "checklist",
+  "media",
   "person",
   "relation",
   "rollup",
@@ -758,6 +759,11 @@ export function readCell(field: FieldInfo, raw: unknown): CellValue {
         : typeof raw === "string" && raw.trim()
           ? raw.split(/\n|, /).map((t) => `o:${t.trim()}`)
           : [];
+    case "media": {
+      // Pictures: the `src` of each, as the editor stores them.
+      const srcs = Array.isArray(raw) ? raw : [];
+      return srcs.filter((x): x is string => typeof x === "string" && x !== "");
+    }
     case "person": {
       const ids = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
       return ids.filter((x): x is string => typeof x === "string" && x !== "");
@@ -797,6 +803,7 @@ export function cellText(field: FieldInfo, value: CellValue, names?: PersonNames
   }
   if (field.type === "checkbox") return value ? "Yes" : "No";
   if (field.type === "relation") return Array.isArray(value) ? `${value.length} linked` : "";
+  if (field.type === "media") return Array.isArray(value) ? (value.length === 1 ? "1 file" : `${value.length} files`) : "";
   if (field.type === "checklist") {
     const items = readChecklist(value);
     return items.length ? `${items.filter((i) => i.done).length}/${items.length}` : "";
@@ -862,6 +869,7 @@ export function filterOps(type: FieldType): FilterOp[] {
     case "editedTime":
       return ["is", "gt", "lt"];
     case "relation":
+    case "media":
       return ["isNotEmpty", "isEmpty"];
     case "checklist":
       return ["checked", "unchecked", "isEmpty", "isNotEmpty"];

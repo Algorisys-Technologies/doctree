@@ -14,6 +14,7 @@ import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
 import { ChecklistCell } from "./checklist";
+import { MediaCell } from "./media";
 import { PersonCell } from "./people";
 import { ComputedText, RelationCell } from "./relation";
 import type { OpenDatabase } from "./useDatabase";
@@ -132,6 +133,18 @@ export function Grid(props: {
       case "checklist":
         return (
           <ChecklistCell
+            field={f}
+            value={value}
+            readOnly={props.readOnly}
+            onChange={(v) => setCell(r.id, f.id, v)}
+            isOpen={pickerCell() === `${r.id}:${f.id}`}
+            onOpenChange={(o) => setPickerCell(o ? `${r.id}:${f.id}` : null)}
+          />
+        );
+      case "media":
+        return (
+          <MediaCell
+            files={props.ws.files}
             field={f}
             value={value}
             readOnly={props.readOnly}

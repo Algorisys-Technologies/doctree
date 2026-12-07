@@ -143,7 +143,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
   list, so they see people other than themselves as "Someone".
 - Checklist cells are lists of strings, "x:" (done) or "o:" (to do) and the
   text. They show a progress bar; "is complete" filters for all done.
-- Not yet: media fields.
+- Media ("Files & media") cells are lists of picture `src`s, uploaded and
+  resolved the same way as pictures in pages. They show thumbnails; filters
+  ask only whether a cell has any.
 
 ## Block editor (`packages/block-editor-*`)
 
@@ -419,7 +421,7 @@ One protocol, with no Redis dependency. Schema:
    owner can open.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
-   times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
+   times, people, checklists, relations, rollups and formulas. media fields. To do: loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
    publishing pages to the web; duplicating pages, and templates; a layout for

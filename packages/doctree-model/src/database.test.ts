@@ -6,6 +6,7 @@ import {
   cellText,
   checklistProgress,
   compareCells,
+  filterOps,
   matchesFilter,
   readCell,
   readChecklist,
@@ -342,4 +343,18 @@ describe("checklists", () => {
       { text: "eggs", done: false },
     ]);
   });
+});
+
+test("media cells hold pictures, and filter by having any", () => {
+  const db = new Database(new Y.Doc());
+  db.init("me", { rows: 2 });
+  const media = db.addField("Photos", "media");
+  const field = db.field(media)!;
+  expect(readCell(field, ["a.png", 3, "", "b.png"])).toEqual(["a.png", "b.png"]);
+  expect(readCell(field, "nope")).toEqual([]);
+  expect(cellText(field, ["a.png"])).toBe("1 file");
+  expect(cellText(field, ["a.png", "b.png"])).toBe("2 files");
+  expect(filterOps("media")).toEqual(["isNotEmpty", "isEmpty"]);
+  expect(matchesFilter(field, [], { fieldId: media, op: "isEmpty", value: "" })).toBe(true);
+  expect(matchesFilter(field, ["a.png"], { fieldId: media, op: "isNotEmpty", value: "" })).toBe(true);
 });

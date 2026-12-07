@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@algorisys/zen-ui-solid": "14.2.3",
+    "@algorisys/zen-ui-solid": "14.2.4",
     "@doctree/block-editor-core": "workspace:*",
     "@doctree/block-editor-solid": "workspace:*",
     "@doctree/model": "workspace:*",
