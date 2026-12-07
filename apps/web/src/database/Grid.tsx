@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, on, untrack } from "solid-js";
+import { For, Show, createMemo, createSignal, on, untrack } from "solid-js";
 import {
   ContextMenuItem,
   DataTable,
@@ -11,7 +11,7 @@ import {
 } from "@algorisys/zen-ui-solid";
 import { compareCells, matchesFilter, readCell, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import type { Workspace } from "../workspace";
-import { CheckboxCell, DateCell, LinkText, OptionCell, formatDate } from "./cells";
+import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
 import type { OpenDatabase } from "./useDatabase";
 
@@ -63,7 +63,14 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
   return rows;
 }
 
-export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string; readOnly: boolean; onFilter(fieldId: string): void; onOpenRow(rowId: string): void }) {
+export function Grid(props: {
+  ws: Workspace;
+  open: OpenDatabase;
+  viewId: string;
+  readOnly: boolean;
+  onFilter(fieldId: string): void;
+  onOpenRow(rowId: string): void;
+}) {
   const db = props.open.db;
   const version = props.open.version;
 
@@ -83,7 +90,10 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
     return viewRows(props.open, props.viewId, fields());
   });
   // Dragging rows changes the manual order, which only shows unsorted and unfiltered.
-  const canReorder = () => (version(), !props.readOnly && db.sorts(props.viewId).length === 0 && db.filters(props.viewId).length === 0);
+  const canReorder = () => (
+    version(),
+    !props.readOnly && !db.view(props.viewId)?.groupBy && db.sorts(props.viewId).length === 0 && db.filters(props.viewId).length === 0
+  );
 
   // Which header menu and which option picker are open, by id: survives remounts.
   const [menuField, setMenuField] = createSignal<string | null>(null);
@@ -202,7 +212,12 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
         cols.push({
           id: ADD_FIELD,
           header: () => (
-            <button type="button" class="dt-icon-btn" aria-label="Add a field" onClick={() => db.addField(`Field ${db.fields.size + 1}`, "text")}>
+            <button
+              type="button"
+              class="dt-icon-btn"
+              aria-label="Add a field"
+              onClick={() => db.addField(`Field ${db.fields.size + 1}`, "text")}
+            >
               <Icon name="plus" size={14} />
             </button>
           ),
@@ -244,49 +259,117 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
     db.moveRow(props.viewId, moved, ids.indexOf(moved));
   };
 
+  // Grouped by a select field: one table per option, and one for rows without a value.
+  const groupField = createMemo(() => {
+    version();
+    const id = db.view(props.viewId)?.groupBy;
+    const f = id ? db.field(id) : undefined;
+    return f?.type === "select" ? f : undefined;
+  });
+  const groupOf = (r: GridRow) => {
+    const f = groupField()!;
+    const v = r.cells[f.id];
+    return typeof v === "string" && f.options.some((o) => o.id === v) ? v : "";
+  };
+  const groupIds = createMemo(() => {
+    const f = groupField();
+    if (!f) return [];
+    const ids = f.options.map((o) => o.id);
+    return rows().some((r) => groupOf(r) === "") ? ["", ...ids] : ids;
+  });
+  const [collapsed, setCollapsed] = createSignal<string[]>([]);
+  const toggle = (id: string) => setCollapsed((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+  const addRowIn = (group: string) => {
+    const id = db.addRow(props.ws.userId, props.viewId);
+    if (group) setCell(id, groupField()!.id, group);
+  };
+
+  const table = (data: GridRow[], grouped = false) => (
+    <DataTable<GridRow>
+      data={data}
+      columns={columns()}
+      getRowId={(r) => r.id}
+      enableColumnResizing
+      enableColumnOrdering={!props.readOnly}
+      onColumnOrderChange={(order) =>
+        db.setFieldOrder(
+          props.viewId,
+          order.filter((id) => id !== ADD_FIELD && id !== ROW_MENU),
+        )
+      }
+      enableRowOrdering={canReorder()}
+      onRowOrderChange={onRowOrderChange}
+      enableCellNavigation
+      onCellEdit={onCellEdit}
+      onCellsEdit={(edits) => db.doc.transact(() => edits.forEach(onCellEdit))}
+      enableColumnSeparators
+      headerVariant="plain"
+      emptyMessage={grouped ? "No rows." : db.filters(props.viewId).length ? "No rows match the filters." : "No rows yet."}
+      contextMenu={
+        props.readOnly
+          ? undefined
+          : ({ row, selection }) => (
+              <>
+                <ContextMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, row.original.id)}>
+                  Insert a row below
+                </ContextMenuItem>
+                <ContextMenuItem variant="destructive" onSelect={() => void deleteRows(selection.map((r) => r.original.id))}>
+                  {selection.length > 1 ? `Delete ${selection.length} rows` : "Delete row"}
+                </ContextMenuItem>
+              </>
+            )
+      }
+    />
+  );
+
   return (
     <div class="dt-grid">
       {/* DataTable reads which columns are editable when it mounts: remount when fields change shape. */}
       <Show when={shape()} keyed>
         {(_) => (
-          <DataTable<GridRow>
-            data={rows()}
-            columns={columns()}
-            getRowId={(r) => r.id}
-            enableColumnResizing
-            enableColumnOrdering={!props.readOnly}
-            onColumnOrderChange={(order) =>
-              db.setFieldOrder(
-                props.viewId,
-                order.filter((id) => id !== ADD_FIELD && id !== ROW_MENU),
-              )
-            }
-            enableRowOrdering={canReorder()}
-            onRowOrderChange={onRowOrderChange}
-            enableCellNavigation
-            onCellEdit={onCellEdit}
-            onCellsEdit={(edits) => db.doc.transact(() => edits.forEach(onCellEdit))}
-            enableColumnSeparators
-            headerVariant="plain"
-            emptyMessage={db.filters(props.viewId).length ? "No rows match the filters." : "No rows yet."}
-            contextMenu={
-              props.readOnly
-                ? undefined
-                : ({ row, selection }) => (
-                    <>
-                      <ContextMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, row.original.id)}>
-                        Insert a row below
-                      </ContextMenuItem>
-                      <ContextMenuItem variant="destructive" onSelect={() => void deleteRows(selection.map((r) => r.original.id))}>
-                        {selection.length > 1 ? `Delete ${selection.length} rows` : "Delete row"}
-                      </ContextMenuItem>
-                    </>
-                  )
-            }
-          />
+          <Show when={groupField()} fallback={table(rows())}>
+            {(f) => (
+              <For each={groupIds()}>
+                {(g) => {
+                  const option = () => f().options.find((o) => o.id === g);
+                  const data = createMemo(() => rows().filter((r) => groupOf(r) === g));
+                  return (
+                    <section class="dt-group" aria-label={option()?.name ?? "No value"}>
+                      <header class="dt-group-head">
+                        <button
+                          type="button"
+                          class="dt-icon-btn"
+                          aria-expanded={!collapsed().includes(g)}
+                          aria-label={`Show or hide ${option()?.name || "No value"}`}
+                          onClick={() => toggle(g)}
+                        >
+                          <Icon name={collapsed().includes(g) ? "chevron-right" : "chevron-down"} size={14} />
+                        </button>
+                        <Show when={option()} fallback={<span class="dt-muted">No {f().name || "value"}</span>}>
+                          {(o) => <OptionChip option={o()} />}
+                        </Show>
+                        <span class="dt-muted dt-small">{data().length}</span>
+                        <Show when={!props.readOnly}>
+                          <button
+                            type="button"
+                            class="dt-icon-btn"
+                            aria-label={`Add a row to ${option()?.name || "No value"}`}
+                            onClick={() => addRowIn(g)}
+                          >
+                            <Icon name="plus" size={13} />
+                          </button>
+                        </Show>
+                      </header>
+                      <Show when={!collapsed().includes(g)}>{table(data(), true)}</Show>
+                    </section>
+                  );
+                }}
+              </For>
+            )}
+          </Show>
         )}
       </Show>
-      <Show when={!props.readOnly}>
+      <Show when={!props.readOnly && !groupField()}>
         <button type="button" class="dt-new-row" onClick={() => db.addRow(props.ws.userId, props.viewId)}>
           <Icon name="plus" size={14} /> New row
         </button>

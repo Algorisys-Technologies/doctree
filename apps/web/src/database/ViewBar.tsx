@@ -51,6 +51,12 @@ export function ViewBar(props: {
       .map((id) => db().field(id)!)
   );
   const sorts = () => (props.version, db().sorts(props.viewId));
+  const groupName = () => {
+    props.version;
+    const id = db().view(props.viewId)?.groupBy;
+    const f = id ? db().field(id) : undefined;
+    return f?.type === "select" ? f.name || "Untitled" : "";
+  };
   const filters = () => (props.version, db().filters(props.viewId));
   const fieldOf = (id: string) => db().field(id);
 
@@ -185,6 +191,24 @@ export function ViewBar(props: {
             </For>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Show when={(props.version, db().view(props.viewId)?.layout === "grid")}>
+          <DropdownMenu>
+            <DropdownMenuTrigger class="dt-bar-btn">
+              <Icon name="folder" size={14} /> {groupName() ? `Grouped by ${groupName()}` : "Group"}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuLabel>Group by</DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => db().setGroupBy(props.viewId, null)}>None</DropdownMenuItem>
+              <For each={fields().filter((f) => f.type === "select")}>
+                {(f) => (
+                  <DropdownMenuItem onSelect={() => db().setGroupBy(props.viewId, f.id)}>
+                    <Icon name={TYPE_ICON[f.type]} size={13} /> {f.name || "Untitled"}
+                  </DropdownMenuItem>
+                )}
+              </For>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </Show>
         <DropdownMenu>
           <DropdownMenuTrigger class="dt-bar-btn">
             <Icon name="eye" size={14} /> Fields

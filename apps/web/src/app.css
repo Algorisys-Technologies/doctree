@@ -289,3 +289,5 @@ tr:hover .dt-open-row { display: inline-block; }
   background: transparent; color: inherit; min-width: 0; flex: 1;
 }
 input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var(--zen-color-border); outline: none; }
+.dt-group + .dt-group { margin-top: 12px; }
+.dt-group-head { display: flex; align-items: center; gap: 6px; padding: 4px 0; }

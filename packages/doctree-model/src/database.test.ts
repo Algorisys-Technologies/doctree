@@ -175,3 +175,18 @@ describe("calendar views", () => {
     expect(db.view(cal)?.dateField).toBeUndefined();
   });
 });
+
+describe("grouping", () => {
+  test("a grid starts ungrouped, can be grouped by a select field, and ungrouped", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const grid = db.viewIds()[0]!;
+    const status = db.addField("Status", "select");
+    expect(db.view(grid)?.groupBy).toBeUndefined();
+    db.setGroupBy(grid, status);
+    expect(db.view(grid)?.groupBy).toBe(status);
+    expect(db.view(db.addView("Grid 2", "grid"))?.groupBy).toBeUndefined();
+    db.setGroupBy(grid, null);
+    expect(db.view(grid)?.groupBy).toBeUndefined();
+  });
+});

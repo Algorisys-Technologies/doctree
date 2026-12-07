@@ -285,8 +285,11 @@ export class Database {
     this.views.get(id)?.set("name", name);
   }
 
-  setGroupBy(viewId: string, fieldId: string) {
-    this.views.get(viewId)?.set("groupBy", fieldId);
+  /** Group a view's rows by a select field, or stop grouping (null). */
+  setGroupBy(viewId: string, fieldId: string | null) {
+    const v = this.views.get(viewId);
+    if (fieldId) v?.set("groupBy", fieldId);
+    else v?.delete("groupBy");
   }
 
   setDateField(viewId: string, fieldId: string) {

@@ -116,6 +116,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
   The server reads the rows from the database doc (`doctree_collab::database_rows`).
 - Calendar views place rows on a month grid by a date field (the week starts
   on the locale's first day). Dragging a card to a day sets its date.
+- Grids can be grouped by a select field (the view's `groupBy`, which boards
+  use too): one table per option, collapsible, with "+" adding a row to it.
+  Dragging rows to reorder is off while grouped.
 - Inline databases: the block editor has an `embed` block (`kind`, `ref`)
   whose inside the app draws. Doctree's "/database" adds a child database page
   of the document and embeds it; the document stores only the page id.
@@ -313,8 +316,8 @@ One protocol, with no Redis dependency. Schema:
    with per-page sharing. Tabs share one connection. Password reset is covered
    by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
-   their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases. To do:
-   grouped grids, then relation, rollup and formula.
+   their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids. To do:
+   relation, rollup and formula.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.
