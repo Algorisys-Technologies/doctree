@@ -387,6 +387,23 @@ One protocol, with no Redis dependency. Schema:
 - The web app opens `#/pub/` links in a read-only view with no sign-in.
   Inline databases are not published and show a note in their place.
 
+## Duplicating and templates
+
+- "Duplicate" (a page's ⋮ menu) copies a page and the pages under it, leaving
+  out those in the trash. Databases come with their rows and the rows' pages.
+  - `copyDoc` (doctree-model) copies a doc's current content, never its
+    history, into a new doc. It swaps ids through one map wherever they
+    appear: map keys, strings, element attributes. Every copied page and row
+    gets a new id, so inline databases, relations and row order point at the
+    copies. Ids are UUIDs, so nothing else matches by accident.
+  - Content is written before the pages join the tree, so nobody opens an
+    empty copy.
+- Templates: any page can be marked "Use as a template" (a `template` flag in
+  the folder). The template button on a space offers those pages, from both
+  folders, and the built-in ones: four pages of text, written as Markdown,
+  and a task tracker database with a board and a calendar. Making a page from
+  a template is a duplicate.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -405,6 +422,6 @@ One protocol, with no Redis dependency. Schema:
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
-   publishing pages to the web. To do: Tauri iOS/Android builds and a mobile
-   layout, templates.
+   publishing pages to the web; duplicating pages, and templates. To do: Tauri
+   iOS/Android builds and a mobile layout.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

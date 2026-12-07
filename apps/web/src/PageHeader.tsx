@@ -10,6 +10,8 @@ import {
   toast,
 } from "@algorisys/zen-ui-solid";
 import { download, fileName, pageMarkdown } from "./markdown";
+import { duplicatePage } from "./duplicate";
+import { go } from "./route";
 import { PageShareDialog } from "./PageShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -63,6 +65,18 @@ export function PageHeader(props: {
     }
   };
 
+  const isTemplate = () => (version(), props.ws.folder.meta(props.pageId)?.template === true);
+  const duplicate = async () => {
+    const parent = props.ws.folder.parentOf(props.pageId);
+    if (!parent) return;
+    try {
+      const id = await duplicatePage(props.ws, props.pageId, parent, { name: `${props.name || "Untitled"} (copy)`, afterId: props.pageId });
+      go({ name: "page", id });
+    } catch (e) {
+      toast.error(`Could not duplicate the page: ${(e as Error).message}`);
+    }
+  };
+
   const exportPage = async () => {
     try {
       download(fileName(props.name, "md"), await pageMarkdown(props.ws, props.pageId));
@@ -99,6 +113,14 @@ export function PageHeader(props: {
             <Icon name="more-vertical" size={16} />
           </DropdownMenuTrigger>
           <DropdownMenuContent>
+            <Show when={!isGuest}>
+              <DropdownMenuItem onSelect={() => void duplicate()}>
+                <Icon name="file" size={14} /> Duplicate
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => props.ws.folder.setTemplate(props.pageId, !isTemplate())}>
+                <Icon name="book" size={14} /> {isTemplate() ? "Stop using as a template" : "Use as a template"}
+              </DropdownMenuItem>
+            </Show>
             <DropdownMenuItem onSelect={() => void exportPage()}>
               <Icon name="download" size={14} /> Export as Markdown
             </DropdownMenuItem>

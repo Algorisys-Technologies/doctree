@@ -22,12 +22,13 @@ import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { QuickFind, useQuickFindShortcut } from "./QuickFind";
 import { importMarkdown } from "./markdown";
+import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
 /** A small icon button inside a tree row; it must not select the row. */
-function RowButton(props: { label: string; icon: "plus" | "trash" | "chart" | "upload"; onClick: () => void }) {
+function RowButton(props: { label: string; icon: "plus" | "trash" | "chart" | "upload" | "book"; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -106,6 +107,8 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [sharing, setSharing] = createSignal(false);
   const [profile, setProfile] = createSignal(false);
   const [finding, setFinding] = createSignal(false);
+  // The space a template is being picked for.
+  const [templateFor, setTemplateFor] = createSignal<string | null>(null);
   useQuickFindShortcut(() => setFinding(true));
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // Re-read the name after a rename (the session object is not reactive).
@@ -256,6 +259,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           </button>
         </div>
         <QuickFind ws={props.ws} open={finding()} onOpenChange={setFinding} />
+        <TemplateDialog ws={props.ws} parentId={templateFor()} onClose={() => setTemplateFor(null)} />
         <input
           ref={picker}
           type="file"
@@ -277,6 +281,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 </h2>
                 <Show when={canArrange}>
                   <span class="dt-space-actions">
+                    <RowButton label={`New page from a template in ${space.name}`} icon="book" onClick={() => setTemplateFor(space.id)} />
                     <RowButton label={`Import Markdown into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
                     <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
                     <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />

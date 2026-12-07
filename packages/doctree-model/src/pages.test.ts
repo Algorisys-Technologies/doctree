@@ -65,3 +65,16 @@ test("without a private folder, everything is shared", () => {
   expect(pages.privateRootId).toBeUndefined();
   expect(pages.isPrivate(id)).toBe(false);
 });
+
+test("templates from both folders, and not from the trash", () => {
+  const { pages, general } = setup();
+  const a = pages.addPage(general, { name: "Weekly", kind: "document" }, "me");
+  const b = pages.addPage("mine", { name: "Diary", kind: "document" }, "me");
+  const c = pages.addPage(general, { name: "Old", kind: "document" }, "me");
+  for (const id of [a, b, c]) pages.setTemplate(id, true);
+  pages.moveToTrash(c, "me");
+  expect(pages.templates().map((t) => t.name)).toEqual(["Diary", "Weekly"]);
+  pages.setTemplate(a, false);
+  expect(pages.meta(a)?.template).toBe(false);
+  expect(pages.templates().map((t) => t.name)).toEqual(["Diary"]);
+});

@@ -240,15 +240,15 @@ export function fromMarkdown(markdown: string): PMNode {
     } else if (/^([-*_])(\s*\1){2,}$/.test(body)) {
       flush();
       blocks.push({ type: "divider", attrs: { indent: levelOf(spaces) } });
-    } else if ((m = body.match(/^[-*+]\s+\[([ xX])\]\s+(.*)$/))) {
+    } else if ((m = body.match(/^[-*+]\s+\[([ xX])\](?:\s+(.*))?$/))) {
       flush();
-      blocks.push({ type: "todo", attrs: { indent: levelOf(spaces), checked: m[1] !== " " }, text: m[2] });
-    } else if ((m = body.match(/^[-*+]\s+(.*)$/))) {
+      blocks.push({ type: "todo", attrs: { indent: levelOf(spaces), checked: m[1] !== " " }, text: m[2] ?? "" });
+    } else if ((m = body.match(/^[-*+](?:\s+(.*))?$/))) {
       flush();
-      blocks.push({ type: "bullet", attrs: { indent: levelOf(spaces) }, text: m[1] });
-    } else if ((m = body.match(/^\d{1,9}[.)]\s+(.*)$/))) {
+      blocks.push({ type: "bullet", attrs: { indent: levelOf(spaces) }, text: m[1] ?? "" });
+    } else if ((m = body.match(/^\d{1,9}[.)](?:\s+(.*))?$/))) {
       flush();
-      blocks.push({ type: "numbered", attrs: { indent: levelOf(spaces) }, text: m[1] });
+      blocks.push({ type: "numbered", attrs: { indent: levelOf(spaces) }, text: m[1] ?? "" });
     } else if (body.startsWith(">")) {
       flush();
       // A quote runs over the lines that follow it with ">".

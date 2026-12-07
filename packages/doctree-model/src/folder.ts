@@ -17,6 +17,8 @@ export interface PageMeta {
   icon: string;
   createdAt: number;
   createdBy: string;
+  /** Offered as a template when making new pages. */
+  template: boolean;
 }
 
 export interface TreeItem {
@@ -51,12 +53,7 @@ export class Folder {
   }
 
   /** Create a page under `parentId`, after `afterId` (or at the end). Returns the new id. */
-  addPage(
-    parentId: string,
-    page: { name: string; kind: PageKind; icon?: string; id?: string },
-    by: string,
-    afterId?: string,
-  ): string {
+  addPage(parentId: string, page: { name: string; kind: PageKind; icon?: string; id?: string }, by: string, afterId?: string): string {
     const id = page.id ?? crypto.randomUUID();
     this.doc.transact(() => {
       const props = new Y.Map<unknown>();
@@ -75,6 +72,20 @@ export class Folder {
     const list = this.childList(parentId);
     const at = afterId === undefined ? list.length : list.toArray().indexOf(afterId) + 1;
     list.insert(at < 0 ? list.length : at, [id]);
+  }
+
+  setTemplate(id: string, template: boolean) {
+    const p = this.pages.get(id);
+    if (!p) return;
+    if (template) p.set("template", true);
+    else p.delete("template");
+  }
+
+  /** Pages marked as templates, not in the trash. */
+  templates(): PageMeta[] {
+    return [...this.pages.keys()]
+      .filter((id) => this.pages.get(id)?.get("template") === true && !this.isTrashed(id))
+      .map((id) => this.meta(id)!);
   }
 
   rename(id: string, name: string) {
@@ -176,6 +187,7 @@ export class Folder {
       icon: (p.get("icon") as string) ?? "",
       createdAt: (p.get("createdAt") as number) ?? 0,
       createdBy: (p.get("createdBy") as string) ?? "",
+      template: p.get("template") === true,
     };
   }
 

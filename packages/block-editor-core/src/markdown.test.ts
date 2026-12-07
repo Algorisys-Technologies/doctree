@@ -131,3 +131,12 @@ test("line breaks inside a block", () => {
   expect(doc.child(1).textContent).toBe("three\nfour\nfive six");
   expect(toMarkdown(doc)).toBe("> one<br>two\n\nthree<br>four<br>five six\n");
 });
+
+test("empty list items stay list items", () => {
+  expect(blocks("- \n1. \n- [ ] \n-").map((b) => [b[0], b[1]])).toEqual([
+    ["bullet", ""],
+    ["numbered", ""],
+    ["todo", ""],
+    ["bullet", ""],
+  ]);
+});

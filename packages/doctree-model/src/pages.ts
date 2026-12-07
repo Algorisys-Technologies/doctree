@@ -71,6 +71,15 @@ export class Pages {
     return id;
   }
 
+  setTemplate(id: string, template: boolean) {
+    this.folderOf(id)?.setTemplate(id, template);
+  }
+
+  /** Templates of both folders, by name. */
+  templates(): PageMeta[] {
+    return this.all.flatMap((f) => f.templates()).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
   rename(id: string, name: string) {
     this.folderOf(id)?.rename(id, name);
   }

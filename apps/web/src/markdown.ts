@@ -142,14 +142,19 @@ export async function importMarkdown(ws: Workspace, parentId: string, files: Fil
       doc = schema.nodes.doc!.create(null, rest.length ? rest : [schema.nodes.paragraph!.create()]);
     }
     doc = await storePictures(ws, doc, pictures);
-    const id = ws.folder.addPage(parentId, { name, kind: "document" }, ws.userId);
-    const h = ws.openCollab(id, CollabKind.Document);
-    await h.ready;
-    prosemirrorToYXmlFragment(doc, contentOf(h.doc));
-    await h.destroy();
-    ids.push(id);
+    ids.push(await newPage(ws, parentId, { name }, doc));
   }
   return ids;
+}
+
+/** A new page of text with this content (the content is written before the page shows in the tree). */
+export async function newPage(ws: Workspace, parentId: string, page: { name: string; icon?: string }, doc: PMNode): Promise<string> {
+  const id = crypto.randomUUID();
+  const h = ws.openCollab(id, CollabKind.Document);
+  await h.ready;
+  prosemirrorToYXmlFragment(doc, contentOf(h.doc));
+  await h.destroy();
+  return ws.folder.addPage(parentId, { id, name: page.name, icon: page.icon, kind: "document" }, ws.userId);
 }
 
 async function storePictures(ws: Workspace, doc: PMNode, pictures: Map<string, File>): Promise<PMNode> {
