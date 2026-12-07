@@ -1,4 +1,4 @@
-# Flowy
+# Doctree
 
 A local-first workspace for pages, documents and databases. It runs on the web, the
 desktop and mobile.
@@ -18,16 +18,16 @@ desktop and mobile.
 ## Layout
 
 ```
-crates/flowy-server         HTTP + realtime server
-crates/flowy-collab         yrs merge / diff / compaction
-crates/flowy-db             Postgres access + migrations
-crates/flowy-proto          sync protocol (protobuf)
+crates/doctree-server         HTTP + realtime server
+crates/doctree-collab         yrs merge / diff / compaction
+crates/doctree-db             Postgres access + migrations
+crates/doctree-proto          sync protocol (protobuf)
 apps/web                    Solid app (also what Tauri loads)
 apps/desktop/src-tauri      Tauri 2 shell
-packages/flowy-model        folder / document / database / row doc schemas
-packages/flowy-sync         sync engine + storage adapters
-packages/block-editor-core  editor engine (no Flowy imports)
-packages/block-editor-solid editor Solid binding (no Flowy imports)
+packages/doctree-model        folder / document / database / row doc schemas
+packages/doctree-sync         sync engine + storage adapters
+packages/block-editor-core  editor engine (no Doctree imports)
+packages/block-editor-solid editor Solid binding (no Doctree imports)
 ```
 
 ## Develop
@@ -42,7 +42,7 @@ cp .env.example .env
 
 bun run dev                          # web UI on http://localhost:5173
 bun run dev:desktop                  # the same UI in the Tauri desktop shell
-DATABASE_URL=postgres://flowy:flowy@127.0.0.1:54329/flowy cargo run -p flowy-server
+DATABASE_URL=postgres://doctree:doctree@127.0.0.1:54329/doctree cargo run -p doctree-server
 
 cargo test --workspace               # Rust tests
 bun run check && bun test packages   # TypeScript types + tests
@@ -50,9 +50,9 @@ bun run check && bun test packages   # TypeScript types + tests
 
 ## Licence
 
-Flowy is licensed under the [GNU AGPL v3.0 or later](LICENSE).
+Doctree is licensed under the [GNU AGPL v3.0 or later](LICENSE).
 
-TODO: decide the licences that combine here before distributing Flowy:
+TODO: decide the licences that combine here before distributing Doctree:
 - zen-ui is PolyForm-Noncommercial-1.0.0, which does not combine cleanly with AGPL.
 - `packages/block-editor-*` are marked UNLICENSED until their licence is chosen
   (they are written from our own design only, so they can join zen-ui).

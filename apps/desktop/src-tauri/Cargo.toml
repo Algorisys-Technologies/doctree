@@ -1,12 +1,12 @@
 [package]
-name = "flowy-desktop"
-description = "Flowy desktop and mobile shell (Tauri 2)"
+name = "doctree-desktop"
+description = "Doctree desktop and mobile shell (Tauri 2)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "flowy_desktop_lib"
+name = "doctree_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -1,6 +1,6 @@
 [package]
-name = "flowy-proto"
-description = "Wire types for Flowy's realtime sync protocol"
+name = "doctree-proto"
+description = "Wire types for Doctree's realtime sync protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

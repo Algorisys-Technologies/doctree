@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Flowy",
+  "productName": "Doctree",
   "version": "0.1.0",
-  "identifier": "com.algorisys.flowy",
+  "identifier": "com.algorisys.doctree",
   "build": {
     "beforeDevCommand": "bun run --cwd ../web dev",
     "devUrl": "http://localhost:5173",
@@ -11,7 +11,7 @@
   },
   "app": {
     "windows": [
-      { "title": "Flowy", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }
+      { "title": "Doctree", "width": 1280, "height": 820, "minWidth": 720, "minHeight": 480 }
     ],
     "security": { "csp": null }
   },

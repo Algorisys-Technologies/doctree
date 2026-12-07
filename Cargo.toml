@@ -21,7 +21,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 yrs = "0.28"
 
-flowy-db = { path = "crates/flowy-db" }
+doctree-db = { path = "crates/doctree-db" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

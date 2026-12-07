@@ -1,5 +1,5 @@
 syntax = "proto3";
-package flowy.sync.v1;
+package doctree.sync.v1;
 
 // One WebSocket frame. Every frame is exactly one Envelope.
 message Envelope {

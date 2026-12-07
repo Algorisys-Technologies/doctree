@@ -1,12 +1,12 @@
 {
-  "name": "@flowy/block-editor-solid",
+  "name": "@doctree/block-editor-solid",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
-  "description": "Solid binding of the block editor. Destined for zen-ui: no Flowy imports.",
+  "description": "Solid binding of the block editor. Destined for zen-ui: no Doctree imports.",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": {"@flowy/block-editor-core": "workspace:*"},
+  "dependencies": {"@doctree/block-editor-core": "workspace:*"},
   "peerDependencies": {"solid-js": "^1.9.0"},
   "devDependencies": {"solid-js": "1.9.20"}
 }

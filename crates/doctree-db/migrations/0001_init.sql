@@ -1,4 +1,4 @@
--- Flowy initial schema. See docs/ARCHITECTURE.md.
+-- Doctree initial schema. See docs/ARCHITECTURE.md.
 
 CREATE TABLE app_user (
     id            uuid PRIMARY KEY,

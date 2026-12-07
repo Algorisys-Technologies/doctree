@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { Folder } from "@flowy/model";
+import { Folder } from "@doctree/model";
 
 /**
  * Phase 0: an in-memory workspace with sample pages, so the shell has something
@@ -9,7 +9,7 @@ export function sampleWorkspace(): Folder {
   const me = "local-user";
   const folder = new Folder(new Y.Doc(), "workspace");
   const general = folder.addPage(folder.rootId, { name: "General", kind: "space" }, me);
-  const welcome = folder.addPage(general, { name: "Welcome to Flowy", kind: "document" }, me);
+  const welcome = folder.addPage(general, { name: "Welcome to Doctree", kind: "document" }, me);
   folder.addPage(welcome, { name: "Getting started", kind: "document" }, me);
   folder.addPage(general, { name: "Tasks", kind: "database" }, me);
   const priv = folder.addPage(folder.rootId, { name: "Private", kind: "space" }, me);

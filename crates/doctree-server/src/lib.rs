@@ -1,4 +1,4 @@
-//! Flowy's HTTP and realtime server.
+//! Doctree's HTTP and realtime server.
 
 use axum::{Json, Router, extract::State, routing::get};
 use serde::Serialize;
@@ -6,7 +6,7 @@ use tower_http::trace::TraceLayer;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub db: Option<flowy_db::PgPool>,
+    pub db: Option<doctree_db::PgPool>,
 }
 
 #[derive(Serialize)]
@@ -19,7 +19,7 @@ struct Health {
 async fn health(State(state): State<AppState>) -> Json<Health> {
     let database = match &state.db {
         None => "not configured",
-        Some(pool) => match flowy_db::sqlx_ping(pool).await {
+        Some(pool) => match doctree_db::sqlx_ping(pool).await {
             true => "ok",
             false => "unreachable",
         },

@@ -1,4 +1,4 @@
-//! Flowy's desktop and mobile shell. It loads the Solid UI from `apps/web`.
+//! Doctree's desktop and mobile shell. It loads the Solid UI from `apps/web`.
 //! Local storage (SQLite) commands arrive in Phase 1.
 
 #[tauri::command]
@@ -11,5 +11,5 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![app_version])
         .run(tauri::generate_context!())
-        .expect("error while running Flowy");
+        .expect("error while running Doctree");
 }

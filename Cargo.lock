@@ -846,6 +846,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "doctree-collab"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "yrs",
+]
+
+[[package]]
+name = "doctree-db"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+]
+
+[[package]]
+name = "doctree-desktop"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+]
+
+[[package]]
+name = "doctree-proto"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-build",
+ "protox",
+]
+
+[[package]]
+name = "doctree-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "doctree-db",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dom_query"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1037,57 +1088,6 @@ dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
  "zlib-rs",
-]
-
-[[package]]
-name = "flowy-collab"
-version = "0.1.0"
-dependencies = [
- "thiserror 2.0.21",
- "yrs",
-]
-
-[[package]]
-name = "flowy-db"
-version = "0.1.0"
-dependencies = [
- "sqlx",
-]
-
-[[package]]
-name = "flowy-desktop"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
-]
-
-[[package]]
-name = "flowy-proto"
-version = "0.1.0"
-dependencies = [
- "prost",
- "prost-build",
- "protox",
-]
-
-[[package]]
-name = "flowy-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "flowy-db",
- "http-body-util",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

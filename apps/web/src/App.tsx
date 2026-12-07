@@ -9,7 +9,7 @@ import {
   Tree,
   type TreeNode,
 } from "@algorisys/zen-ui-solid";
-import type { TreeItem } from "@flowy/model";
+import type { TreeItem } from "@doctree/model";
 import { sampleWorkspace } from "./workspace";
 
 function toNodes(items: TreeItem[]): TreeNode[] {
@@ -43,18 +43,18 @@ export function App() {
 
   return (
     <SidebarProvider overlay={{ below: 720 }}>
-      <div class="flowy-shell">
-        <Sidebar class="flowy-sidebar">
+      <div class="doctree-shell">
+        <Sidebar class="doctree-sidebar">
           <SidebarHeader>
-            <SidebarHeaderLabel>Flowy</SidebarHeaderLabel>
+            <SidebarHeaderLabel>Doctree</SidebarHeaderLabel>
           </SidebarHeader>
           <SidebarContent>
-            <div class="flowy-search">
+            <div class="doctree-search">
               <Search size="sm" placeholder="Search" aria-label="Search pages" />
             </div>
             {spaces().map((space) => (
-              <section class="flowy-space">
-                <h2 class="flowy-space-title">{space.name}</h2>
+              <section class="doctree-space">
+                <h2 class="doctree-space-title">{space.name}</h2>
                 <Tree
                   aria-label={space.name}
                   density="compact"
@@ -66,15 +66,15 @@ export function App() {
             ))}
           </SidebarContent>
         </Sidebar>
-        <main class="flowy-main">
+        <main class="doctree-main">
           <Show
             when={page()}
-            fallback={<p class="flowy-empty">Pick a page in the sidebar.</p>}
+            fallback={<p class="doctree-empty">Pick a page in the sidebar.</p>}
           >
             {(p) => (
-              <article class="flowy-page">
+              <article class="doctree-page">
                 <h1>{p().name}</h1>
-                <p class="flowy-muted">
+                <p class="doctree-muted">
                   {p().kind === "database"
                     ? "Databases arrive in Phase 3."
                     : "The block editor arrives in Phase 1."}

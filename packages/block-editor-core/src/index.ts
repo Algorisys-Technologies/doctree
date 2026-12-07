@@ -1,7 +1,7 @@
 /**
  * Block editor engine: framework-agnostic, built on ProseMirror (Phase 1).
  *
- * This package must not import anything from Flowy: it is meant to move into
+ * This package must not import anything from Doctree: it is meant to move into
  * zen-ui. Apps plug in their own block types, mentions and storage.
  */
 

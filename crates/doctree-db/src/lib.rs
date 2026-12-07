@@ -1,8 +1,8 @@
-//! Postgres access for the Flowy server.
+//! Postgres access for the Doctree server.
 
 pub use sqlx::PgPool;
 
-/// The server's schema migrations (`crates/flowy-db/migrations`).
+/// The server's schema migrations (`crates/doctree-db/migrations`).
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Connect to Postgres and bring the schema up to date.

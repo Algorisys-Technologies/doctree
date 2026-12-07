@@ -1,5 +1,5 @@
 [package]
-name = "flowy-collab"
+name = "doctree-collab"
 description = "Server-side Yjs (yrs) document store logic: merge, diff, compaction"
 version.workspace = true
 edition.workspace = true

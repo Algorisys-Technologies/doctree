@@ -1,15 +1,15 @@
-/* Flowy's own layout. Colours come from zen-ui's --zen-* tokens so themes apply. */
+/* Doctree's own layout. Colours come from zen-ui's --zen-* tokens so themes apply. */
 html, body, #root { height: 100%; margin: 0; }
 body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   background: var(--zen-color-background);
   color: var(--zen-color-foreground);
 }
-.flowy-shell { display: flex; height: 100%; }
-.flowy-sidebar { width: 264px; flex: none; border-right: 1px solid var(--zen-color-border); }
-.flowy-search { padding: 4px 8px 8px; }
-.flowy-space { padding: 4px 4px 8px; }
-.flowy-space-title {
+.doctree-shell { display: flex; height: 100%; }
+.doctree-sidebar { width: 264px; flex: none; border-right: 1px solid var(--zen-color-border); }
+.doctree-search { padding: 4px 8px 8px; }
+.doctree-space { padding: 4px 4px 8px; }
+.doctree-space-title {
   margin: 8px 8px 4px;
   font-size: 0.75rem;
   font-weight: 600;
@@ -17,8 +17,8 @@ body {
   letter-spacing: 0.04em;
   color: var(--zen-color-muted-fg);
 }
-.flowy-main { flex: 1; overflow: auto; }
-.flowy-page { max-width: 760px; margin: 0 auto; padding: 72px 48px; }
-.flowy-page h1 { font-size: 2.25rem; margin: 0 0 12px; }
-.flowy-muted, .flowy-empty { color: var(--zen-color-muted-fg); }
-.flowy-empty { padding: 72px 48px; }
+.doctree-main { flex: 1; overflow: auto; }
+.doctree-page { max-width: 760px; margin: 0 auto; padding: 72px 48px; }
+.doctree-page h1 { font-size: 2.25rem; margin: 0 0 12px; }
+.doctree-muted, .doctree-empty { color: var(--zen-color-muted-fg); }
+.doctree-empty { padding: 72px 48px; }

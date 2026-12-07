@@ -1,5 +1,5 @@
 {
-  "name": "@flowy/web",
+  "name": "@doctree/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@algorisys/zen-ui-solid": "14.2.3",
-    "@flowy/block-editor-solid": "workspace:*",
-    "@flowy/model": "workspace:*",
-    "@flowy/sync": "workspace:*",
+    "@doctree/block-editor-solid": "workspace:*",
+    "@doctree/model": "workspace:*",
+    "@doctree/sync": "workspace:*",
     "solid-js": "1.9.20",
     "yjs": "13.6.33"
   },

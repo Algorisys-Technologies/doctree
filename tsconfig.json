@@ -3,8 +3,8 @@
   "references": [
     { "path": "packages/block-editor-core" },
     { "path": "packages/block-editor-solid" },
-    { "path": "packages/flowy-model" },
-    { "path": "packages/flowy-sync" },
+    { "path": "packages/doctree-model" },
+    { "path": "packages/doctree-sync" },
     { "path": "apps/web" }
   ]
 }

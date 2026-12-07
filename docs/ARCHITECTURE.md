@@ -1,6 +1,6 @@
-# Flowy architecture (v1 plan)
+# Doctree architecture (v1 plan)
 
-Flowy is a local-first workspace for pages, documents and databases.
+Doctree is a local-first workspace for pages, documents and databases.
 Licence: AGPL-3.0 (for now). The block editor packages are written from our own design
 only, so they can later move into zen-ui (see "Block editor").
 
@@ -27,26 +27,26 @@ the same everywhere: IndexedDB on the web and SQLite on Tauri.
 ## Repository layout
 
 ```
-flowy/
+doctree/
   Cargo.toml                 cargo workspace
   package.json               bun workspace
   crates/
-    flowy-server/            axum binary: REST + WebSocket
-    flowy-collab/            yrs doc store, compaction, sync protocol logic
-    flowy-db/                sqlx queries + migrations
-    flowy-proto/             .proto files + generated Rust types
+    doctree-server/            axum binary: REST + WebSocket
+    doctree-collab/            yrs doc store, compaction, sync protocol logic
+    doctree-db/                sqlx queries + migrations
+    doctree-proto/             .proto files + generated Rust types
   apps/
     web/                     Solid app (also the UI that Tauri loads)
     desktop/                 Tauri 2 shell (src-tauri), desktop + mobile targets
   packages/
     block-editor-core/       framework-agnostic editor engine   (zen-ui-bound)
     block-editor-solid/      Solid binding of the editor        (zen-ui-bound)
-    flowy-model/             TS schemas: folder, document, database docs
-    flowy-sync/              TS sync engine, storage adapters, API client
+    doctree-model/             TS schemas: folder, document, database docs
+    doctree-sync/              TS sync engine, storage adapters, API client
   docs/
 ```
 
-## Data model (Flowy's own schema)
+## Data model (Doctree's own schema)
 
 Every collaborative object is one Yjs doc with a UUID id and a `kind`:
 `folder`, `user`, `document`, `database`, `row`.
@@ -72,7 +72,7 @@ plus `meta: Map` (title, cover, width, font).
   Deleting a row removes it from this map.
 - `views: Map<viewId, Map{name, layout, rowOrder: Array, fieldOrder: Array,
   fieldSettings, filters, sorts, groups, calculations, layoutSettings}>`.
-  Filters, sorts and groups are **typed** (schemas in `flowy-model`), not free-form maps.
+  Filters, sorts and groups are **typed** (schemas in `doctree-model`), not free-form maps.
 
 **Row doc** (one per row, from day one): `cells: Map<fieldId, value>` and
 `meta: Map{icon, cover, createdAt, createdBy, updatedAt, updatedBy}`.
@@ -94,7 +94,7 @@ rollup, formula, media. Relation and rollup are computed when read.
 ## Block editor (`packages/block-editor-*`)
 
 It is designed to be reusable and to move into zen-ui later. Rules:
-- No Flowy imports. Pages, mentions, file uploads and embeds are **plugins** with
+- No Doctree imports. Pages, mentions, file uploads and embeds are **plugins** with
   interfaces that the app provides.
 - Follows zen-ui's conventions: core logic is framework-agnostic TypeScript, the
   binding is separate, it uses UnoCSS tokens, `cn`, Kobalte popovers and menus,
@@ -103,7 +103,7 @@ It is designed to be reusable and to move into zen-ui later. Rules:
   clipboard, which are the hard parts. We define a Notion-style block schema on
   top of it: every top-level node is a block with an id, block attributes and
   optional nested children.
-- **Storage adapters:** `yjs` (via y-prosemirror; this is what Flowy uses, and it
+- **Storage adapters:** `yjs` (via y-prosemirror; this is what Doctree uses, and it
   gives collaborative editing and remote cursors) and `json` (for plain zen-ui use).
 - Our own work in the editor: the block schema, slash menu, block handles
   (+ and drag), turn-into, markdown shortcuts, paste parsing, inline mentions,

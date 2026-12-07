@@ -1,5 +1,5 @@
 /**
- * Flowy's sync engine (Phase 2). For now: the storage interface that both the
+ * Doctree's sync engine (Phase 2). For now: the storage interface that both the
  * browser (IndexedDB) and Tauri (SQLite) adapters implement in Phase 1.
  */
 export interface DocStore {
@@ -11,4 +11,4 @@ export interface DocStore {
   compact(oid: string, state: Uint8Array): Promise<void>;
 }
 
-export { CollabKind } from "@flowy/model";
+export { CollabKind } from "@doctree/model";

@@ -1,10 +1,40 @@
 {
-  "name": "@flowy/block-editor-core",
+  "name": "@doctree/block-editor-core",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
-  "description": "Framework-agnostic block editor engine (ProseMirror). Destined for zen-ui: no Flowy imports.",
-  "exports": { ".": "./src/index.ts" },
-  "dependencies": {}
+  "description": "Framework-agnostic block editor engine (ProseMirror). Destined for zen-ui: no Doctree imports.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./yjs": "./src/adapters/yjs.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "dependencies": {
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-dropcursor": "1.8.4",
+    "prosemirror-gapcursor": "1.4.1",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-inputrules": "1.7.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.12.8",
+    "prosemirror-view": "1.44.1"
+  },
+  "peerDependencies": {
+    "y-prosemirror": "^1.3.7",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.0"
+  },
+  "peerDependenciesMeta": {
+    "y-prosemirror": { "optional": true },
+    "y-protocols": { "optional": true },
+    "yjs": { "optional": true }
+  },
+  "devDependencies": {
+    "y-prosemirror": "1.3.7",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  }
 }

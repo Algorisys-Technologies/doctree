@@ -1,0 +1,10 @@
+{
+  "name": "@doctree/sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "description": "Doctree's sync engine, storage adapters and API client",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {"@doctree/model": "workspace:*", "yjs": "13.6.33"}
+}

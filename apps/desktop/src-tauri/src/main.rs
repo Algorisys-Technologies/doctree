@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    flowy_desktop_lib::run()
+    doctree_desktop_lib::run()
 }
