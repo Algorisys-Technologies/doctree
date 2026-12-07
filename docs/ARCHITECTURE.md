@@ -104,7 +104,11 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
 - The database doc of a database page has the page's id. Deleting the page for
   good deletes its row docs too; deleting rows deletes their docs.
 - The grid is zen-ui's `DataTable`. Every row doc is opened while the database
-  is shown; lazy loading and `row_cell` come with large databases.
+  is shown (filters, sorts and totals need every value). Above 100 rows a table
+  draws only the rows in view and scrolls inside itself, and a board column
+  shows 50 cards at a time ("Show more"). With 1,000 rows the first row shows in
+  about 0.3 s, down from 2 s, with a fifth of the memory. Batch loading and
+  `row_cell` wait until databases outgrow that.
 - A row opens as a page in a side sheet: its title, every field as a property,
   and a body of blocks in a document doc whose id is `uuidv5("body", rowId)`,
   so every device finds the same body without asking.

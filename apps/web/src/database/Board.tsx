@@ -82,6 +82,11 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
     props.onOpenRow(id);
   };
 
+  // A column shows its first cards, and more on request: a big board stays quick.
+  const [shown, setShown] = createSignal<Record<string, number>>({});
+  const limit = (columnId: string) => shown()[columnId] ?? CARDS_PER_PAGE;
+  const showMore = (columnId: string) => setShown((s) => ({ ...s, [columnId]: limit(columnId) + CARDS_PER_PAGE }));
+
   const [dragging, setDragging] = createSignal<string | null>(null);
   const [over, setOver] = createSignal<string | null>(null);
 
@@ -166,7 +171,7 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
                     <span class="dt-muted dt-small">{col.rows.length}</span>
                   </header>
                   <ul class="dt-cards">
-                    <For each={col.rows}>
+                    <For each={col.rows.slice(0, limit(col.id))}>
                       {(r) => (
                         <li
                           class="dt-card"
@@ -221,6 +226,11 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
                       )}
                     </For>
                   </ul>
+                  <Show when={col.rows.length > limit(col.id)}>
+                    <button type="button" class="dt-new-card" onClick={() => showMore(col.id)}>
+                      Show {Math.min(CARDS_PER_PAGE, col.rows.length - limit(col.id))} more of {col.rows.length - limit(col.id)}
+                    </button>
+                  </Show>
                   <Show when={!props.readOnly}>
                     <button type="button" class="dt-new-card" onClick={() => addCard(col.id)}>
                       <Icon name="plus" size={14} /> New
@@ -235,6 +245,8 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
     </Show>
   );
 }
+
+const CARDS_PER_PAGE = 50;
 
 const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 

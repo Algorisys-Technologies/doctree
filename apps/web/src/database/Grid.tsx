@@ -25,6 +25,9 @@ export interface GridRow {
 }
 type Column = DataTableProps<GridRow>["columns"][number];
 
+/** Above this many rows a table draws only the rows in view. */
+const VIRTUALIZE_ABOVE = 100;
+
 const ADD_FIELD = "__add_field";
 const ROW_MENU = "__row_menu";
 
@@ -349,11 +352,29 @@ export function Grid(props: {
     if (group) setCell(id, groupField()!.id, group);
   };
 
-  const table = (data: GridRow[], grouped = false) => (
+  // `data` is read inside the table, so new rows update it rather than build a new one
+  // (which would lose the scroll position and redraw every row).
+  let gridEl: HTMLDivElement | undefined;
+  /** Add a row; in a table that scrolls inside itself, show it (new rows go last). */
+  const addRowAtEnd = () => {
+    db.addRow(props.ws.userId, props.viewId);
+    requestAnimationFrame(() => {
+      const body = gridEl?.querySelector("tbody");
+      let box = body?.parentElement ?? null;
+      while (box && box !== gridEl && box.scrollHeight <= box.clientHeight + 1) box = box.parentElement;
+      if (box && box !== gridEl) box.scrollTop = box.scrollHeight;
+    });
+  };
+
+  const table = (data: () => GridRow[], grouped = false) => (
     <DataTable<GridRow>
-      data={data}
+      data={data()}
       columns={columns()}
       getRowId={(r) => r.id}
+      // Big tables draw only the rows in view, scrolling inside the table.
+      enableRowVirtualization={data().length > VIRTUALIZE_ABOVE}
+      maxBodyHeight={Math.max(320, Math.round(window.innerHeight * 0.7))}
+      rowEstimatedHeight={49}
       enableColumnResizing
       enableColumnOrdering={!props.readOnly}
       onColumnOrderChange={(order) =>
@@ -388,11 +409,11 @@ export function Grid(props: {
   );
 
   return (
-    <div class="dt-grid">
+    <div class="dt-grid" ref={gridEl}>
       {/* DataTable reads which columns are editable when it mounts: remount when fields change shape. */}
       <Show when={shape()} keyed>
         {(_) => (
-          <Show when={groupField()} fallback={table(rows())}>
+          <Show when={groupField()} fallback={table(rows)}>
             {(f) => (
               <For each={groupIds()}>
                 {(g) => {
@@ -425,7 +446,7 @@ export function Grid(props: {
                           </button>
                         </Show>
                       </header>
-                      <Show when={!collapsed().includes(g)}>{table(data(), true)}</Show>
+                      <Show when={!collapsed().includes(g)}>{table(data, true)}</Show>
                     </section>
                   );
                 }}
@@ -435,7 +456,7 @@ export function Grid(props: {
         )}
       </Show>
       <Show when={!props.readOnly && !groupField()}>
-        <button type="button" class="dt-new-row" onClick={() => db.addRow(props.ws.userId, props.viewId)}>
+        <button type="button" class="dt-new-row" onClick={addRowAtEnd}>
           <Icon name="plus" size={14} /> New row
         </button>
       </Show>
