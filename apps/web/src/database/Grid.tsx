@@ -9,7 +9,7 @@ import {
   Icon,
   type DataTableProps,
 } from "@algorisys/zen-ui-solid";
-import { compareCells, matchesFilter, readCell, type CellValue, type FieldInfo } from "@doctree/model";
+import { compareCells, matchesFilter, readCell, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
@@ -63,7 +63,7 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
   return rows;
 }
 
-export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string; readOnly: boolean; onFilter(fieldId: string): void }) {
+export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string; readOnly: boolean; onFilter(fieldId: string): void; onOpenRow(rowId: string): void }) {
   const db = props.open.db;
   const version = props.open.version;
 
@@ -117,9 +117,24 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
       case "number":
         return <span class="dt-num dt-cell-fill">{value === null ? "" : (value as number).toLocaleString()}</span>;
       default:
+        if (!f.primary) return <span class="dt-cell-text dt-cell-fill">{String(value ?? "")}</span>;
         return (
-          <span classList={{ "dt-cell-text": true, "dt-cell-fill": true, "dt-cell-primary": f.primary }}>
-            {f.primary && value === null ? <span class="dt-muted">Untitled</span> : String(value ?? "")}
+          <span class="dt-cell-fill dt-primary-wrap">
+            <span class="dt-cell-text dt-cell-primary">{value === null ? <span class="dt-muted">Untitled</span> : String(value)}</span>
+            {/* A mouse shortcut; keyboard users have "Open" in the row menu. */}
+            <button
+              type="button"
+              class="dt-open-row"
+              tabIndex={-1}
+              aria-hidden="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpenRow(r.id);
+              }}
+              onDblClick={(e) => e.stopPropagation()}
+            >
+              Open
+            </button>
           </span>
         );
     }
@@ -171,10 +186,11 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
                 <Icon name="more-vertical" size={14} />
               </DropdownMenuTrigger>
               <DropdownMenuContent>
+                <DropdownMenuItem onSelect={() => props.onOpenRow(ctx.row.original.id)}>Open</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, ctx.row.original.id)}>
                   Insert a row below
                 </DropdownMenuItem>
-                <DropdownMenuItem class="dt-danger" onSelect={() => deleteRows([ctx.row.original.id])}>
+                <DropdownMenuItem class="dt-danger" onSelect={() => void deleteRows([ctx.row.original.id])}>
                   Delete row
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -186,7 +202,7 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
         cols.push({
           id: ADD_FIELD,
           header: () => (
-            <button type="button" class="dt-icon-btn" aria-label="Add a field" onClick={() => db.addField("", "text")}>
+            <button type="button" class="dt-icon-btn" aria-label="Add a field" onClick={() => db.addField(`Field ${db.fields.size + 1}`, "text")}>
               <Icon name="plus" size={14} />
             </button>
           ),
@@ -212,9 +228,10 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
     }
   };
 
-  const deleteRows = (ids: string[]) => {
+  const deleteRows = async (ids: string[]) => {
     const gone = db.deleteRows(ids);
-    void props.ws.deleteDocs(gone);
+    const bodies = await Promise.all(gone.map(rowBodyId));
+    await props.ws.deleteDocs([...gone, ...bodies]);
   };
 
   /** Which row moved, from the order before and after one drag. */
@@ -260,7 +277,7 @@ export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string;
                       <ContextMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, row.original.id)}>
                         Insert a row below
                       </ContextMenuItem>
-                      <ContextMenuItem variant="destructive" onSelect={() => deleteRows(selection.map((r) => r.original.id))}>
+                      <ContextMenuItem variant="destructive" onSelect={() => void deleteRows(selection.map((r) => r.original.id))}>
                         {selection.length > 1 ? `Delete ${selection.length} rows` : "Delete row"}
                       </ContextMenuItem>
                     </>

@@ -4,6 +4,7 @@ import { PageHeader } from "../PageHeader";
 import { useDocVersion } from "../reactive";
 import type { Workspace } from "../workspace";
 import { Grid } from "./Grid";
+import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
 import { ViewBar } from "./ViewBar";
 
@@ -27,6 +28,7 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
   };
   const [editingFilter, setEditingFilter] = createSignal<number | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
+  const [openRow, setOpenRow] = createSignal<string | null>(null);
 
   const filterBy = (fieldId: string) => {
     const v = viewId();
@@ -129,7 +131,12 @@ export function DatabasePage(props: { ws: Workspace; pageId: string }) {
                     onEditingFilter={setEditingFilter}
                   />
                   <Show when={v()} keyed>
-                    {(id) => <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} />}
+                    {(id) => (
+                      <>
+                        <Grid ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onFilter={filterBy} onOpenRow={setOpenRow} />
+                        <RowSheet ws={props.ws} open={open} viewId={id} rowId={openRow()} readOnly={readOnly()} onClose={() => setOpenRow(null)} />
+                      </>
+                    )}
                   </Show>
                 </>
               )}

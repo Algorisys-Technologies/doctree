@@ -1,4 +1,4 @@
-import { CollabKind, Database, Folder } from "@doctree/model";
+import { CollabKind, Database, Folder, rowBodyId } from "@doctree/model";
 import { LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
@@ -130,7 +130,7 @@ const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
  * Remove pages from the folder for good, and list every doc that goes with
- * them: the pages' own docs, and the rows of any database among them.
+ * them: the pages' own docs, and the rows (and row bodies) of any database among them.
  */
 async function removePages(folder: Folder, pageId: string, open: (oid: string, kind: CollabKind) => PageHandle): Promise<string[]> {
   const pages = folder.subtree(pageId);
@@ -139,7 +139,8 @@ async function removePages(folder: Folder, pageId: string, open: (oid: string, k
     if (folder.meta(id)?.kind !== "database") continue;
     const h = open(id, CollabKind.Database);
     await h.ready;
-    rows.push(...new Database(h.doc).rowIds());
+    const ids = new Database(h.doc).rowIds();
+    rows.push(...ids, ...(await Promise.all(ids.map(rowBodyId))));
     await h.destroy();
   }
   folder.removeForever(pageId);
