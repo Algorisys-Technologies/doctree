@@ -10,6 +10,8 @@ const EVERY: Duration = Duration::from_secs(30);
 const MAX_PENDING: i64 = 100;
 /// ...or once it has been quiet this long.
 const IDLE_SECS: f64 = 60.0;
+/// A page keeps a version of itself at most this often while it changes.
+pub const VERSION_EVERY_SECS: f64 = 600.0;
 
 pub fn spawn(db: PgPool) {
     tokio::spawn(async move {
@@ -69,6 +71,8 @@ pub async fn run_once(db: &PgPool, max_pending: i64, idle_secs: f64) -> anyhow::
             &seqs,
         )
         .await?;
+        // Pages only (the query checks the kind); other docs have no history.
+        doctree_db::save_version(&mut tx, oid, &compacted.state, VERSION_EVERY_SECS).await?;
         tx.commit().await?;
         done += 1;
     }

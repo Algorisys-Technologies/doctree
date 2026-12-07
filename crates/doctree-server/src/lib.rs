@@ -14,6 +14,7 @@ pub mod publish;
 pub mod ratelimit;
 pub mod search;
 pub mod sync;
+pub mod versions;
 pub mod workspaces;
 
 use std::path::PathBuf;
@@ -124,6 +125,14 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/ai", get(ai::status))
         .route("/workspaces/{id}/ai/write", post(ai::write))
         .route("/workspaces/{id}/ai/ask", post(ask::ask))
+        .route(
+            "/workspaces/{id}/docs/{oid}/versions",
+            get(versions::list).post(versions::save),
+        )
+        .route(
+            "/workspaces/{id}/docs/{oid}/versions/{version}",
+            get(versions::get),
+        )
         .route("/workspaces/{id}/published", get(publish::list))
         .route(
             "/workspaces/{id}/pages/{page}/publish",

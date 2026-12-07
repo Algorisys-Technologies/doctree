@@ -2378,3 +2378,93 @@ async fn ask_searches_and_reads_only_what_the_user_may_see() {
         "{found}"
     );
 }
+
+#[tokio::test]
+async fn pages_keep_versions() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let page = Uuid::new_v4();
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    let compact = || async {
+        doctree_server::compactor::run_once(&server.db, 1, 0.0)
+            .await
+            .unwrap();
+    };
+    let path = format!("/api/workspaces/{workspace}/docs/{page}/versions");
+    let list = |token: String| {
+        let path = path.clone();
+        let server = &server;
+        async move { server.call("GET", &path, Some(&token), Value::Null).await }
+    };
+
+    // The first compaction saves a version; another soon after does not.
+    write_paragraph(&mut a, page, &doc, "First draft.").await;
+    compact().await;
+    write_paragraph(&mut a, page, &doc, "Second thoughts.").await;
+    compact().await;
+    let (status, body) = list(token.into()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let versions = body["versions"].as_array().unwrap().clone();
+    assert_eq!(versions.len(), 1);
+    let first = versions[0]["id"].as_i64().unwrap();
+    assert!(versions[0]["createdAt"].as_str().unwrap().contains('T'));
+
+    // Saving now always makes one, with what is there now, pending updates included.
+    write_paragraph(&mut a, page, &doc, "Not compacted yet.").await;
+    let (status, body) = server.call("POST", &path, Some(token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let now = body["id"].as_i64().unwrap();
+    let (_, body) = list(token.into()).await;
+    let ids: Vec<i64> = body["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids, [now, first], "newest first");
+
+    let text = |v: &Value| v.to_string();
+    let (status, old) = server
+        .call("GET", &format!("{path}/{first}"), Some(token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(old["doc"]["type"], "doc");
+    assert!(text(&old).contains("First draft.") && !text(&old).contains("Second"));
+    let (_, latest) = server
+        .call("GET", &format!("{path}/{now}"), Some(token), Value::Null)
+        .await;
+    assert!(
+        text(&latest).contains("Second thoughts.") && text(&latest).contains("Not compacted yet.")
+    );
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{path}/{}", now + 1000),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Not for someone outside the workspace, nor for a page of another workspace.
+    let stranger = server.sign_up().await;
+    let (status, _) = list(stranger["access_token"].as_str().unwrap().into()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let elsewhere = stranger["new_workspace"].as_str().unwrap();
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{elsewhere}/docs/{page}/versions"),
+            Some(stranger["access_token"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

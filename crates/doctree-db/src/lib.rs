@@ -869,6 +869,73 @@ pub async fn finish_compaction(
 }
 
 // ---------------------------------------------------------------------------
+// Versions
+
+/// Versions kept per page; older ones go.
+pub const VERSIONS_KEPT: i64 = 50;
+
+/// Save `state` as a version of a page (a document doc), unless one was saved
+/// less than `every_secs` ago. With `every_secs` 0, always. Returns its id.
+pub async fn save_version(
+    db: &mut sqlx::PgConnection,
+    oid: Uuid,
+    state: &[u8],
+    every_secs: f64,
+) -> sqlx::Result<Option<i64>> {
+    let id: Option<(i64,)> = sqlx::query_as(
+        "INSERT INTO collab_version (oid, workspace_id, state)
+         SELECT c.oid, c.workspace_id, $2 FROM collab c
+         WHERE c.oid = $1 AND c.kind = 'document' AND c.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM collab_version v
+                           WHERE v.oid = $1 AND v.created_at > now() - make_interval(secs => $3))
+         RETURNING id",
+    )
+    .bind(oid)
+    .bind(state)
+    .bind(every_secs)
+    .fetch_optional(&mut *db)
+    .await?;
+    if id.is_some() {
+        sqlx::query(
+            "DELETE FROM collab_version WHERE oid = $1 AND id NOT IN
+               (SELECT id FROM collab_version WHERE oid = $1 ORDER BY created_at DESC, id DESC LIMIT $2)",
+        )
+        .bind(oid)
+        .bind(VERSIONS_KEPT)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(id.map(|r| r.0))
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionInfo {
+    pub id: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// The versions of a page, newest first.
+pub async fn versions(pool: &PgPool, oid: Uuid) -> sqlx::Result<Vec<VersionInfo>> {
+    sqlx::query_as(
+        "SELECT id, created_at FROM collab_version WHERE oid = $1 ORDER BY created_at DESC, id DESC",
+    )
+    .bind(oid)
+    .fetch_all(pool)
+    .await
+}
+
+/// One version's state.
+pub async fn version_state(pool: &PgPool, oid: Uuid, id: i64) -> sqlx::Result<Option<Vec<u8>>> {
+    sqlx::query_scalar("SELECT state FROM collab_version WHERE oid = $1 AND id = $2")
+        .bind(oid)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+// ---------------------------------------------------------------------------
 // Files
 
 pub struct FileRow {

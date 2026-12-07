@@ -412,6 +412,21 @@ One protocol, with no Redis dependency. Schema:
   and a task tracker database with a board and a calendar. Making a page from
   a template is a duplicate.
 
+## Version history
+
+- The compactor saves a page's compacted state in `collab_version` when it
+  compacts a document doc and the page has no version from the last 10
+  minutes. The latest 50 are kept per page. Other docs have no history.
+- `GET /api/workspaces/{id}/docs/{oid}/versions` lists them, newest first;
+  `…/versions/{version}` gives one as ProseMirror JSON; `POST …/versions`
+  saves the page as it is now (state plus pending updates). Members only,
+  and only for pages they may open.
+- The page menu's "Version history" shows the list and a read-only preview
+  (the block editor over the JSON). Restore first saves the current page as
+  a version, then makes the page's Yjs content match the old version with
+  y-prosemirror's diffing writer: one ordinary edit, synced like any other.
+  Editor undo does not cover it; the version saved just before does.
+
 ## Writing with AI
 
 - The server calls Claude (the Messages API, over HTTP: there is no Rust SDK)

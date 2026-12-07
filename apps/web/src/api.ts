@@ -51,6 +51,9 @@ interface Stored {
 
 const KEY = "doctree.session";
 
+/** A document as ProseMirror's `toJSON` gives it. */
+export type JSONContent = { type: string; [key: string]: unknown };
+
 /** One turn of a conversation with "Ask your workspace". */
 export interface AskTurn {
   role: "user" | "assistant";
@@ -369,6 +372,21 @@ export class Session {
 
   unpublish(workspaceId: string, pageId: string) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/publish`, { method: "DELETE" });
+  }
+
+  /** A page's saved versions, newest first. */
+  versions(workspaceId: string, pageId: string) {
+    return this.authed<{ versions: Array<{ id: number; createdAt: string }> }>(`/api/workspaces/${workspaceId}/docs/${pageId}/versions`);
+  }
+
+  /** One version's content, ProseMirror-shaped. */
+  version(workspaceId: string, pageId: string, id: number) {
+    return this.authed<{ doc: JSONContent }>(`/api/workspaces/${workspaceId}/docs/${pageId}/versions/${id}`);
+  }
+
+  /** Save the page as it is now as a version. */
+  saveVersion(workspaceId: string, pageId: string) {
+    return this.authed<{ id: number | null }>(`/api/workspaces/${workspaceId}/docs/${pageId}/versions`, { method: "POST" });
   }
 
   published(workspaceId: string) {

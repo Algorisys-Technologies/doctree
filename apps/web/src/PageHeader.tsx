@@ -15,6 +15,7 @@ import { go } from "./route";
 import { PageShareDialog } from "./PageShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
+import { VersionHistory } from "./VersionHistory";
 
 /** A page's top: "View only", the Share button, and the title (stored in the folder). */
 export function PageHeader(props: {
@@ -65,6 +66,9 @@ export function PageHeader(props: {
     }
   };
 
+  // Versions are kept on the server, for members' pages.
+  const hasHistory = () => !!props.ws.session && !isGuest && props.ws.folder.meta(props.pageId)?.kind === "document";
+  const [history, setHistory] = createSignal(false);
   const isTemplate = () => (version(), props.ws.folder.meta(props.pageId)?.template === true);
   const duplicate = async () => {
     const parent = props.ws.folder.parentOf(props.pageId);
@@ -124,6 +128,11 @@ export function PageHeader(props: {
             <DropdownMenuItem onSelect={() => void exportPage()}>
               <Icon name="download" size={14} /> Export as Markdown
             </DropdownMenuItem>
+            <Show when={hasHistory()}>
+              <DropdownMenuItem onSelect={() => setHistory(true)}>
+                <Icon name="clock" size={14} /> Version history
+              </DropdownMenuItem>
+            </Show>
             <Show when={canPublish()}>
               <DropdownMenuSeparator />
               <Show
@@ -149,6 +158,9 @@ export function PageHeader(props: {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <Show when={hasHistory()}>
+        <VersionHistory ws={props.ws} pageId={props.pageId} open={history()} onOpenChange={setHistory} />
+      </Show>
       <input
         ref={(el) => props.titleRef?.(el)}
         readOnly={isGuest}
