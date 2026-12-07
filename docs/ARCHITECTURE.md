@@ -422,6 +422,8 @@ One protocol, with no Redis dependency. Schema:
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
-   publishing pages to the web; duplicating pages, and templates. To do: Tauri
-   iOS/Android builds and a mobile layout.
+   publishing pages to the web; duplicating pages, and templates; a layout for
+   narrow screens (below 720px the sidebar is an overlay opened from a top bar,
+   and touch screens show row actions on the selected row). To do: Tauri
+   iOS/Android builds.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

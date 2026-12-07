@@ -356,3 +356,23 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
 .dt-template-icon { font-size: 20px; line-height: 1; }
 .dt-template-name { font-weight: 600; font-size: 14px; }
 .dt-template-desc { font-size: 12px; color: var(--zen-color-muted-fg); }
+
+/* Narrow screens: the sidebar is an overlay, opened from a bar at the top. */
+.dt-mobile-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 8px; background: var(--zen-color-background); border-bottom: 1px solid var(--zen-color-border); }
+.dt-mobile-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 15px; }
+.dt-mobile-bar .dt-icon-btn { padding: 8px; }
+@media (max-width: 720px) {
+  .dt-page { padding: 16px 16px 0; }
+  .dt-title { font-size: 1.75rem; }
+  .dt-page-head { margin-bottom: 0; }
+  .dt-pub { padding: 24px 12px 16px; }
+  .dt-templates { max-width: calc(100vw - 24px); }
+  .dt-find { max-width: calc(100vw - 16px); }
+  .dt-find-path { display: none; }
+}
+/* Touch screens have no hover: show the actions hover would reveal. */
+@media (hover: none) {
+  [role="treeitem"][aria-selected="true"] > * .dt-row-actions { display: flex; }
+  .dt-space-head .dt-row-btn { opacity: 1 !important; }
+  .dt-row-btn { padding: 6px; }
+}

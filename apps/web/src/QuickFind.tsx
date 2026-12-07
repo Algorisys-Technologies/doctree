@@ -41,6 +41,11 @@ export function findablePages(ws: Workspace): Hit[] {
   return hits.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Whether quick find is open: one for the app, opened from anywhere.
+const [findOpen, setFindOpen] = createSignal(false);
+export { findOpen, setFindOpen };
+export const openQuickFind = () => setFindOpen(true);
+
 /** Ctrl/Cmd+P (or Ctrl/Cmd+K): find a page by its title and open it. */
 export function QuickFind(props: { ws: Workspace; open: boolean; onOpenChange(open: boolean): void }) {
   const version = useFolderVersion(props.ws.folder);

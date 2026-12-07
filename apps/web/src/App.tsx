@@ -6,6 +6,8 @@ import { PageView } from "./PageView";
 import { DatabasePage } from "./database/DatabasePage";
 import { route } from "./route";
 import { Sidebar } from "./Sidebar";
+import { MobileBar } from "./MobileBar";
+import { QuickFind, findOpen, openQuickFind, setFindOpen, useQuickFindShortcut } from "./QuickFind";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
 import { openCloudWorkspace, openLocalWorkspace, type Workspace } from "./workspace";
@@ -111,6 +113,8 @@ export function App() {
   window.addEventListener("hashchange", onHash);
   onCleanup(() => window.removeEventListener("hashchange", onHash));
 
+  useQuickFindShortcut(openQuickFind);
+
   const signOut = async (session: Session) => {
     await session.signOut();
     switchTo({ kind: "auth" });
@@ -152,6 +156,8 @@ export function App() {
                     }}
                   />
                   <main class="dt-main">
+                    <MobileBar ws={w} onFind={openQuickFind} />
+                    <QuickFind ws={w} open={findOpen()} onOpenChange={setFindOpen} />
                     <Show when={w.status() === "unauthorized"}>
                       <div class="dt-banner">
                         Your session ended, so changes are saved on this device only.

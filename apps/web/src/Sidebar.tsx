@@ -20,7 +20,7 @@ import { type TreeItem } from "@doctree/model";
 import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
-import { QuickFind, useQuickFindShortcut } from "./QuickFind";
+import { openQuickFind } from "./QuickFind";
 import { importMarkdown } from "./markdown";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -106,10 +106,8 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
   const [profile, setProfile] = createSignal(false);
-  const [finding, setFinding] = createSignal(false);
   // The space a template is being picked for.
   const [templateFor, setTemplateFor] = createSignal<string | null>(null);
-  useQuickFindShortcut(() => setFinding(true));
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // Re-read the name after a rename (the session object is not reactive).
   const [nameVersion, setNameVersion] = createSignal(0);
@@ -253,12 +251,11 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
             class="dt-row-btn dt-find-btn"
             aria-label="Find a page"
             title={`Find a page (${mac ? "⌘" : "Ctrl+"}P)`}
-            onClick={() => setFinding(true)}
+            onClick={openQuickFind}
           >
             <Icon name="search" size={15} />
           </button>
         </div>
-        <QuickFind ws={props.ws} open={finding()} onOpenChange={setFinding} />
         <TemplateDialog ws={props.ws} parentId={templateFor()} onClose={() => setTemplateFor(null)} />
         <input
           ref={picker}
