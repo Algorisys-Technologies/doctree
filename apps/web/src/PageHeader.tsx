@@ -1,5 +1,6 @@
 import { Show, createSignal } from "solid-js";
-import { Button, Icon } from "@algorisys/zen-ui-solid";
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, toast } from "@algorisys/zen-ui-solid";
+import { download, fileName, pageMarkdown } from "./markdown";
 import { PageShareDialog } from "./PageShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -18,6 +19,13 @@ export function PageHeader(props: {
   const version = useFolderVersion(props.ws.folder);
   // Private pages are mine alone: they cannot be shared with guests (move them to a space first).
   const isPrivate = () => (version(), props.ws.folder.isPrivate(props.pageId));
+  const exportPage = async () => {
+    try {
+      download(fileName(props.name, "md"), await pageMarkdown(props.ws, props.pageId));
+    } catch (e) {
+      toast.error(`Could not export the page: ${(e as Error).message}`);
+    }
+  };
   return (
     <>
       <div class="dt-page-head">
@@ -42,6 +50,16 @@ export function PageHeader(props: {
             onOpenChange={setSharing}
           />
         </Show>
+        <DropdownMenu>
+          <DropdownMenuTrigger class="dt-icon-btn" aria-label="More page actions" title="More">
+            <Icon name="more-vertical" size={16} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={() => void exportPage()}>
+              <Icon name="download" size={14} /> Export as Markdown
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       <input
         ref={(el) => props.titleRef?.(el)}

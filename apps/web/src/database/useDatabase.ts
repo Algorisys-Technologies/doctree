@@ -13,6 +13,8 @@ export interface OpenDatabase {
   ctx: CellContext;
   /** Another open database by id (this one, or one a relation points to). */
   other(id: string): OpenDatabase | undefined;
+  /** Resolves when the database, its rows and the databases it links to are all loaded. */
+  loaded(): Promise<void>;
 }
 
 /**
@@ -97,6 +99,11 @@ export function useDatabase(ws: Workspace, databaseId: string, opts: { related?:
     version,
     row: (id) => rows.get(id)?.row,
     other: (id) => (id === databaseId ? self : related.get(id)),
+    async loaded() {
+      await ready;
+      await Promise.all([...rows.values()].map((r) => r.handle.ready));
+      await Promise.all([...related.values()].map((o) => o.loaded()));
+    },
     ctx: {
       personName: (id) => personName(ws.people(), id),
       database: (id) => {

@@ -343,6 +343,24 @@ One protocol, with no Redis dependency. Schema:
 - **Search:** the compactor extracts plain text into a Postgres `tsvector`.
   Embeddings with pgvector come later.
 
+## Markdown
+
+- `toMarkdown` and `fromMarkdown` live in the editor core (`markdown.ts`), with
+  no dependencies, so any app of the editor gets them.
+  - Nesting is two spaces per indent level. Blocks with no Markdown form are
+    written as their nearest kind: a toggle as a bullet, a callout as a quote
+    that starts with its icon (read back as a callout), underline as `<u>`,
+    a line break inside a block as `<br>`.
+  - The app writes embeds: an inline database becomes a table of its first
+    view, filtered and sorted as that view is.
+- Export (the page's ⋮ menu) downloads one `.md` file. Stored pictures are put
+  inline as `data:` URLs, so the file stands alone. A database page exports as
+  its table.
+- Import (the upload button on a space) makes one page per `.md` file. A first
+  `# heading` names the page. Pictures given as `data:` URLs, or as relative
+  paths to pictures picked along with the files, are stored like pasted ones;
+  others keep their web address.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -360,7 +378,7 @@ One protocol, with no Redis dependency. Schema:
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
-   titles and where they are. To do: Tauri iOS/Android builds and a mobile
-   layout, full-text search (server `tsvector`), import/export (Markdown),
-   publish, templates.
+   titles and where they are; Markdown export and import. To do: Tauri
+   iOS/Android builds and a mobile layout, full-text search (server
+   `tsvector`), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

@@ -14,18 +14,20 @@ import {
   SidebarHeaderLabel,
   Tree,
   type TreeNode,
+  toast,
 } from "@algorisys/zen-ui-solid";
 import { type TreeItem } from "@doctree/model";
 import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { QuickFind, useQuickFindShortcut } from "./QuickFind";
+import { importMarkdown } from "./markdown";
 import { ShareDialog } from "./ShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
 /** A small icon button inside a tree row; it must not select the row. */
-function RowButton(props: { label: string; icon: "plus" | "trash" | "chart"; onClick: () => void }) {
+function RowButton(props: { label: string; icon: "plus" | "trash" | "chart" | "upload"; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -150,6 +152,26 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
     go({ name: "page", id });
   };
 
+  // Import: the space the picked Markdown files go into.
+  let picker!: HTMLInputElement;
+  let importInto = "";
+  const pickImport = (spaceId: string) => {
+    importInto = spaceId;
+    picker.value = "";
+    picker.click();
+  };
+  const runImport = async (files: File[]) => {
+    if (!files.length || !importInto) return;
+    try {
+      const ids = await importMarkdown(props.ws, importInto, files);
+      if (!ids.length) return toast.error("Pick Markdown files (.md) to import.");
+      toast.success(ids.length === 1 ? "Imported 1 page." : `Imported ${ids.length} pages.`);
+      go({ name: "page", id: ids[0]! });
+    } catch (e) {
+      toast.error(`Could not import: ${(e as Error).message}`);
+    }
+  };
+
   const trash = (id: string) => {
     folder.moveToTrash(id, props.ws.userId);
     const r = route();
@@ -234,6 +256,15 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           </button>
         </div>
         <QuickFind ws={props.ws} open={finding()} onOpenChange={setFinding} />
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain,image/*"
+          aria-label="Markdown files to import"
+          onChange={(e) => void runImport([...(e.currentTarget.files ?? [])])}
+        />
         <For each={spaces()}>
           {(space) => (
             <section class="dt-space">
@@ -246,6 +277,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 </h2>
                 <Show when={canArrange}>
                   <span class="dt-space-actions">
+                    <RowButton label={`Import Markdown into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
                     <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
                     <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
                   </span>

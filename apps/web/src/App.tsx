@@ -1,5 +1,5 @@
 import { Match, Show, Switch, createResource, createSignal, onCleanup } from "solid-js";
-import { Button, SidebarProvider } from "@algorisys/zen-ui-solid";
+import { Button, SidebarProvider, Toaster } from "@algorisys/zen-ui-solid";
 import { ApiError, Session, defaultServer } from "./api";
 import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
@@ -117,70 +117,79 @@ export function App() {
   };
 
   return (
-    <Switch>
-      <Match when={mode().kind === "auth"}>
-        <AuthScreen
-          reason={(mode() as { reason?: string }).reason}
-          onSession={(session) => switchTo({ kind: "cloud", session })}
-          onLocal={() => switchTo({ kind: "local" })}
-        />
-      </Match>
-      <Match when={ws.error as unknown}>
-        <div class="dt-empty">
-          <p>Could not open the workspace: {String((ws.error as Error)?.message ?? ws.error)}</p>
-          <Button variant="outline" onClick={() => switchTo(mode())}>
-            Try again
-          </Button>
-        </div>
-      </Match>
-      <Match when={ws()} keyed>
-        {(w) => {
-          current = w;
-          return (
-            <SidebarProvider overlay={{ below: 720 }}>
-              <div class="dt-shell">
-                <Sidebar
-                  ws={w}
-                  onSignIn={() => switchTo({ kind: "auth" })}
-                  onSignOut={() => w.session && void signOut(w.session)}
-                  onSwitch={(id) => {
-                    if (!w.session) return;
-                    w.session.select(id);
-                    switchTo({ kind: "cloud", session: w.session });
-                  }}
-                />
-                <main class="dt-main">
-                  <Show when={w.status() === "unauthorized"}>
-                    <div class="dt-banner">
-                      Your session ended, so changes are saved on this device only.
-                      <Button size="sm" variant="outline" onClick={() => switchTo({ kind: "auth", reason: "Sign in again to sync." })}>
-                        Sign in
-                      </Button>
-                    </div>
-                  </Show>
-                  <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
-                    <Match when={(() => { const r = route(); return r.name === "page" ? r.id : null; })()} keyed>
-                      {(id) => (
-                        <Show when={w.folder.meta(id)?.kind === "database"} fallback={<PageView ws={w} pageId={id} />}>
-                          <DatabasePage ws={w} pageId={id} />
-                        </Show>
-                      )}
-                    </Match>
-                    <Match when={route().name === "trash"}>
-                      <TrashView ws={w} />
-                    </Match>
-                  </Switch>
-                </main>
-              </div>
-            </SidebarProvider>
-          );
-        }}
-      </Match>
-      <Match when={true}>
-        <p class="dt-empty">
-          {mode().kind === "link" ? "Signing you in…" : mode().kind === "cloud" ? "Opening your workspace…" : "Opening…"}
-        </p>
-      </Match>
-    </Switch>
+    <>
+      <Toaster />
+      <Switch>
+        <Match when={mode().kind === "auth"}>
+          <AuthScreen
+            reason={(mode() as { reason?: string }).reason}
+            onSession={(session) => switchTo({ kind: "cloud", session })}
+            onLocal={() => switchTo({ kind: "local" })}
+          />
+        </Match>
+        <Match when={ws.error as unknown}>
+          <div class="dt-empty">
+            <p>Could not open the workspace: {String((ws.error as Error)?.message ?? ws.error)}</p>
+            <Button variant="outline" onClick={() => switchTo(mode())}>
+              Try again
+            </Button>
+          </div>
+        </Match>
+        <Match when={ws()} keyed>
+          {(w) => {
+            current = w;
+            return (
+              <SidebarProvider overlay={{ below: 720 }}>
+                <div class="dt-shell">
+                  <Sidebar
+                    ws={w}
+                    onSignIn={() => switchTo({ kind: "auth" })}
+                    onSignOut={() => w.session && void signOut(w.session)}
+                    onSwitch={(id) => {
+                      if (!w.session) return;
+                      w.session.select(id);
+                      switchTo({ kind: "cloud", session: w.session });
+                    }}
+                  />
+                  <main class="dt-main">
+                    <Show when={w.status() === "unauthorized"}>
+                      <div class="dt-banner">
+                        Your session ended, so changes are saved on this device only.
+                        <Button size="sm" variant="outline" onClick={() => switchTo({ kind: "auth", reason: "Sign in again to sync." })}>
+                          Sign in
+                        </Button>
+                      </div>
+                    </Show>
+                    <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
+                      <Match
+                        when={(() => {
+                          const r = route();
+                          return r.name === "page" ? r.id : null;
+                        })()}
+                        keyed
+                      >
+                        {(id) => (
+                          <Show when={w.folder.meta(id)?.kind === "database"} fallback={<PageView ws={w} pageId={id} />}>
+                            <DatabasePage ws={w} pageId={id} />
+                          </Show>
+                        )}
+                      </Match>
+                      <Match when={route().name === "trash"}>
+                        <TrashView ws={w} />
+                      </Match>
+                    </Switch>
+                  </main>
+                </div>
+              </SidebarProvider>
+            );
+          }}
+        </Match>
+        <Match when={true}>
+          <p class="dt-empty">
+            {mode().kind === "link" ? "Signing you in…" : mode().kind === "cloud" ? "Opening your workspace…" : "Opening…"}
+          </p>
+        </Match>
+      </Switch>
+    </>
   );
 }
