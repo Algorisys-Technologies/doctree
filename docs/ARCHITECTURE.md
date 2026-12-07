@@ -421,7 +421,7 @@ One protocol, with no Redis dependency. Schema:
    owner can open.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
-   times, people, checklists, relations, rollups and formulas. media fields. To do: loading rows lazily for large databases.
+   times, people, checklists, relations, rollups, formulas and media. To do: loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
    publishing pages to the web; duplicating pages, and templates; a layout for
