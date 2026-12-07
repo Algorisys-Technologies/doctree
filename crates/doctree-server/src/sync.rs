@@ -1,0 +1,227 @@
+//! The realtime socket: one per open workspace on a device.
+//!
+//! 1. The client's first frame is `Hello` with an access token.
+//! 2. `SyncRequest` attaches a doc. The server answers with what the client is
+//!    missing (`Update`) and its own state vector (`SyncRequest`), and the client
+//!    answers that with what the server is missing.
+//! 3. Each client `Update` is stored, acknowledged (`Ack`) and sent to every
+//!    other socket attached to the doc. `Awareness` is relayed, never stored.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::response::Response;
+use doctree_proto::sync::{Ack, Awareness, CollabKind, Notice, SyncRequest, Update, notice::Level};
+use doctree_proto::{Body, Envelope};
+use prost::Message as _;
+use tokio::sync::broadcast::error::RecvError;
+use uuid::Uuid;
+
+use crate::auth::verify_access;
+use crate::hub::Event;
+use crate::AppState;
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_EVERY: Duration = Duration::from_secs(25);
+const MAX_FRAME: usize = 16 << 20;
+
+static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+
+pub async fn upgrade(State(state): State<AppState>, Path(workspace): Path<Uuid>, ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(MAX_FRAME)
+        .on_upgrade(move |socket| async move { serve(state, workspace, socket).await })
+}
+
+fn frame(body: Body) -> Message {
+    Message::Binary(Bytes::from(Envelope { body: Some(body) }.encode_to_vec()))
+}
+
+fn notice(level: Level, code: &str, message: &str) -> Message {
+    frame(Body::Notice(Notice { level: level as i32, code: code.into(), message: message.into() }))
+}
+
+fn kind_name(kind: CollabKind) -> Option<&'static str> {
+    Some(match kind {
+        CollabKind::Folder => "folder",
+        CollabKind::User => "user",
+        CollabKind::Document => "document",
+        CollabKind::Database => "database",
+        CollabKind::Row => "row",
+        CollabKind::Unspecified => return None,
+    })
+}
+
+async fn close(mut socket: WebSocket, code: u16, reason: &str) {
+    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+}
+
+/// Wait for `Hello` and check the token and membership.
+async fn handshake(state: &AppState, workspace: Uuid, socket: &mut WebSocket) -> Result<Uuid, (u16, &'static str)> {
+    let first = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
+    let Ok(Some(Ok(Message::Binary(bytes)))) = first else { return Err((4400, "expected hello")) };
+    let Ok(Envelope { body: Some(Body::Hello(hello)) }) = Envelope::decode(bytes) else {
+        return Err((4400, "expected hello"));
+    };
+    let user = verify_access(&state.keys, &hello.access_token).ok_or((4401, "unauthorized"))?;
+    let db = state.db().map_err(|_| (1011, "no database"))?;
+    match doctree_db::member_role(db, workspace, user).await {
+        Ok(Some(role)) if role == "owner" || role == "member" => Ok(user),
+        Ok(_) => Err((4403, "forbidden")),
+        Err(err) => {
+            tracing::error!("membership check failed: {err}");
+            Err((1011, "server error"))
+        }
+    }
+}
+
+struct Conn<'a> {
+    state: &'a AppState,
+    workspace: Uuid,
+    user: Uuid,
+    id: u64,
+    /// Attached docs and their kinds.
+    attached: HashMap<Uuid, CollabKind>,
+}
+
+async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
+    let user = match handshake(&state, workspace, &mut socket).await {
+        Ok(user) => user,
+        Err((code, reason)) => return close(socket, code, reason).await,
+    };
+    let mut events = state.hub.subscribe(workspace);
+    let mut conn = Conn { state: &state, workspace, user, id: NEXT_CONN.fetch_add(1, Ordering::Relaxed), attached: HashMap::new() };
+    tracing::debug!(conn = conn.id, %user, %workspace, "socket open");
+
+    if socket.send(notice(Level::Info, "ready", "")).await.is_err() {
+        return;
+    }
+    let mut ping = tokio::time::interval(PING_EVERY);
+    ping.tick().await;
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                let Some(Ok(message)) = incoming else { break };
+                match message {
+                    Message::Binary(bytes) => {
+                        let replies = match Envelope::decode(bytes) {
+                            Ok(Envelope { body: Some(body) }) => conn.handle(body).await,
+                            _ => vec![notice(Level::Error, "bad_frame", "Could not decode the frame.")],
+                        };
+                        for reply in replies {
+                            if socket.send(reply).await.is_err() { break; }
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            event = events.recv() => match event {
+                Ok(event) => {
+                    if event.origin != conn.id && conn.attached.contains_key(&event.oid)
+                        && socket.send(Message::Binary(event.frame.clone())).await.is_err() {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    // We dropped live updates. Reconnecting re-runs the state-vector
+                    // exchange for every attached doc, which repairs the gap.
+                    close(socket, 4409, "lagged, reconnect").await;
+                    drop(events);
+                    state.hub.leave(workspace);
+                    return;
+                }
+                Err(RecvError::Closed) => break,
+            },
+            _ = ping.tick() => {
+                if socket.send(Message::Ping(Bytes::new())).await.is_err() { break; }
+            }
+        }
+    }
+    drop(events);
+    state.hub.leave(workspace);
+    tracing::debug!(conn = conn.id, "socket closed");
+}
+
+impl Conn<'_> {
+    async fn handle(&mut self, body: Body) -> Vec<Message> {
+        let result = match body {
+            Body::SyncRequest(req) => self.attach(req).await,
+            Body::Update(update) => self.update(update).await,
+            Body::Awareness(awareness) => self.awareness(awareness),
+            Body::Detach(detach) => {
+                if let Ok(oid) = Uuid::from_slice(&detach.oid) {
+                    self.attached.remove(&oid);
+                }
+                Ok(vec![])
+            }
+            _ => Err(("unexpected", "The server does not accept this frame.".to_owned())),
+        };
+        result.unwrap_or_else(|(code, message)| vec![notice(Level::Error, code, &message)])
+    }
+
+    async fn attach(&mut self, req: SyncRequest) -> Result<Vec<Message>, (&'static str, String)> {
+        let oid = Uuid::from_slice(&req.oid).map_err(|_| ("bad_oid", "Doc ids are 16-byte UUIDs.".to_owned()))?;
+        let kind = CollabKind::try_from(req.kind).unwrap_or(CollabKind::Unspecified);
+        let name = kind_name(kind).ok_or(("bad_kind", "Say what kind of doc this is.".to_owned()))?;
+        // The folder doc's id is the workspace id, and nothing else may use it.
+        if (kind == CollabKind::Folder) != (oid == self.workspace) {
+            return Err(("bad_kind", "Only the workspace's own folder doc is a folder.".into()));
+        }
+        let db = self.state.db().map_err(|_| ("no_database", String::new()))?;
+        let owner = doctree_db::ensure_collab(db, oid, self.workspace, name).await.map_err(internal)?;
+        if owner != self.workspace {
+            return Err(("forbidden", "This doc belongs to another workspace.".into()));
+        }
+
+        // Updates first, then the head: see `doctree_db::pending_updates`.
+        let updates = doctree_db::pending_updates(db, oid).await.map_err(internal)?;
+        let head = doctree_db::collab_head(db, oid).await.map_err(internal)?.ok_or(("gone", "This doc was deleted.".into()))?;
+        let seq = updates.last().map_or(head.compacted_seq, |(seq, _)| *seq.max(&head.compacted_seq));
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let remote_sv = req.state_vector;
+        let (missing, our_sv) = tokio::task::spawn_blocking(move || doctree_collab::sync_reply(&head.state, &logs, &remote_sv))
+            .await
+            .map_err(internal)?
+            .map_err(|e| ("bad_state_vector", e.to_string()))?;
+
+        self.attached.insert(oid, kind);
+        let oid_bytes = oid.as_bytes().to_vec();
+        Ok(vec![
+            frame(Body::Update(Update { oid: oid_bytes.clone(), kind: kind as i32, seq: seq as u64, update: missing })),
+            frame(Body::SyncRequest(SyncRequest { oid: oid_bytes, kind: kind as i32, state_vector: our_sv })),
+        ])
+    }
+
+    async fn update(&mut self, update: Update) -> Result<Vec<Message>, (&'static str, String)> {
+        let oid = Uuid::from_slice(&update.oid).map_err(|_| ("bad_oid", String::new()))?;
+        let kind = *self.attached.get(&oid).ok_or(("not_attached", "Send a SyncRequest for this doc first.".into()))?;
+        doctree_collab::validate_update(&update.update).map_err(|e| ("bad_update", e.to_string()))?;
+        let db = self.state.db().map_err(|_| ("no_database", String::new()))?;
+        let seq = doctree_db::append_update(db, self.workspace, oid, &update.update, self.user).await.map_err(internal)?;
+
+        let relay = Envelope {
+            body: Some(Body::Update(Update { oid: update.oid.clone(), kind: kind as i32, seq: seq as u64, update: update.update })),
+        };
+        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(relay.encode_to_vec()) });
+        Ok(vec![frame(Body::Ack(Ack { oid: update.oid, seq: seq as u64 }))])
+    }
+
+    fn awareness(&mut self, awareness: Awareness) -> Result<Vec<Message>, (&'static str, String)> {
+        let oid = Uuid::from_slice(&awareness.oid).map_err(|_| ("bad_oid", String::new()))?;
+        if self.attached.contains_key(&oid) {
+            let frame = Envelope { body: Some(Body::Awareness(awareness)) }.encode_to_vec();
+            self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
+        }
+        Ok(vec![])
+    }
+}
+
+fn internal(err: impl std::fmt::Display) -> (&'static str, String) {
+    tracing::error!("sync error: {err}");
+    ("internal", "Something went wrong on the server.".into())
+}

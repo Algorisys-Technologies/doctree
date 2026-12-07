@@ -7,6 +7,18 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: doctree
+          POSTGRES_PASSWORD: doctree
+          POSTGRES_DB: doctree
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U doctree" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://doctree:doctree@127.0.0.1:5432/doctree
     steps:
       - uses: actions/checkout@v4
       - name: Tauri system libraries
@@ -16,6 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   web:
     runs-on: ubuntu-latest

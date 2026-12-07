@@ -3,7 +3,7 @@
 A local-first workspace for pages, documents and databases. It runs on the web, the
 desktop and mobile.
 
-> **Status:** Phase 1 (local-first pages and the block editor; no server sync yet). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
+> **Status:** Phase 2 (accounts, sync across devices, real-time collaboration). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
 > design and the phases.
 
 ## Stack
@@ -40,12 +40,13 @@ bun install
 docker compose up -d                 # Postgres on 127.0.0.1:54329
 cp .env.example .env
 
-bun run dev                          # web UI on http://localhost:5173
+set -a; . ./.env; set +a             # the server reads its settings from the environment
+cargo run -p doctree-server          # API on http://127.0.0.1:8730
+bun run dev                          # web UI on http://localhost:5173 (proxies /api to the server)
 bun run dev:desktop                  # the same UI in the Tauri desktop shell
-DATABASE_URL=postgres://doctree:doctree@127.0.0.1:54329/doctree cargo run -p doctree-server
 
-cargo test --workspace               # Rust tests
-bun run check && bun run test   # TypeScript types + tests
+cargo test --workspace               # Rust tests (the end-to-end ones need DATABASE_URL)
+bun run check && bun run test        # TypeScript types + tests
 ```
 
 ## Licence

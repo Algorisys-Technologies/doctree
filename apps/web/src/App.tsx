@@ -1,34 +1,134 @@
-import { Match, Show, Switch, createResource } from "solid-js";
-import { SidebarProvider } from "@algorisys/zen-ui-solid";
+import { Match, Show, Switch, createResource, createSignal, onCleanup } from "solid-js";
+import { Button, SidebarProvider } from "@algorisys/zen-ui-solid";
+import { ApiError, Session } from "./api";
+import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
 import { route } from "./route";
 import { Sidebar } from "./Sidebar";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
-import { openLocalWorkspace } from "./workspace";
+import { openCloudWorkspace, openLocalWorkspace, type Workspace } from "./workspace";
+
+type Mode = { kind: "auth"; reason?: string } | { kind: "local" } | { kind: "cloud"; session: Session };
+
+const MODE_KEY = "doctree.mode";
+
+function initialMode(): Mode {
+  const session = Session.restore();
+  if (session) return { kind: "cloud", session };
+  if (localStorage.getItem(MODE_KEY) === "local") return { kind: "local" };
+  return { kind: "auth" };
+}
+
+const store = createStore();
+
+async function open(mode: Mode): Promise<Workspace | null> {
+  if (mode.kind === "local") return openLocalWorkspace(store);
+  if (mode.kind !== "cloud") return null;
+  const { session } = mode;
+  try {
+    await session.refreshMe();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) throw err;
+    // Offline: carry on with the workspaces we saw last time.
+  }
+  const ws = session.current;
+  if (!ws) throw new Error("This account has no workspace yet. Connect to the server once to download it.");
+  return openCloudWorkspace(store, session, ws.id);
+}
 
 export function App() {
-  const [ws] = createResource(() => openLocalWorkspace(createStore()));
+  const [mode, setMode] = createSignal<Mode>(initialMode());
+  const [ws] = createResource(mode, async (m) => {
+    try {
+      return await open(m);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setMode({ kind: "auth", reason: "Your session ended. Sign in again." });
+        return null;
+      }
+      throw err;
+    }
+  });
+  let current: Workspace | null = null;
+  const closeCurrent = () => {
+    void current?.close();
+    current = null;
+  };
+  onCleanup(closeCurrent);
+
+  const switchTo = (next: Mode) => {
+    closeCurrent();
+    if (next.kind === "local") localStorage.setItem(MODE_KEY, "local");
+    else localStorage.removeItem(MODE_KEY);
+    location.hash = "";
+    setMode(next);
+  };
+
+  const signOut = async (session: Session) => {
+    await session.signOut();
+    switchTo({ kind: "auth" });
+  };
 
   return (
-    <Show when={ws()} fallback={<p class="dt-empty">{ws.error ? `Could not open the workspace: ${ws.error}` : "Opening…"}</p>}>
-      {(w) => (
-        <SidebarProvider overlay={{ below: 720 }}>
-          <div class="dt-shell">
-            <Sidebar ws={w()} />
-            <main class="dt-main">
-              <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
-                <Match when={(() => { const r = route(); return r.name === "page" ? r.id : null; })()} keyed>
-                  {(id) => <PageView ws={w()} pageId={id} />}
-                </Match>
-                <Match when={route().name === "trash"}>
-                  <TrashView ws={w()} />
-                </Match>
-              </Switch>
-            </main>
-          </div>
-        </SidebarProvider>
-      )}
-    </Show>
+    <Switch>
+      <Match when={mode().kind === "auth"}>
+        <AuthScreen
+          reason={(mode() as { reason?: string }).reason}
+          onSession={(session) => switchTo({ kind: "cloud", session })}
+          onLocal={() => switchTo({ kind: "local" })}
+        />
+      </Match>
+      <Match when={ws.error as unknown}>
+        <div class="dt-empty">
+          <p>Could not open the workspace: {String((ws.error as Error)?.message ?? ws.error)}</p>
+          <Button variant="outline" onClick={() => switchTo(mode())}>
+            Try again
+          </Button>
+        </div>
+      </Match>
+      <Match when={ws()} keyed>
+        {(w) => {
+          current = w;
+          return (
+            <SidebarProvider overlay={{ below: 720 }}>
+              <div class="dt-shell">
+                <Sidebar
+                  ws={w}
+                  onSignIn={() => switchTo({ kind: "auth" })}
+                  onSignOut={() => w.session && void signOut(w.session)}
+                  onSwitch={(id) => {
+                    if (!w.session) return;
+                    w.session.select(id);
+                    switchTo({ kind: "cloud", session: w.session });
+                  }}
+                />
+                <main class="dt-main">
+                  <Show when={w.status() === "unauthorized"}>
+                    <div class="dt-banner">
+                      Your session ended, so changes are saved on this device only.
+                      <Button size="sm" variant="outline" onClick={() => switchTo({ kind: "auth", reason: "Sign in again to sync." })}>
+                        Sign in
+                      </Button>
+                    </div>
+                  </Show>
+                  <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
+                    <Match when={(() => { const r = route(); return r.name === "page" ? r.id : null; })()} keyed>
+                      {(id) => <PageView ws={w} pageId={id} />}
+                    </Match>
+                    <Match when={route().name === "trash"}>
+                      <TrashView ws={w} />
+                    </Match>
+                  </Switch>
+                </main>
+              </div>
+            </SidebarProvider>
+          );
+        }}
+      </Match>
+      <Match when={true}>
+        <p class="dt-empty">{mode().kind === "cloud" ? "Opening your workspace…" : "Opening…"}</p>
+      </Match>
+    </Switch>
   );
 }

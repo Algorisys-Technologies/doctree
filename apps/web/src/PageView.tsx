@@ -20,9 +20,14 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   let editor: BlockEditorHandle | undefined;
   let title: HTMLInputElement | undefined;
 
+  // Enter in the title moves to the editor, once it exists.
+  let focusWhenReady = false;
   const focusEditorStart = () => {
     const view = editor?.view;
-    if (!view) return;
+    if (!view) {
+      focusWhenReady = true;
+      return;
+    }
     view.focus();
   };
 
@@ -48,8 +53,11 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
           <Show when={loaded()}>
             <BlockEditor
               class="dt-editor"
-              adapter={yjsAdapter({ fragment: contentOf(page.doc) })}
-              onReady={(ed) => (editor = ed)}
+              adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
+              onReady={(ed) => {
+                editor = ed;
+                if (focusWhenReady) ed.view.focus();
+              }}
             />
           </Show>
         </article>

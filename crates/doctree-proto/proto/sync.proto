@@ -9,7 +9,28 @@ message Envelope {
     Awareness awareness = 3;
     AccessChanged access_changed = 4;
     Notice notice = 5;
+    Hello hello = 6;
+    Ack ack = 7;
+    Detach detach = 8;
   }
+}
+
+// The client's first frame on a new socket. The token travels here and not in
+// the URL, so it never lands in access logs. The server answers with a Notice
+// whose code is "ready", or closes the socket.
+message Hello {
+  string access_token = 1;
+}
+
+// Server to client: the update the client sent for `oid` is stored, as `seq`.
+message Ack {
+  bytes oid = 1;
+  uint64 seq = 2;
+}
+
+// Client to server: stop sending updates and presence for this doc.
+message Detach {
+  bytes oid = 1;
 }
 
 enum CollabKind {
@@ -23,6 +44,10 @@ enum CollabKind {
 
 // "This is what I have": the sender's Yjs state vector (v1 encoding) for a doc.
 // The receiver answers with an Update holding what the sender is missing.
+// A client's SyncRequest also attaches the doc: from then on the server sends
+// it every update and presence change for that doc, until Detach. The server
+// answers with its Update and then its own SyncRequest, so the client can send
+// back whatever the server is missing (offline edits).
 message SyncRequest {
   bytes oid = 1;            // 16-byte UUID
   CollabKind kind = 2;

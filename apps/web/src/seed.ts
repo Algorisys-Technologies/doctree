@@ -19,7 +19,7 @@ function build(blocks: B[]): PMNode {
 export function fillWelcome(fragment: Y.XmlFragment) {
   prosemirrorToYXmlFragment(
     build([
-      ["paragraph", "Doctree keeps your pages, notes and plans in one place. Everything is saved on this device as you type."],
+      ["paragraph", "Doctree keeps your pages, notes and plans in one place. Everything is saved as you type, and keeps working offline."],
       ["heading", "Try the editor", { level: 2 }],
       ["todo", "Type / to open the block menu", { checked: false }],
       ["todo", "Start a line with # , - , 1. or [] for headings, lists and to-dos", { checked: false }],
@@ -27,7 +27,7 @@ export function fillWelcome(fragment: Y.XmlFragment) {
       ["todo", "Hover a block and drag ⋮⋮ to move it, or click it for more", { checked: false }],
       ["toggle", "Tab and Shift+Tab nest blocks: open me", { open: false }],
       ["paragraph", "Nested blocks move with their parent and hide inside closed toggles.", { indent: 1 }],
-      ["callout", "Sync between devices and sharing arrive in the next phase."],
+      ["callout", "Signed in, your pages sync to all your devices. Use Share in the sidebar to edit together in real time."],
     ]),
     fragment,
   );

@@ -98,6 +98,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@doctree/model": "workspace:*",
+        "y-protocols": "1.0.7",
         "yjs": "13.6.33",
       },
       "devDependencies": {

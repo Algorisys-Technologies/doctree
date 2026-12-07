@@ -123,42 +123,75 @@ It is designed to be reusable and to move into zen-ui later. Rules:
 
 ## Sync protocol
 
-One protocol, with no Redis dependency.
+One protocol, with no Redis dependency. Schema:
+`crates/doctree-proto/proto/sync.proto`; the TypeScript codec is hand-written
+(`packages/doctree-sync/src/proto.ts`) and a test on each side pins the same bytes.
 
-- `GET /ws/{workspaceId}` with a token and `since=<seq>`. Frames are protobuf `Envelope`s.
-- Messages: `SyncRequest{oid, stateVector}`, `Update{oid, seq, update}`,
-  `Awareness{oid, state}` (never stored), `AccessChanged`, `Notice`.
-- Handshake per doc: the client sends its state vector. The server replies with
-  the diff plus its own state vector, and the client sends back what the server
-  is missing.
-- The server gives updates a **monotonic `seq` per workspace**. Clients persist
-  the last `seq` they saw and resume from it. There are no per-message acks.
-- The server sends every update in the workspace to every connection allowed to
-  read that doc, so clients never manage subscriptions per document.
-- **Persistence:** append to `collab_update(seq bigserial, workspace_id, oid, update)`.
-  A compactor merges updates into `collab.state` (and its state vector) once a
-  doc has 200 updates, or after 60 seconds idle, then deletes the merged rows.
-- **Fan-out:** an in-process `tokio::broadcast` per workspace.
+- **One WebSocket per open workspace:** `GET /api/workspaces/{id}/sync`. Every
+  frame is one protobuf `Envelope`.
+- **Auth in the first frame.** The client sends `Hello{access_token}`, so the token never
+  appears in a URL or an access log. The server checks membership and answers
+  `Notice{code:"ready"}`, or closes with 4401 (bad token) or 4403 (not a member).
+- **Attach by state vector.** `SyncRequest{oid, kind, state_vector}` attaches a
+  doc. The server answers with what the client is missing (`Update`) and then its own
+  state vector (`SyncRequest`). The client answers that with what the server is
+  missing. This one exchange covers first load, reconnects, offline edits and
+  new devices, so v1 needs no replay log keyed by `seq`.
+- **Live updates.** Each client `Update` is validated, appended to Postgres,
+  acknowledged (`Ack{oid, seq}`) and relayed to the other sockets attached to the
+  doc. `seq` is the workspace-wide position from `collab_update`. `Awareness`
+  (cursors) is relayed and never stored. `Detach{oid}` stops the relay.
+- **Doc ownership.** The first attach creates the `collab` row in the attaching
+  workspace. A doc id from another workspace is refused, and only the workspace's
+  own id can be its folder doc.
+- **Persistence.** Updates are appended to `collab_update`. A background compactor
+  merges a doc's log into `collab.state` once it has 100 updates, or after 60
+  seconds idle. It deletes exactly the rows it merged; deleting by `seq <=` could
+  drop an update that committed late. Readers load the log *before* the state, so a compaction in between only
+  yields duplicates, which Yjs ignores.
+- **Fan-out:** an in-process `tokio::broadcast` per workspace. A socket that
+  falls behind is closed (4409) and repairs itself by reconnecting.
   `LISTEN/NOTIFY` (or Redis) comes in only when we run more than one server.
-- **Client:** the Yjs doc is persisted on every update, plus an outbox of updates
-  not yet sent. On reconnect the client resumes from `since`, then sends a
-  SyncRequest for each open doc and for docs with outbox entries. In the browser,
-  one tab holds the socket and the other tabs relay over BroadcastChannel.
+- **Client** (`SyncClient` in `packages/doctree-sync`):
+  - Every doc is saved locally first (IndexedDB or SQLite), then synced.
+  - Docs with unacknowledged edits are kept in a dirty list (localStorage).
+    They are re-attached in the background at startup and on every reconnect,
+    so edits to pages closed while offline still arrive.
+  - The client drops the socket when the browser goes offline, or when an update
+    stays unacknowledged for 15 seconds, because networks often die without
+    closing the socket. It reconnects with jittered exponential backoff.
+  - A page whose local copy is empty waits briefly for the server before opening
+    its editor. Otherwise the editor's starting paragraph would be merged into
+    the shared doc.
+  - Later: one tab holds the socket and the others relay over BroadcastChannel.
 
 ## Server
 
-- **Auth:** our own. Passwords (argon2) plus email magic link; JWT access tokens
-  plus refresh tokens kept in a table. OAuth (Google, GitHub) via the `oauth2`
-  crate later. The first login creates the user and a default workspace.
-- **Permissions:** `workspace_member(role: owner|member|guest)` plus per-page
-  grants for guests. Checks are plain SQL, with no Casbin.
-- **REST:** `/auth/*`, `/workspaces/*`, `/members/*`, `/collab/{oid}` (full
-  state, batch), `/files` (S3 presigned upload and download), `/search`,
-  `/publish/*` (later), `/ai/*` (later).
+- **Auth:** our own (`crates/doctree-server/src/auth.rs`).
+  - Passwords are hashed with argon2id. An unknown email still costs a full hash
+    check, so timing does not reveal which emails have accounts.
+  - Access tokens are HS256 JWTs that last 15 minutes. The key comes from
+    `DOCTREE_JWT_SECRET`.
+  - Refresh tokens are 32 random bytes, stored as SHA-256 hashes, and last 30 days.
+    They rotate on each use, and a used token stays valid for 30 seconds so a
+    client that lost the response can retry. Sign-out ends a token at once.
+  - Sign-up creates the user and a workspace. The server writes that workspace's
+    folder doc (General and Private spaces) itself, so two devices signing in
+    at once never both create it.
+  - Later: magic links, OAuth (Google, GitHub), and rate limiting on sign-in.
+- **Permissions:** `workspace_member(role: owner|member|guest)`. Owners add members
+  who already have an account. Guests with per-page grants (`page_grant`) are not
+  enforced by the sync server yet, so they cannot be added.
+- **REST:** `POST /api/auth/{signup,login,refresh,logout}`, `GET /api/me`,
+  `POST /api/workspaces`, `GET|POST /api/workspaces/{id}/members`, and
+  `GET /api/workspaces/{id}/sync` (WebSocket). Later: `/files` (S3 presigned
+  upload and download), `/search`, `/publish/*`, `/ai/*`.
+- **Static app:** with `DOCTREE_WEB_DIR`, the server also serves the web build,
+  so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
-  `invite`, `collab(oid, workspace_id, kind, state, state_vector, updated_at,
-  deleted_at)`, `collab_update`, `file_object`, and later `collab_index`
-  (full-text search + pgvector), `published_page`.
+  `page_grant`, `collab(oid, workspace_id, kind, state, state_vector, compacted_seq)`,
+  `collab_update`, `file_object`. Later: `invite`, `collab_index` (full-text search plus
+  pgvector) and `published_page`.
 - **Search:** the compactor extracts plain text into a Postgres `tsvector`.
   Embeddings with pgvector come later.
 
@@ -169,8 +202,10 @@ One protocol, with no Redis dependency.
 1. **Local-first pages + editor (single user, offline).** Folder tree in the
    sidebar, create/rename/move/delete pages, trash, the block editor with core
    blocks, IndexedDB and SQLite storage. Web and desktop.
-2. **Server + sync.** Auth, workspaces, the WebSocket sync with compaction,
-   remote cursors, invites and members, file uploads.
+2. **Server + sync.** Done: accounts, workspaces and members, the WebSocket
+   sync with compaction, offline edits, remote cursors. Still to do: email
+   invites and magic links, file uploads, guests, deleting docs on the server
+   when a page is deleted for good, and one socket shared by all tabs.
 3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
    editors, filters, sorts and groups, then board, calendar, row pages, and
    inline databases in documents. Then relation, rollup and formula.

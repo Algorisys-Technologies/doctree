@@ -1,12 +1,42 @@
 //! Doctree's HTTP and realtime server.
 
-use axum::{Json, Router, extract::State, routing::get};
+pub mod auth;
+pub mod compactor;
+pub mod error;
+pub mod hub;
+pub mod sync;
+pub mod workspaces;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::routing::{get, post};
+use axum::{Json, Router, extract::State};
 use serde::Serialize;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+
+use crate::auth::Keys;
+use crate::error::{ApiError, ApiResult};
+use crate::hub::Hub;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: Option<doctree_db::PgPool>,
+    pub keys: Arc<Keys>,
+    pub hub: Arc<Hub>,
+}
+
+impl AppState {
+    pub fn new(db: Option<doctree_db::PgPool>, keys: Keys) -> Self {
+        Self { db, keys: Arc::new(keys), hub: Arc::default() }
+    }
+
+    pub fn db(&self) -> ApiResult<&doctree_db::PgPool> {
+        self.db.as_ref().ok_or_else(ApiError::unavailable)
+    }
 }
 
 #[derive(Serialize)]
@@ -24,18 +54,31 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
             false => "unreachable",
         },
     };
-    Json(Health {
-        ok: true,
-        version: env!("CARGO_PKG_VERSION"),
-        database,
-    })
+    Json(Health { ok: true, version: env!("CARGO_PKG_VERSION"), database })
 }
 
-pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+/// The API. With `web_dir`, the server also serves the web app's build from it.
+pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
+    let api = Router::new()
+        .route("/auth/signup", post(auth::sign_up))
+        .route("/auth/login", post(auth::sign_in))
+        .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/logout", post(auth::sign_out))
+        .route("/me", get(auth::me))
+        .route("/workspaces", post(workspaces::create))
+        .route("/workspaces/{id}/members", get(workspaces::members).post(workspaces::add_member))
+        .route("/workspaces/{id}/sync", get(sync::upgrade));
+
+    // Tokens travel in headers, never cookies, so any origin may call the API
+    // (the desktop and mobile apps are their own origins).
+    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers([AUTHORIZATION, CONTENT_TYPE]);
+
+    let mut app = Router::new().route("/health", get(health)).nest("/api", api);
+    if let Some(dir) = web_dir {
+        let index = dir.join("index.html");
+        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+    }
+    app.layer(cors).layer(TraceLayer::new_for_http()).with_state(state)
 }
 
 #[cfg(test)]
@@ -48,7 +91,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_answers_without_a_database() {
-        let res = router(AppState { db: None })
+        let res = router(AppState::new(None, Keys::random()), None)
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -56,5 +99,14 @@ mod tests {
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["database"], "not configured");
+    }
+
+    #[tokio::test]
+    async fn api_needs_a_token() {
+        let res = router(AppState::new(None, Keys::random()), None)
+            .oneshot(Request::get("/api/me").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 }

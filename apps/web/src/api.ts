@@ -1,0 +1,194 @@
+import { inTauri } from "./storage";
+
+/** What the server tells us about the signed-in user. */
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+}
+
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  icon: string;
+  role: "owner" | "member" | "guest";
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  name: string;
+  role: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Kept in localStorage so the app opens signed in, and offline. */
+interface Stored {
+  server: string;
+  user: User;
+  refreshToken: string;
+  workspaces: WorkspaceInfo[];
+  current?: string;
+}
+
+const KEY = "doctree.session";
+
+/** In the browser the app is served by (or proxied to) the server; the desktop app needs an address. */
+export function defaultServer(): string {
+  return inTauri ? "http://127.0.0.1:8730" : location.origin;
+}
+
+async function request<T>(server: string, path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (init.token) headers.authorization = `Bearer ${init.token}`;
+  const res = await fetch(`${server}${path}`, { ...init, headers });
+  if (res.status === 204) return undefined as T;
+  const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+  if (!res.ok) throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+  return body as T;
+}
+
+interface SessionResponse {
+  user: User;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  new_workspace?: string;
+}
+
+/**
+ * A signed-in account. Access tokens live in memory and are renewed with the
+ * refresh token (which rotates on every use) shortly before they expire.
+ */
+export class Session {
+  private access: { token: string; expires: number } | null = null;
+  private refreshing: Promise<string | null> | null = null;
+
+  private constructor(private stored: Stored) {}
+
+  get server() {
+    return this.stored.server;
+  }
+  get user() {
+    return this.stored.user;
+  }
+  get workspaces() {
+    return this.stored.workspaces;
+  }
+  get current(): WorkspaceInfo | undefined {
+    return this.stored.workspaces.find((w) => w.id === this.stored.current) ?? this.stored.workspaces[0];
+  }
+
+  static restore(): Session | null {
+    try {
+      const saved = localStorage.getItem(KEY);
+      return saved ? new Session(JSON.parse(saved) as Stored) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private save() {
+    localStorage.setItem(KEY, JSON.stringify(this.stored));
+  }
+
+  private static async start(server: string, res: SessionResponse): Promise<Session> {
+    const session = new Session({ server, user: res.user, refreshToken: res.refresh_token, workspaces: [], current: res.new_workspace });
+    session.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
+    if (res.new_workspace) localStorage.setItem(`doctree.welcome.${res.new_workspace}`, "1");
+    await session.refreshMe();
+    return session;
+  }
+
+  static async signUp(server: string, email: string, password: string, name: string): Promise<Session> {
+    const res = await request<SessionResponse>(server, "/api/auth/signup", { method: "POST", body: JSON.stringify({ email, password, name }) });
+    return Session.start(server, res);
+  }
+
+  static async signIn(server: string, email: string, password: string): Promise<Session> {
+    const res = await request<SessionResponse>(server, "/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+    return Session.start(server, res);
+  }
+
+  /**
+   * A valid access token. Null means the session is over (sign in again);
+   * a thrown error means the server could not be reached (try again later).
+   */
+  async accessToken(): Promise<string | null> {
+    if (this.access && this.access.expires - Date.now() > 60_000) return this.access.token;
+    this.refreshing ??= this.renew().finally(() => (this.refreshing = null));
+    return this.refreshing;
+  }
+
+  private async renew(): Promise<string | null> {
+    // Another tab may have rotated the token since we loaded it.
+    const latest = Session.restore();
+    if (latest?.user.id === this.user.id) this.stored.refreshToken = latest.stored.refreshToken;
+    try {
+      const res = await request<SessionResponse>(this.server, "/api/auth/refresh", {
+        method: "POST",
+        body: JSON.stringify({ refresh_token: this.stored.refreshToken }),
+      });
+      this.stored.refreshToken = res.refresh_token;
+      this.save();
+      this.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
+      return res.access_token;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return null;
+      throw err;
+    }
+  }
+
+  private async authed<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    return request<T>(this.server, path, { ...init, token });
+  }
+
+  /** Reload the user and their workspaces. Offline, the saved copy stays. */
+  async refreshMe(): Promise<void> {
+    const me = await this.authed<{ user: User; workspaces: WorkspaceInfo[] }>("/api/me");
+    this.stored.user = me.user;
+    this.stored.workspaces = me.workspaces;
+    this.save();
+  }
+
+  select(workspaceId: string) {
+    this.stored.current = workspaceId;
+    this.save();
+  }
+
+  syncUrl(workspaceId: string): string {
+    return `${this.server.replace(/^http/, "ws")}/api/workspaces/${workspaceId}/sync`;
+  }
+
+  members(workspaceId: string) {
+    return this.authed<Member[]>(`/api/workspaces/${workspaceId}/members`);
+  }
+
+  addMember(workspaceId: string, email: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/members`, { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  async signOut() {
+    localStorage.removeItem(KEY);
+    await request(this.server, "/api/auth/logout", { method: "POST", body: JSON.stringify({ refresh_token: this.stored.refreshToken }) }).catch(() => {});
+  }
+}
+
+/** A stable colour per user, for cursors and avatars. */
+export function colorFor(id: string): string {
+  const palette = ["#e5484d", "#f76b15", "#ffc53d", "#46a758", "#12a594", "#0090ff", "#6e56cf", "#d6409f"];
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return palette[h % palette.length]!;
+}

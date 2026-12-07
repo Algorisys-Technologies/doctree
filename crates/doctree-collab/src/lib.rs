@@ -6,7 +6,7 @@
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+use yrs::{Any, ArrayPrelim, Doc, Map, MapPrelim, ReadTxn, StateVector, Transact, Update};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollabError {
@@ -62,6 +62,60 @@ pub fn diff(
     Ok(doc.transact().encode_state_as_update_v1(&sv))
 }
 
+/// The server's answer to a client's SyncRequest, from one load of the doc:
+/// what the client is missing, and the server's own state vector (so the client
+/// can send back what the server is missing).
+pub fn sync_reply(
+    state: &[u8],
+    updates: &[Vec<u8>],
+    remote_sv: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), CollabError> {
+    let sv = StateVector::decode_v1(remote_sv)
+        .map_err(|e| CollabError::InvalidStateVector(e.to_string()))?;
+    let doc = load(state, updates)?;
+    let txn = doc.transact();
+    Ok((txn.encode_state_as_update_v1(&sv), txn.state_vector().encode_v1()))
+}
+
+/// A top-level page to create in a new workspace's folder doc.
+pub struct SeedPage<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub kind: &'a str,
+}
+
+/// The first state of a workspace's folder doc: `pages` under the root `root_id`.
+///
+/// The layout must match the TypeScript `Folder` (packages/doctree-model):
+/// `pages: Map<id, Map<prop, value>>` and `children: Map<parentId, Array<id>>`.
+/// The server writes this once, when it creates the workspace, so two devices
+/// signing in at the same time never both create the starting spaces.
+pub fn folder_seed(root_id: &str, pages: &[SeedPage<'_>], created_by: &str, now_ms: f64) -> Compacted {
+    let doc = Doc::new();
+    let page_map = doc.get_or_insert_map("pages");
+    let children = doc.get_or_insert_map("children");
+    {
+        let mut txn = doc.transact_mut();
+        for page in pages {
+            let props = MapPrelim::from([
+                ("name", Any::from(page.name)),
+                ("kind", Any::from(page.kind)),
+                ("icon", Any::from("")),
+                ("createdAt", Any::from(now_ms)),
+                ("createdBy", Any::from(created_by)),
+            ]);
+            page_map.insert(&mut txn, page.id, props);
+        }
+        let ids: Vec<Any> = pages.iter().map(|p| Any::from(p.id)).collect();
+        children.insert(&mut txn, root_id, ArrayPrelim::from(ids));
+    }
+    let txn = doc.transact();
+    Compacted {
+        state: txn.encode_state_as_update_v1(&StateVector::default()),
+        state_vector: txn.state_vector().encode_v1(),
+    }
+}
+
 /// Check that bytes are a well-formed v1 update before accepting them.
 pub fn validate_update(bytes: &[u8]) -> Result<(), CollabError> {
     Update::decode_v1(bytes)
@@ -72,6 +126,24 @@ pub fn validate_update(bytes: &[u8]) -> Result<(), CollabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yrs::types::ToJson;
+
+    #[test]
+    fn folder_seed_has_the_typescript_layout() {
+        let seed = folder_seed(
+            "root",
+            &[SeedPage { id: "a", name: "General", kind: "space" }, SeedPage { id: "b", name: "Private", kind: "space" }],
+            "user",
+            1.0,
+        );
+        let doc = load(&seed.state, &[]).unwrap();
+        let (pages, children) = (doc.get_or_insert_map("pages"), doc.get_or_insert_map("children"));
+        let txn = doc.transact();
+        let json = pages.to_json(&txn).to_string();
+        assert!(json.contains("name: General") && json.contains("kind: space"), "{json}");
+        let children = children.to_json(&txn).to_string();
+        assert_eq!(children, "{root: [a, b]}");
+    }
     use yrs::{GetString, Text};
 
     fn edit(doc: &Doc, at: u32, s: &str) -> Vec<u8> {

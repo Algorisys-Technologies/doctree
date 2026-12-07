@@ -1,5 +1,10 @@
-import { For, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
   Icon,
   Search,
   Sidebar as ZenSidebar,
@@ -12,6 +17,7 @@ import {
 } from "@algorisys/zen-ui-solid";
 import type { TreeItem } from "@doctree/model";
 import { go, route } from "./route";
+import { ShareDialog } from "./ShareDialog";
 import { useDocVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
@@ -34,11 +40,56 @@ function RowButton(props: { label: string; icon: "plus" | "trash"; onClick: () =
   );
 }
 
-export function Sidebar(props: { ws: Workspace }) {
+const STATUS_TEXT = {
+  local: "Saved on this device",
+  online: "Synced",
+  connecting: "Offline: changes are saved and will sync",
+  unauthorized: "Not syncing: sign in again",
+  forbidden: "You no longer have access",
+  closed: "Not syncing",
+} as const;
+
+/** The workspace name; with an account, a menu to switch between workspaces. */
+function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
+  const [list, setList] = createSignal(props.ws.session?.workspaces ?? []);
+  const refresh = (open: boolean) => {
+    const session = props.ws.session;
+    // Someone may have added us to a workspace since we opened this one.
+    if (open && session) void session.refreshMe().then(() => setList(session.workspaces), () => {});
+  };
+  return (
+    <Show when={props.ws.session} fallback={<SidebarHeaderLabel>{props.ws.name}</SidebarHeaderLabel>}>
+      <DropdownMenu onOpenChange={refresh}>
+        <DropdownMenuTrigger class="dt-ws-switch" aria-label="Switch workspace">
+          <span class="dt-ws-name">{props.ws.name}</span>
+          <Icon name="chevrons-up-down" size={14} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
+          <For each={list()}>
+            {(w) => (
+              <DropdownMenuItem onSelect={() => w.id !== props.ws.id && props.onSwitch(w.id)}>
+                <span class="dt-ws-item">
+                  <span>{w.name}</span>
+                  <Show when={w.id === props.ws.id}>
+                    <Icon name="check" size={14} />
+                  </Show>
+                </span>
+              </DropdownMenuItem>
+            )}
+          </For>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </Show>
+  );
+}
+
+export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): void; onSwitch(id: string): void }) {
   const folder = props.ws.folder;
   const version = useDocVersion(folder.doc);
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [filter, setFilter] = createSignal("");
+  const [sharing, setSharing] = createSignal(false);
 
   const spaces = createMemo(() => {
     version();
@@ -95,7 +146,13 @@ export function Sidebar(props: { ws: Workspace }) {
   return (
     <ZenSidebar class="dt-sidebar">
       <SidebarHeader>
-        <SidebarHeaderLabel>Doctree</SidebarHeaderLabel>
+        <div class="dt-ws-head">
+          <WorkspaceMenu ws={props.ws} onSwitch={props.onSwitch} />
+          <span class="dt-status" data-status={props.ws.status()} role="status">
+            <span class="dt-status-dot" aria-hidden="true" />
+            {STATUS_TEXT[props.ws.status()]}
+          </span>
+        </div>
       </SidebarHeader>
       <SidebarContent>
         <div class="dt-search">
@@ -122,9 +179,31 @@ export function Sidebar(props: { ws: Workspace }) {
         </For>
       </SidebarContent>
       <SidebarFooter>
+        <div class="dt-footer">
         <button type="button" class="dt-footer-btn" aria-current={route().name === "trash" ? "page" : undefined} onClick={() => go({ name: "trash" })}>
           <Icon name="trash" size={16} /> Trash
         </button>
+        {props.ws.session ? (
+          <>
+            <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
+              <Icon name="users" size={16} /> Share
+            </button>
+            <div class="dt-account">
+              <span class="dt-account-name" title={props.ws.session.user.email}>
+                {props.ws.session.user.name || props.ws.session.user.email}
+              </span>
+              <button type="button" class="dt-link" onClick={props.onSignOut}>
+                Sign out
+              </button>
+            </div>
+            <ShareDialog session={props.ws.session} workspaceId={props.ws.id} open={sharing()} onOpenChange={setSharing} />
+          </>
+        ) : (
+          <button type="button" class="dt-footer-btn" onClick={props.onSignIn}>
+            <Icon name="lock" size={16} /> Sign in to sync
+          </button>
+        )}
+        </div>
       </SidebarFooter>
     </ZenSidebar>
   );

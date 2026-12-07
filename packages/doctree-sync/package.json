@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
-  "description": "Doctree's sync engine, storage adapters and API client",
+  "description": "Doctree's client data layer: local storage and the sync engine",
   "exports": {
     ".": "./src/index.ts"
   },
   "dependencies": {
     "@doctree/model": "workspace:*",
+    "y-protocols": "1.0.7",
     "yjs": "13.6.33"
   },
   "devDependencies": {
