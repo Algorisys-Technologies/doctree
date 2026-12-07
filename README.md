@@ -56,7 +56,7 @@ bun run check && bun run test        # TypeScript types + tests
 
 Doctree is licensed under the [GNU AGPL v3.0 or later](LICENSE).
 
-TODO: decide the licences that combine here before distributing Doctree:
-- zen-ui is PolyForm-Noncommercial-1.0.0, which does not combine cleanly with AGPL.
-- `packages/block-editor-*` are marked UNLICENSED until their licence is chosen
-  (they are written from our own design only, so they can join zen-ui).
+- zen-ui comes from the same author as Doctree, who uses it here under their
+  own terms.
+- TODO: `packages/block-editor-*` are marked UNLICENSED until their licence is
+  chosen (they are written from our own design only, so they can join zen-ui).
