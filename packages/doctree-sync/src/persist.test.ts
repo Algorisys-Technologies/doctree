@@ -53,6 +53,30 @@ describe("openDoc", () => {
     expect(s).toContain("early");
   });
 
+  for (const [name, make] of [
+    ["memory", () => new MemoryDocStore()],
+    ["IndexedDB", () => new IdbDocStore(`test-${Math.random()}`)],
+  ] as const) {
+    test(`two tabs on one ${name} store never lose each other's edits when compacting`, async () => {
+      const store: DocStore = make();
+      const a = openDoc(store, "shared", { compactAfter: 2 });
+      const b = openDoc(store, "shared", { compactAfter: 2 });
+      await Promise.all([a.ready, b.ready]);
+      // Neither tab sees the other's edits; each compacts several times.
+      for (const ch of "abcde") a.doc.getText("t").insert(0, ch);
+      for (const ch of "12345") b.doc.getText("t").insert(0, ch);
+      for (const ch of "fgh") a.doc.getText("t").insert(0, ch);
+      await Promise.all([a.flush(), b.flush()]);
+      await Promise.all([a.destroy(), b.destroy()]);
+
+      const c = openDoc(store, "shared");
+      await c.ready;
+      const text = c.doc.getText("t").toString();
+      for (const ch of "abcdefgh12345") expect(text).toContain(ch);
+      await c.destroy();
+    });
+  }
+
   test("remove forgets a doc", async () => {
     const store = new IdbDocStore(`test-${Math.random()}`);
     await store.append("x", new Uint8Array([1, 2, 3]));

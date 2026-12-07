@@ -4,6 +4,9 @@
 //! state per document plus a log of updates, and uses these helpers to merge the
 //! log into the state and to answer sync requests.
 
+mod awareness;
+pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
+
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Any, ArrayPrelim, Doc, Map, MapPrelim, ReadTxn, StateVector, Transact, Update};

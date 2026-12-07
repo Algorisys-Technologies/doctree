@@ -227,6 +227,23 @@ One protocol, with no Redis dependency. Schema:
     upload runs, and inserts the image block only once the upload succeeds.
   - Still to do: removing files no page uses any more, uploads queued while
     offline, and non-image attachments.
+- **Several tabs:**
+  - Tabs of one workspace share a BroadcastChannel (`TabChannel` in
+    `doctree-sync`). A tab opening a doc catches up from tabs that have it,
+    using the same state-vector exchange as the server. After that, every edit
+    and cursor change is relayed.
+  - An edit is saved only by the tab that made it, so storage holds no copies.
+  - Only one tab, the leader, holds the server connection. It is chosen with
+    Web Locks. It opens a copy of each doc another tab has open and syncs it,
+    relaying cursors too. When the leader tab closes, the next tab takes the
+    lock, connects, and asks the others to announce their docs again. Without
+    Web Locks every tab leads.
+  - Refresh tokens rotate, so token refreshes run one tab at a time under a
+    Web Lock, and the newest access token is shared.
+  - Local storage compaction replaces only the rows that tab has merged
+    (`DocStore.compact(oid, state, replaces)`), never rows another tab wrote meanwhile.
+  - A closing tab removes its cursors. The server remembers each connection's
+    cursors and clears them for everyone when the connection or doc goes away.
 - **Static app:** with `DOCTREE_WEB_DIR`, the server also serves the web build,
   so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
@@ -246,7 +263,7 @@ One protocol, with no Redis dependency. Schema:
 2. **Server + sync.** Done: accounts, magic links, email invitations, workspaces
    and members, the WebSocket sync with compaction, offline edits, remote
    cursors, server-side deletion, rate limits, profiles, image uploads. Still to do: guests,
-   password reset (magic links cover it for now), and one socket shared by all tabs.
+   password reset (magic links cover it for now). Tabs share one connection.
 3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
    editors, filters, sorts and groups, then board, calendar, row pages, and
    inline databases in documents. Then relation, rollup and formula.

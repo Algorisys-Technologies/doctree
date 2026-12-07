@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use doctree_proto::sync::{CollabKind, Hello, SyncRequest, Update};
+use doctree_proto::sync::{Awareness, CollabKind, Hello, SyncRequest, Update};
 use doctree_proto::{Body as Frame, Envelope};
 use doctree_server::auth::Keys;
 use doctree_server::{AppState, router};
@@ -460,4 +460,41 @@ async fn members_upload_and_read_images() {
     let elsewhere = format!("/api/workspaces/{}/files/{}", outsider["new_workspace"].as_str().unwrap(), up["id"].as_str().unwrap());
     let (status, _, _) = server.raw("GET", &elsewhere, other_token, vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn cursors_vanish_when_their_connection_closes() {
+    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let session = server.sign_up().await;
+    let token = session["access_token"].as_str().unwrap();
+    let workspace = session["new_workspace"].as_str().unwrap();
+    let page = Uuid::new_v4();
+    let (mut a, mut b) = (server.socket(workspace, token).await, server.socket(workspace, token).await);
+    ready(&mut a).await;
+    ready(&mut b).await;
+    attach(&mut a, page, CollabKind::Document, &yrs::Doc::new()).await;
+    attach(&mut b, page, CollabKind::Document, &yrs::Doc::new()).await;
+
+    // Connection A shows two cursors (two tabs behind one leader), clocks 3 and 1.
+    let mut state = vec![2];
+    for (client, clock, json) in [(9u8, 3u8, &br#"{"user":"ann"}"#[..]), (12, 1, &br#"{"user":"ann2"}"#[..])] {
+        state.extend([client, clock, json.len() as u8]);
+        state.extend_from_slice(json);
+    }
+    send(&mut a, Frame::Awareness(Awareness { oid: page.as_bytes().to_vec(), state: state.clone() })).await;
+    let Ok(Frame::Awareness(seen)) = next(&mut b).await else { panic!("expected awareness") };
+    assert_eq!(seen.state, state);
+
+    // A goes away without a word: B is told both cursors left.
+    drop(a);
+    let Ok(Frame::Awareness(gone)) = next(&mut b).await else { panic!("expected the removal") };
+    let mut entries = doctree_collab::awareness_entries(&gone.state).unwrap();
+    entries.sort_by_key(|e| e.client);
+    assert_eq!(
+        entries,
+        vec![
+            doctree_collab::AwarenessEntry { client: 9, clock: 4, removed: true },
+            doctree_collab::AwarenessEntry { client: 12, clock: 2, removed: true },
+        ]
+    );
 }

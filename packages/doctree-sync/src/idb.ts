@@ -1,4 +1,4 @@
-import type { DocStore } from "./store";
+import type { DocStore, StoredUpdate } from "./store";
 
 const STORE = "updates";
 
@@ -33,29 +33,33 @@ export class IdbDocStore implements DocStore {
     });
   }
 
-  async load(oid: string): Promise<Uint8Array[]> {
+  async load(oid: string): Promise<StoredUpdate[]> {
     const db = await this.db;
     const index = db.transaction(STORE).objectStore(STORE).index("oid");
-    // The index returns rows ordered by primary key within one oid: insertion order.
-    const rows = await request(index.getAll(IDBKeyRange.only(oid)));
-    return (rows as Array<{ data: Uint8Array }>).map((r) => r.data);
+    // Rows come ordered by primary key within one oid: insertion order.
+    const [keys, rows] = await Promise.all([
+      request(index.getAllKeys(IDBKeyRange.only(oid))),
+      request(index.getAll(IDBKeyRange.only(oid))),
+    ]);
+    return (rows as Array<{ data: Uint8Array }>).map((r, i) => ({ key: keys[i] as number, data: r.data }));
   }
 
-  async append(oid: string, update: Uint8Array): Promise<void> {
+  async append(oid: string, update: Uint8Array): Promise<number> {
     const db = await this.db;
     const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).add({ oid, data: update });
+    const key = request(tx.objectStore(STORE).add({ oid, data: update }));
     await done(tx);
+    return (await key) as number;
   }
 
-  async compact(oid: string, state: Uint8Array): Promise<void> {
+  async compact(oid: string, state: Uint8Array, replaces: number[]): Promise<number> {
     const db = await this.db;
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
-    const keys = await request(store.index("oid").getAllKeys(IDBKeyRange.only(oid)));
-    for (const key of keys) store.delete(key);
-    store.add({ oid, data: state });
+    for (const key of replaces) store.delete(key);
+    const key = request(store.add({ oid, data: state }));
     await done(tx);
+    return (await key) as number;
   }
 
   async remove(oid: string): Promise<void> {

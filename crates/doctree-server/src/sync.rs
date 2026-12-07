@@ -85,6 +85,9 @@ struct Conn<'a> {
     id: u64,
     /// Attached docs and their kinds.
     attached: HashMap<Uuid, CollabKind>,
+    /// Cursors this connection has shown, per doc: awareness client → last clock.
+    /// They are cleared for everyone when the doc detaches or the socket closes.
+    presence: HashMap<Uuid, HashMap<u64, u64>>,
 }
 
 async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
@@ -93,7 +96,7 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
         Err((code, reason)) => return close(socket, code, reason).await,
     };
     let mut events = state.hub.subscribe(workspace);
-    let mut conn = Conn { state: &state, workspace, user, id: NEXT_CONN.fetch_add(1, Ordering::Relaxed), attached: HashMap::new() };
+    let mut conn = Conn { state: &state, workspace, user, id: NEXT_CONN.fetch_add(1, Ordering::Relaxed), attached: HashMap::new(), presence: HashMap::new() };
     tracing::debug!(conn = conn.id, %user, %workspace, "socket open");
 
     if socket.send(notice(Level::Info, "ready", "")).await.is_err() {
@@ -142,6 +145,9 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
             }
         }
     }
+    for oid in conn.presence.keys().copied().collect::<Vec<_>>() {
+        conn.clear_presence(oid);
+    }
     drop(events);
     state.hub.leave(workspace);
     tracing::debug!(conn = conn.id, "socket closed");
@@ -156,6 +162,7 @@ impl Conn<'_> {
             Body::Detach(detach) => {
                 if let Ok(oid) = Uuid::from_slice(&detach.oid) {
                     self.attached.remove(&oid);
+                    self.clear_presence(oid);
                 }
                 Ok(vec![])
             }
@@ -213,11 +220,33 @@ impl Conn<'_> {
 
     fn awareness(&mut self, awareness: Awareness) -> Result<Vec<Message>, (&'static str, String)> {
         let oid = Uuid::from_slice(&awareness.oid).map_err(|_| ("bad_oid", String::new()))?;
-        if self.attached.contains_key(&oid) {
-            let frame = Envelope { body: Some(Body::Awareness(awareness)) }.encode_to_vec();
-            self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
+        if !self.attached.contains_key(&oid) {
+            return Ok(vec![]);
         }
+        let entries = doctree_collab::awareness_entries(&awareness.state).ok_or(("bad_awareness", String::new()))?;
+        let shown = self.presence.entry(oid).or_default();
+        for e in entries {
+            if e.removed {
+                shown.remove(&e.client);
+            } else if shown.len() < 64 || shown.contains_key(&e.client) {
+                shown.insert(e.client, e.clock);
+            }
+        }
+        let frame = Envelope { body: Some(Body::Awareness(awareness)) }.encode_to_vec();
+        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
         Ok(vec![])
+    }
+
+    /// Tell everyone that this connection's cursors on `oid` are gone.
+    fn clear_presence(&mut self, oid: Uuid) {
+        let Some(shown) = self.presence.remove(&oid) else { return };
+        if shown.is_empty() {
+            return;
+        }
+        let clients: Vec<(u64, u64)> = shown.into_iter().collect();
+        let state = doctree_collab::awareness_removal(&clients);
+        let frame = Envelope { body: Some(Body::Awareness(Awareness { oid: oid.as_bytes().to_vec(), state })) }.encode_to_vec();
+        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
     }
 }
 

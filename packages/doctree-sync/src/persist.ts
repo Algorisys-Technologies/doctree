@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import type { DocStore } from "./store";
+import { FROM_TAB } from "./tabs";
 
 /** Transaction origin for updates applied from storage, so they are not written back. */
 export const FROM_STORE = Symbol("doctree-store");
@@ -21,6 +22,8 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
   const doc = opts.doc ?? new Y.Doc({ guid: oid });
   const compactAfter = opts.compactAfter ?? 200;
   let appended = 0;
+  // Rows whose updates this doc holds: the only ones compaction may replace.
+  let known: number[] = [];
   let queue: Promise<void> = Promise.resolve();
   let loaded = false;
   const early: Uint8Array[] = [];
@@ -32,7 +35,8 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
   };
 
   const onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === FROM_STORE) return;
+    // Stored already: loaded from here, or saved by the tab that made the edit.
+    if (origin === FROM_STORE || origin === FROM_TAB) return;
     if (!loaded) {
       early.push(update); // edits made before loading finished
       return;
@@ -42,11 +46,13 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
 
   const save = (update: Uint8Array) => {
     enqueue(async () => {
-      await store.append(oid, update);
+      known.push(await store.append(oid, update));
       appended++;
       if (appended >= compactAfter) {
         appended = 0;
-        await store.compact(oid, Y.encodeStateAsUpdate(doc));
+        const replaces = known;
+        known = [];
+        known.push(await store.compact(oid, Y.encodeStateAsUpdate(doc), replaces));
       }
     });
   };
@@ -58,10 +64,11 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
     Y.transact(
       doc,
       () => {
-        for (const u of updates) Y.applyUpdate(doc, u, FROM_STORE);
+        for (const u of updates) Y.applyUpdate(doc, u.data, FROM_STORE);
       },
       FROM_STORE,
     );
+    known = updates.map((u) => u.key);
     appended = Math.max(0, updates.length - 1);
     loaded = true;
     for (const u of early.splice(0)) save(u);

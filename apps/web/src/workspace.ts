@@ -1,5 +1,5 @@
 import { CollabKind, Folder } from "@doctree/model";
-import { LocalDirtyStore, SyncClient, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
+import { LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -57,6 +57,9 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
   const persisted = openDoc(store, workspaceId);
   await persisted.ready;
   const folder = new Folder(persisted.doc, workspaceId);
+  // Other tabs of this workspace see every change at once.
+  const tabs = TabChannel.broadcast(`doctree.tabs.${workspaceId}`);
+  const unshareFolder = tabs?.attach(workspaceId, persisted.doc);
 
   if (folder.pages.size === 0) {
     const general = folder.addPage(workspaceId, { name: "General", kind: "space" }, userId);
@@ -78,24 +81,86 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     files: fileHandler(workspaceId),
     openPage(pageId) {
       const p = openDoc(store, pageId);
-      return { doc: p.doc, ready: p.ready, destroy: p.destroy };
+      let unshare: (() => void) | undefined;
+      const ready = p.ready.then(() => {
+        unshare = tabs?.attach(pageId, p.doc);
+      });
+      return {
+        doc: p.doc,
+        ready,
+        async destroy() {
+          await ready.catch(() => {});
+          unshare?.();
+          await p.destroy();
+        },
+      };
     },
     async deleteForever(pageId) {
       const ids = folder.removeForever(pageId);
       await Promise.all(ids.map((id) => store.remove(id)));
     },
-    close: () => persisted.destroy(),
+    async close() {
+      unshareFolder?.();
+      tabs?.close();
+      await persisted.destroy();
+    },
   };
 }
 
 const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** What the leader tab tells the others. */
+type AppMessage =
+  | { status: SyncStatus }
+  | { askStatus: true }
+  /** The leader has had its first exchange with the server for `oid`. */
+  | { synced: string }
+  /** Pages deleted for good in another tab. */
+  | { deleted: string[] };
+
+interface OpenEntry {
+  doc: Y.Doc;
+  kind: number;
+  awareness?: Awareness;
+  persisted?: ReturnType<typeof openDoc>;
+  /** Loaded from this device. */
+  loaded: Promise<void>;
+  isLoaded: boolean;
+  /** A close is waiting for the server's acknowledgement. */
+  closeWaiting?: boolean;
+  /** Users in this tab: the page view, background jobs. */
+  refs: number;
+  /** Of those, page views: our cursor shows while there is one. */
+  visible: number;
+  /** Other tabs this (leader) tab syncs the doc for. */
+  peers: Set<string>;
+  unshare?: () => void;
+  detachSync?: () => void;
+  /** The first exchange with the server (this tab's own, or the leader's). */
+  synced: Promise<void>;
+  markSynced(): void;
+}
+
 /**
  * A workspace on the server. Everything is still saved on this device first,
- * so it opens and edits offline; the sync client carries changes both ways.
+ * so it opens and edits offline.
+ *
+ * Tabs of one workspace share the work: one tab (the leader, chosen with Web
+ * Locks) holds the only connection to the server; the others relay their
+ * docs to it over a BroadcastChannel. When the leader tab closes, another
+ * takes over.
  */
 export async function openCloudWorkspace(store: DocStore, session: Session, workspaceId: string): Promise<Workspace> {
   const [status, setStatus] = createSignal<SyncStatus>("connecting");
+  const tabs = TabChannel.broadcast(`doctree.tabs.${workspaceId}`);
+  const docs = new Map<string, OpenEntry>();
+  let sync: SyncClient | null = null;
+  let dirty: LocalDirtyStore | null = null;
+  let closed = false;
+
+  const user = session.user;
+  const me = () => ({ name: session.user.name || session.user.email, color: colorFor(user.id) });
+
   // Server-side deletions wait here until they go through (we may be offline).
   const deletesKey = `doctree.deletes.${workspaceId}`;
   const pendingDeletes = (): string[] => JSON.parse(localStorage.getItem(deletesKey) ?? "[]") as string[];
@@ -116,123 +181,174 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     }
   }
 
-  let ready = false; // flushPending needs the helpers below
-  const flushPendingLater = () => ready && flushPending();
-  const dirty = new LocalDirtyStore(`doctree.dirty.${workspaceId}`);
-  const sync = new SyncClient({
-    url: session.syncUrl(workspaceId),
-    token: () => session.accessToken(),
-    dirty,
-    onStatus(s) {
-      setStatus(s);
-      // Pages edited offline and closed since: send their edits now.
-      if (s === "online") {
-        flushPendingLater();
-        void flushDeletes();
+  const tell = (msg: AppMessage, to?: string) => tabs?.app(msg, to);
+
+  /** Attach an open doc to the server connection (leader only, once it is loaded). */
+  function connect(oid: string, e: OpenEntry) {
+    if (!sync || e.detachSync || !e.isLoaded) return;
+    const a = sync.attach(oid, e.kind, e.doc, e.awareness);
+    e.detachSync = a.detach;
+    void a.synced.then(() => {
+      e.markSynced();
+      tell({ synced: oid });
+    });
+  }
+
+  // Copies being closed: a new copy of the same doc loads after they are saved.
+  const closing = new Map<string, Promise<void>>();
+
+  /** Open a doc in this tab, or take another reference to it. */
+  function acquire(oid: string, kind: number): OpenEntry {
+    const existing = docs.get(oid);
+    if (existing) {
+      existing.refs++; // also cancels a close that is still waiting
+      return existing;
+    }
+    const doc = new Y.Doc({ guid: oid });
+    const awareness = kind === CollabKind.Document ? new Awareness(doc) : undefined;
+    awareness?.setLocalState(null); // no cursor until a page view shows it
+    let markSynced!: () => void;
+    const synced = new Promise<void>((r) => (markSynced = r));
+    const e: OpenEntry = { doc, kind, awareness, loaded: Promise.resolve(), isLoaded: false, refs: 1, visible: 0, peers: new Set(), synced, markSynced };
+    const previous = closing.get(oid);
+    e.loaded = (async () => {
+      await previous;
+      e.persisted = openDoc(store, oid, { doc });
+      await e.persisted.ready;
+      e.isLoaded = true;
+      if (docs.get(oid) !== e) return;
+      e.unshare = tabs?.attach(oid, doc, awareness);
+      connect(oid, e);
+    })();
+    docs.set(oid, e);
+    return e;
+  }
+
+  /** Drop a reference; the doc closes once nobody (here or in a follower tab) needs it. */
+  function release(oid: string, e: OpenEntry) {
+    if (e.refs > 0) e.refs--;
+    if (e.refs > 0 || e.peers.size > 0 || oid === workspaceId || e.closeWaiting) return;
+    e.closeWaiting = true;
+    void (async () => {
+      // Let the server have everything first; someone may want the doc again meanwhile.
+      if (sync) await Promise.race([sync.whenAcked(oid), timeout(10_000)]);
+      await e.loaded.catch(() => {});
+      e.closeWaiting = false;
+      if (docs.get(oid) !== e || e.refs > 0 || e.peers.size > 0) return;
+      docs.delete(oid);
+      const done = teardown(e);
+      closing.set(oid, done);
+      await done;
+      if (closing.get(oid) === done) closing.delete(oid);
+    })();
+  }
+
+  async function teardown(e: OpenEntry) {
+    e.awareness?.destroy(); // tells the others we left
+    e.unshare?.();
+    e.detachSync?.();
+    await e.persisted?.destroy();
+  }
+
+  // setLocalStateField does nothing on a null state, so build the state ourselves.
+  const showCursor = (e: OpenEntry) => e.awareness?.setLocalState({ ...(e.awareness.getLocalState() ?? {}), user: me() });
+
+  // ---- leadership -------------------------------------------------------
+  function lead() {
+    if (closed) return;
+    dirty = new LocalDirtyStore(`doctree.dirty.${workspaceId}`);
+    sync = new SyncClient({
+      url: session.syncUrl(workspaceId),
+      token: () => session.accessToken(),
+      dirty,
+      onStatus(s) {
+        setStatus(s);
+        tell({ status: s });
+        if (s === "online") {
+          flushPending();
+          void flushDeletes();
+        }
+      },
+      onNotice: (n) => console.warn(`sync: ${n.code}: ${n.message}`),
+    });
+    for (const [oid, e] of docs) connect(oid, e);
+    tabs?.hello(); // followers: tell me what you have open
+    void addWelcome();
+  }
+
+  // Edits made offline (now or in an earlier session) to pages nobody has open.
+  function flushPending() {
+    if (!sync) return;
+    for (const [oid] of sync.pendingDocs()) {
+      if (docs.has(oid)) continue;
+      const e = acquire(oid, CollabKind.Document);
+      void e.loaded.then(() => release(oid, e));
+    }
+  }
+
+  tabs?.setEvents({
+    onPeerOpen(oid, tab) {
+      if (!sync) return;
+      if (oid !== workspaceId) {
+        const entry = acquire(oid, CollabKind.Document);
+        entry.refs--; // held for the peer, not for this tab
+        entry.peers.add(tab);
+      }
+      void docs.get(oid)?.synced.then(() => tell({ synced: oid }, tab));
+    },
+    onPeerClose(oid, tab) {
+      const e = docs.get(oid);
+      if (!e?.peers.delete(tab)) return;
+      e.refs++;
+      release(oid, e);
+    },
+    onPeerGone(tab) {
+      for (const [oid, e] of docs) {
+        if (!e.peers.delete(tab)) continue;
+        e.refs++;
+        release(oid, e);
       }
     },
-    onNotice: (n) => console.warn(`sync: ${n.code}: ${n.message}`),
+    onApp(data, from) {
+      const m = data as AppMessage;
+      if ("status" in m && !sync) setStatus(m.status);
+      else if ("askStatus" in m && sync) tell({ status: sync.status }, from);
+      else if ("synced" in m) docs.get(m.synced)?.markSynced();
+      else if ("deleted" in m) for (const id of m.deleted) dirty?.delete(id);
+    },
   });
-  const onOnline = () => sync.reconnectNow();
-  const onOffline = () => sync.dropConnection();
+
+  const leadership = electLeader(`doctree.sync.${workspaceId}`, lead);
+  const onOnline = () => sync?.reconnectNow();
+  const onOffline = () => sync?.dropConnection();
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
 
-  const folderDoc = openDoc(store, workspaceId);
-  await folderDoc.ready;
-  const folder = new Folder(folderDoc.doc, workspaceId);
-  const attached = sync.attach(workspaceId, CollabKind.Folder, folderDoc.doc);
-  // First time on this device: there is nothing to show until the server answers.
-  if (folder.pages.size === 0) await attached.synced;
+  // ---- the folder -------------------------------------------------------
+  const folderEntry = acquire(workspaceId, CollabKind.Folder);
+  await folderEntry.loaded;
+  const folder = new Folder(folderEntry.doc, workspaceId);
+  if (!(await leadership.leadsNow)) tell({ askStatus: true });
+  // First time on this device: there is nothing to show until the server (or the leader) answers.
+  if (folder.pages.size === 0) await folderEntry.synced;
 
-  const user = session.user;
-  const me = () => ({ name: session.user.name || session.user.email, color: colorFor(user.id) });
-  const presences = new Set<Awareness>();
-
-  // Docs synced in the background (offline edits from an earlier session, the
-  // welcome page). Opening one for real first closes the background copy:
-  // each entry stops it and resolves once it is saved and closed.
-  const background = new Map<string, () => Promise<void>>();
-
-  /** Open a doc, keep it synced, and wait for the server if we had nothing locally. */
-  const openSynced = (oid: string, withAwareness = false): PageHandle => {
-    const doc = new Y.Doc({ guid: oid });
-    const aw = withAwareness ? new Awareness(doc) : undefined;
-    aw?.setLocalStateField("user", me());
-    if (aw) presences.add(aw);
-    let persisted: ReturnType<typeof openDoc> | null = null;
-    let detach = () => {};
-    let destroyed = false;
-    const ready = (async () => {
-      await background.get(oid)?.();
-      if (destroyed) return;
-      persisted = openDoc(store, oid, { doc });
-      await persisted.ready;
-      if (destroyed) return;
-      const a = sync.attach(oid, CollabKind.Document, doc, aw);
-      detach = a.detach;
-      if (contentOf(doc).length === 0) {
-        // Opening an empty editor would add an empty block to the shared doc.
-        await Promise.race([a.synced, timeout(sync.status === "online" ? 5000 : 1500)]);
-      }
-    })();
-    return {
-      doc,
-      awareness: aw,
-      ready,
-      async destroy() {
-        destroyed = true;
-        if (aw) presences.delete(aw);
-        aw?.destroy(); // tells the others we left
-        detach();
-        await ready.catch(() => {});
-        if (persisted) await persisted.destroy();
-        else doc.destroy();
-      },
-    };
-  };
-
-  /** Sync a doc without showing it, until the server has all of it. */
-  const syncInBackground = (oid: string, edit?: (doc: Y.Doc) => void) => {
-    const page = openSynced(oid);
-    let stop!: () => void;
-    const stopped = new Promise<void>((r) => (stop = r));
-    const done = page.ready
-      .then(() => {
-        edit?.(page.doc);
-        return Promise.race([sync.whenAcked(oid), stopped]);
-      })
-      .then(() => page.destroy());
-    const takeOver = async () => {
-      stop();
-      await done;
-    };
-    background.set(oid, takeOver);
-    void done.finally(() => {
-      if (background.get(oid) === takeOver) background.delete(oid);
-    });
-  };
-
-  // A brand-new account: put the welcome page in its first space.
-  const welcomeKey = `doctree.welcome.${workspaceId}`;
-  if (localStorage.getItem(welcomeKey)) {
+  // A brand-new account: put the welcome page in its first space (the leader does it).
+  async function addWelcome() {
+    const welcomeKey = `doctree.welcome.${workspaceId}`;
+    if (!localStorage.getItem(welcomeKey) || docs.get(workspaceId) === undefined) return;
     localStorage.removeItem(welcomeKey);
+    await folderEntry.loaded;
+    if (folder.pages.size === 0) await folderEntry.synced;
     const first = folder.tree()[0];
-    if (first && first.children.length === 0) {
-      await addWelcomePage(folder, first.id, user.id, async (id) => {
-        syncInBackground(id, (doc) => fillWelcome(contentOf(doc)));
-      });
-    }
+    if (!first || first.children.length > 0) return;
+    await addWelcomePage(folder, first.id, user.id, async (id) => {
+      const e = acquire(id, CollabKind.Document);
+      await e.loaded;
+      fillWelcome(contentOf(e.doc));
+      release(id, e);
+    });
   }
-
-  // Edits made offline (in this session or an earlier one) to pages not open now.
-  function flushPending() {
-    for (const [oid] of sync.pendingDocs()) {
-      if (oid !== workspaceId && !sync.isAttached(oid) && !background.has(oid)) syncInBackground(oid);
-    }
-  }
-  ready = true;
-  flushPending();
+  if (sync) void addWelcome();
 
   return {
     id: workspaceId,
@@ -241,28 +357,63 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     userId: user.id,
     status,
     session,
-    openPage: (pageId) => openSynced(pageId, true),
+    openPage(pageId) {
+      const e = acquire(pageId, CollabKind.Document);
+      e.visible++;
+      showCursor(e);
+      let done = false;
+      const ready = (async () => {
+        await e.loaded;
+        if (contentOf(e.doc).length === 0) {
+          // Opening an empty editor would add an empty block to the shared doc.
+          await Promise.race([e.synced, timeout(status() === "online" ? 5000 : 1500)]);
+        }
+      })();
+      return {
+        doc: e.doc,
+        awareness: e.awareness,
+        ready,
+        async destroy() {
+          if (done) return;
+          done = true;
+          e.visible--;
+          if (e.visible === 0) e.awareness?.setLocalState(null);
+          release(pageId, e);
+          await ready.catch(() => {});
+        },
+      };
+    },
     files: fileHandler(workspaceId, {
       upload: (file) => session.uploadFile(workspaceId, file),
       download: (id) => session.downloadFile(workspaceId, id),
     }),
     refreshPresence() {
-      for (const aw of presences) aw.setLocalStateField("user", me());
+      for (const e of docs.values()) if (e.visible > 0) showCursor(e);
     },
     async deleteForever(pageId) {
       const ids = folder.removeForever(pageId);
       await Promise.all(ids.map((id) => store.remove(id)));
-      for (const id of ids) dirty.delete(id); // nothing left to send
+      for (const id of ids) dirty?.delete(id); // nothing left to send
+      tell({ deleted: ids });
       queueDeletes(ids);
       void flushDeletes();
     },
     async close() {
+      closed = true;
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
-      await Promise.all([...background.values()].map((stop) => stop()));
-      attached.detach();
-      sync.close();
-      await folderDoc.destroy();
+      // Give pending edits a moment to reach the server, then hand over.
+      await Promise.all(
+        [...docs.entries()].map(async ([oid, e]) => {
+          if (sync) await Promise.race([sync.whenAcked(oid), timeout(3000)]);
+          await e.loaded.catch(() => {});
+          await teardown(e);
+        }),
+      );
+      docs.clear();
+      sync?.close();
+      tabs?.close();
+      leadership.release();
     },
   };
 }

@@ -39,15 +39,24 @@ fn doc_load(store: State<'_, DocStore>, oid: String) -> CmdResult<Response> {
 }
 
 #[tauri::command]
-fn doc_append(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<()> {
+fn doc_append(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<i64> {
     let oid = oid_header(&request)?;
     store.append(&oid, raw_body(&request)?).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn doc_compact(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<()> {
+fn doc_compact(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<i64> {
     let oid = oid_header(&request)?;
-    store.compact(&oid, raw_body(&request)?).map_err(|e| e.to_string())
+    let replaces = request
+        .headers()
+        .get("x-replaces")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<i64>().map_err(|e| e.to_string()))
+        .collect::<CmdResult<Vec<_>>>()?;
+    store.compact(&oid, raw_body(&request)?, &replaces).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

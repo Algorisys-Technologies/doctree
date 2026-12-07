@@ -45,6 +45,8 @@ interface Stored {
   workspaces: WorkspaceInfo[];
   current?: string;
   hasPassword?: boolean;
+  /** The newest access token, shared with other tabs (the refresh token is stored here anyway). */
+  access?: { token: string; expires: number };
 }
 
 const KEY = "doctree.session";
@@ -159,22 +161,34 @@ export class Session {
    */
   async accessToken(): Promise<string | null> {
     if (this.access && this.access.expires - Date.now() > 60_000) return this.access.token;
-    this.refreshing ??= this.renew().finally(() => (this.refreshing = null));
+    // One tab at a time: refresh tokens rotate on every use.
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    this.refreshing ??= (locks ? locks.request("doctree.refresh", () => this.renew()) : this.renew()).finally(
+      () => (this.refreshing = null),
+    );
     return this.refreshing;
   }
 
   private async renew(): Promise<string | null> {
-    // Another tab may have rotated the token since we loaded it.
+    // Another tab may have rotated the token, and left a fresh access token, while we waited.
     const latest = Session.restore();
-    if (latest?.user.id === this.user.id) this.stored.refreshToken = latest.stored.refreshToken;
+    if (latest?.user.id === this.user.id) {
+      this.stored.refreshToken = latest.stored.refreshToken;
+      const shared = latest.stored.access;
+      if (shared && shared.expires - Date.now() > 60_000) {
+        this.access = shared;
+        return shared.token;
+      }
+    }
     try {
       const res = await request<SessionResponse>(this.server, "/api/auth/refresh", {
         method: "POST",
         body: JSON.stringify({ refresh_token: this.stored.refreshToken }),
       });
       this.stored.refreshToken = res.refresh_token;
-      this.save();
       this.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
+      this.stored.access = this.access; // for the other tabs
+      this.save();
       return res.access_token;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return null;
