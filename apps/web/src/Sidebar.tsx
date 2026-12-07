@@ -21,6 +21,7 @@ import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { openQuickFind } from "./QuickFind";
+import { canAsk, setAskOpen } from "./ai/AskPanel";
 import { importMarkdown } from "./markdown";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -255,6 +256,17 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           >
             <Icon name="search" size={15} />
           </button>
+          <Show when={canAsk(props.ws)}>
+            <button
+              type="button"
+              class="dt-row-btn dt-find-btn"
+              aria-label="Ask your workspace"
+              title={`Ask your workspace (${mac ? "⌘" : "Ctrl+"}J)`}
+              onClick={() => setAskOpen(true)}
+            >
+              <Icon name="star" size={15} />
+            </button>
+          </Show>
         </div>
         <TemplateDialog ws={props.ws} parentId={templateFor()} onClose={() => setTemplateFor(null)} />
         <input

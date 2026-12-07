@@ -626,6 +626,45 @@ pub async fn pending_updates(pool: &PgPool, oid: Uuid) -> sqlx::Result<Vec<(i64,
         .await
 }
 
+/// Several docs of a workspace at once, as (oid, state, pending updates), for
+/// those `user` may read (not deleted, not someone else's private doc).
+/// Updates are read first, for the reason given at `pending_updates`.
+pub async fn docs_for_reading(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    oids: &[Uuid],
+) -> sqlx::Result<Vec<(Uuid, Vec<u8>, Vec<Vec<u8>>)>> {
+    let updates: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT oid, update FROM collab_update WHERE oid = ANY($1) ORDER BY oid, seq",
+    )
+    .bind(oids)
+    .fetch_all(pool)
+    .await?;
+    let heads: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
+        "SELECT oid, state FROM collab
+         WHERE oid = ANY($3) AND workspace_id = $1 AND deleted_at IS NULL
+           AND (owner_id IS NULL OR owner_id = $2)",
+    )
+    .bind(workspace)
+    .bind(user)
+    .bind(oids)
+    .fetch_all(pool)
+    .await?;
+    let mut by_oid: std::collections::HashMap<Uuid, Vec<Vec<u8>>> =
+        std::collections::HashMap::new();
+    for (oid, u) in updates {
+        by_oid.entry(oid).or_default().push(u);
+    }
+    Ok(heads
+        .into_iter()
+        .map(|(oid, state)| {
+            let u = by_oid.remove(&oid).unwrap_or_default();
+            (oid, state, u)
+        })
+        .collect())
+}
+
 /// Append one update; returns its workspace-wide sequence number.
 pub async fn append_update(
     pool: &PgPool,
@@ -949,6 +988,26 @@ pub async fn search(
     .bind(tsquery)
     .bind(limit)
     .fetch_all(pool)
+    .await
+}
+
+/// The indexed text of one page, if `user` may read it (not someone else's
+/// private page, not deleted).
+pub async fn page_text(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    oid: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT t.body FROM collab_text t JOIN collab c ON c.oid = t.oid
+         WHERE t.oid = $3 AND t.workspace_id = $1 AND c.deleted_at IS NULL
+           AND (c.owner_id IS NULL OR c.owner_id = $2)",
+    )
+    .bind(workspace)
+    .bind(user)
+    .bind(oid)
+    .fetch_optional(pool)
     .await
 }
 

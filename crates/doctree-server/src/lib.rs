@@ -1,6 +1,7 @@
 //! Doctree's HTTP and realtime server.
 
 pub mod ai;
+pub mod ask;
 pub mod auth;
 pub mod compactor;
 pub mod error;
@@ -122,6 +123,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/workspaces/{id}/search", get(search::search))
         .route("/ai", get(ai::status))
         .route("/workspaces/{id}/ai/write", post(ai::write))
+        .route("/workspaces/{id}/ai/ask", post(ask::ask))
         .route("/workspaces/{id}/published", get(publish::list))
         .route(
             "/workspaces/{id}/pages/{page}/publish",

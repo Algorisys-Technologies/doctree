@@ -51,6 +51,22 @@ interface Stored {
 
 const KEY = "doctree.session";
 
+/** One turn of a conversation with "Ask your workspace". */
+export interface AskTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/** What the server reports while it answers a question. */
+export type AskEvent =
+  | { type: "text"; text: string }
+  /** Text so far was said before using a tool, not part of the answer. */
+  | { type: "break" }
+  | { type: "search"; query: string }
+  | { type: "read"; id: string; name: string }
+  | { type: "error"; message: string }
+  | { type: "done" };
+
 export type AiAction = "improve" | "fix" | "shorter" | "longer" | "simplify" | "summarize" | "continue" | "custom";
 export interface AiWriteRequest {
   action: AiAction;
@@ -388,6 +404,42 @@ export class Session {
         const { done, value } = await reader.read();
         if (done) return;
         if (value) yield value;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  /**
+   * Ask a question about the workspace: Claude searches and reads its pages.
+   * Yields what happens as it happens. Fails with an ApiError before the first event.
+   */
+  async *aiAsk(workspaceId: string, messages: AskTurn[], signal?: AbortSignal): AsyncGenerator<AskEvent> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/ai/ask`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ messages }),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+    }
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (value) buf += value;
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line) yield JSON.parse(line) as AskEvent;
+        }
+        if (done) return;
       }
     } finally {
       reader.releaseLock();

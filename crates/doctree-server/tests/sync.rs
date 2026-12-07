@@ -2103,3 +2103,278 @@ async fn rows_added_to_a_private_database_are_private() {
     )
     .await;
 }
+
+/// A stand-in for the Messages API that plays a script: each request gets the
+/// next answer, given as content blocks and a stop reason. A tool call's
+/// `"$FOUND"` becomes the first page id in the last tool result it was sent.
+async fn scripted_claude(
+    script: Vec<(Vec<Value>, &'static str)>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let log = seen.clone();
+    let script = std::sync::Arc::new(script);
+    let app = axum::Router::new().route(
+        "/v1/messages",
+        axum::routing::post(move |body: String| {
+            let (log, script) = (log.clone(), script.clone());
+            async move {
+                let body: Value = serde_json::from_str(&body).unwrap();
+                let found = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .and_then(|m| m["content"].as_array().cloned())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b["content"].as_str().map(str::to_owned))
+                    .find_map(|c| c.split("id: ").nth(1).map(|r| r[..36].to_owned()))
+                    .unwrap_or_default();
+                let n = {
+                    let mut log = log.lock().unwrap();
+                    log.push(body);
+                    log.len() - 1
+                };
+                let (blocks, stop) = &script[n];
+                let mut sse = String::from("data: {\"type\":\"message_start\",\"message\":{}}\n\n");
+                let event = |v: Value| format!("data: {v}\n\n");
+                for (i, b) in blocks.iter().enumerate() {
+                    if b["type"] == "text" {
+                        sse += &event(json!({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}));
+                        sse += &event(json!({"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": b["text"]}}));
+                    } else {
+                        let input = b["input"].to_string().replace("$FOUND", &found);
+                        sse += &event(json!({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": format!("call{n}{i}"), "name": b["name"], "input": {}}}));
+                        sse += &event(json!({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": input}}));
+                    }
+                    sse += &event(json!({"type": "content_block_stop", "index": i}));
+                }
+                sse += &event(json!({"type": "message_delta", "delta": {"stop_reason": stop}}));
+                sse += &event(json!({"type": "message_stop"}));
+                ([("content-type", "text/event-stream")], sse)
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn ask_searches_and_reads_only_what_the_user_may_see() {
+    let word = format!("budget{}", Uuid::new_v4().simple());
+    let (secret, table, row) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let tool = |name: &str, input: Value| json!({"type": "tool_use", "name": name, "input": input});
+    let (url, seen) = scripted_claude(vec![
+        (
+            vec![
+                json!({"type": "text", "text": "Let me look."}),
+                tool("search_pages", json!({"query": format!("travel {word}")})),
+                tool("search_pages", json!({"query": "spots"})),
+            ],
+            "tool_use",
+        ),
+        (
+            vec![
+                tool("read_page", json!({"page_id": "$FOUND"})),
+                tool("read_page", json!({"page_id": secret.to_string()})),
+                tool("read_page", json!({"nope": 1})),
+                tool("read_page", json!({"page_id": table.to_string()})),
+            ],
+            "tool_use",
+        ),
+        (
+            vec![json!({"type": "text", "text": "It is 40 euros."})],
+            "end_turn",
+        ),
+    ])
+    .await;
+    let ai = doctree_server::ai::Ai::new("k".into(), "claude-opus-5-5".into(), url);
+    let Some(server) = start_with(Some(ai)).await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+
+    // A page in the workspace's folder, with text the index has picked up.
+    let page = Uuid::new_v4();
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    let state = attach(&mut a, ws_id, CollabKind::Folder, &folder).await;
+    apply(&folder, &state);
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        use yrs::{MapPrelim, WriteTxn};
+        let pages = txn.get_or_insert_map("pages");
+        pages.insert(
+            txn,
+            page.to_string(),
+            MapPrelim::from([
+                ("name", yrs::Any::from("Budget notes")),
+                ("kind", yrs::Any::from("document")),
+            ]),
+        );
+    })
+    .await;
+    // And a database page, with one row.
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        use yrs::{MapPrelim, WriteTxn};
+        let pages = txn.get_or_insert_map("pages");
+        pages.insert(
+            txn,
+            table.to_string(),
+            MapPrelim::from([
+                ("name", yrs::Any::from("Lunch spots")),
+                ("kind", yrs::Any::from("database")),
+            ]),
+        );
+    })
+    .await;
+    let database = yrs::Doc::new();
+    attach(&mut a, table, CollabKind::Database, &database).await;
+    push(&mut a, table, CollabKind::Database, &database, |txn| {
+        use yrs::{ArrayPrelim, MapPrelim, WriteTxn};
+        let fields = txn.get_or_insert_map("fields");
+        fields.insert(
+            txn,
+            "f1",
+            MapPrelim::from([
+                ("name", yrs::Any::from("Place")),
+                ("type", yrs::Any::from("text")),
+                ("primary", yrs::Any::from(true)),
+            ]),
+        );
+        fields.insert(
+            txn,
+            "f2",
+            MapPrelim::from([
+                ("name", yrs::Any::from("Price")),
+                ("type", yrs::Any::from("number")),
+            ]),
+        );
+        let rows = txn.get_or_insert_map("rows");
+        rows.insert(
+            txn,
+            row.to_string(),
+            MapPrelim::from([("createdAt", yrs::Any::from(1.0))]),
+        );
+        let views = txn.get_or_insert_map("views");
+        let v = views.insert(txn, "v", MapPrelim::default());
+        v.insert(txn, "fieldOrder", ArrayPrelim::from(["f1", "f2"]));
+    })
+    .await;
+    let row_doc = yrs::Doc::new();
+    attach(&mut a, row, CollabKind::Row, &row_doc).await;
+    push(&mut a, row, CollabKind::Row, &row_doc, |txn| {
+        use yrs::WriteTxn;
+        let cells = txn.get_or_insert_map("cells");
+        cells.insert(txn, "f1", "Café | Bar");
+        cells.insert(txn, "f2", 12.5);
+    })
+    .await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    write_paragraph(
+        &mut a,
+        page,
+        &doc,
+        &format!("The {word} for lunch is 40 euros."),
+    )
+    .await;
+    // A private page that is in neither folder the asker sees: not readable by id.
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
+        )
+        .await;
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+    while doctree_server::search::index_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/workspaces/{workspace}/ai/ask"))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"messages": [{"role": "user", "text": "How much is lunch?"}]}).to_string(),
+        ))
+        .unwrap();
+    let res = server.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let events: Vec<Value> = String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "text", "break", "search", "search", "break", "read", "read", "text", "done"
+        ]
+    );
+    assert_eq!(events[2]["query"], format!("travel {word}"));
+    assert_eq!(
+        (events[5]["id"].as_str(), events[5]["name"].as_str()),
+        (Some(page.to_string().as_str()), Some("Budget notes"))
+    );
+    assert_eq!(events[6]["name"], "Lunch spots");
+    assert_eq!(events[7]["text"], "It is 40 euros.");
+
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls[0]["system"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{page}\tBudget notes\tdocument"))
+    );
+    assert_eq!(calls[0]["tools"].as_array().unwrap().len(), 2);
+    // Claude's own tool calls go back to it, then the results.
+    let last = calls[2]["messages"].as_array().unwrap();
+    assert_eq!(last.len(), 5);
+    assert_eq!(last[3]["content"][0]["input"]["page_id"], page.to_string());
+    let results: Vec<&str> = last[4]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["content"].as_str().unwrap())
+        .collect();
+    assert!(results[0].contains("40 euros"), "{}", results[0]);
+    assert_eq!(results[1], "There is no page with that id.");
+    assert!(results[2].starts_with("Error"));
+    assert_eq!(
+        results[3],
+        "# Lunch spots (a database)\n\n| Place | Price |\n| --- | --- |\n| Café \\| Bar | 12.5 |\n"
+    );
+    // A page is found by its name too.
+    let by_name = calls[1]["messages"][2]["content"][1]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        by_name.contains(&format!(
+            "id: {table}\nname: Lunch spots\nkind: database\nmatched: the name"
+        )),
+        "{by_name}"
+    );
+    // The search ran with any of the words, and found the page.
+    let found = calls[1]["messages"][2]["content"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        found.contains(&page.to_string()) && found.contains("Budget notes"),
+        "{found}"
+    );
+}

@@ -26,12 +26,12 @@ const API_VERSION: &str = "2026-10-21";
 /// Text sent with one request, in characters: a long page, not a book.
 const MAX_INPUT_CHARS: usize = 60_000;
 const MAX_INSTRUCTION_CHARS: usize = 2_000;
-const REQUESTS_PER_HOUR: usize = 120;
+pub(crate) const REQUESTS_PER_HOUR: usize = 120;
 
 /// How the server reaches Claude, or `None` when AI is off.
 pub struct Ai {
     key: String,
-    model: String,
+    pub(crate) model: String,
     base_url: String,
     http: reqwest::Client,
 }
@@ -62,6 +62,45 @@ impl Ai {
             base_url: base_url.trim_end_matches('/').into(),
             http,
         }
+    }
+}
+
+impl Ai {
+    /// Send a Messages API request; the response, once Claude has accepted it.
+    pub(crate) async fn send(&self, body: &Value) -> Result<reqwest::Response, ApiError> {
+        let upstream = self
+            .http
+            .post(format!("{}/v1/messages", self.base_url))
+            .header("x-api-key", &self.key)
+            .header("anthropic-version", API_VERSION)
+            .header("anthropic-beta", "server-side-fallback-2026-07-01")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::warn!("AI request failed: {e}");
+                unreachable_ai()
+            })?;
+        if !upstream.status().is_success() {
+            let status = upstream.status();
+            let body = upstream.text().await.unwrap_or_default();
+            tracing::warn!(
+                "AI answered {status}: {}",
+                body.chars().take(500).collect::<String>()
+            );
+            return Err(
+                if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 529 {
+                    ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "ai_busy",
+                        "The AI is busy: try again in a moment.",
+                    )
+                } else {
+                    unreachable_ai()
+                },
+            );
+        }
+        Ok(upstream)
     }
 }
 
@@ -201,38 +240,7 @@ pub async fn write(
         ));
     }
 
-    let upstream = ai
-        .http
-        .post(format!("{}/v1/messages", ai.base_url))
-        .header("x-api-key", &ai.key)
-        .header("anthropic-version", API_VERSION)
-        .header("anthropic-beta", "server-side-fallback-2026-07-01")
-        .json(&request_body(&ai.model, &req))
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::warn!("AI request failed: {e}");
-            unreachable_ai()
-        })?;
-    if !upstream.status().is_success() {
-        let status = upstream.status();
-        let body = upstream.text().await.unwrap_or_default();
-        tracing::warn!(
-            "AI answered {status}: {}",
-            body.chars().take(500).collect::<String>()
-        );
-        return Err(
-            if status == StatusCode::TOO_MANY_REQUESTS || status.as_u16() == 529 {
-                ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "ai_busy",
-                    "The AI is busy: try again in a moment.",
-                )
-            } else {
-                unreachable_ai()
-            },
-        );
-    }
+    let upstream = ai.send(&request_body(&ai.model, &req)).await?;
 
     // Server-sent events in, the text deltas out.
     let mut events = upstream.bytes_stream();
@@ -266,7 +274,9 @@ fn unreachable_ai() -> ApiError {
 }
 
 /// A stream fed by a task: what the task sends, until it ends.
-fn async_stream<F, Fut>(f: F) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>>
+pub(crate) fn async_stream<F, Fut>(
+    f: F,
+) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>>
 where
     F: FnOnce(tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -276,10 +286,17 @@ where
     futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))
 }
 
-/// Reads the Messages API's server-sent events and keeps the text.
+/// Reads the Messages API's server-sent events: hands out the text as it
+/// comes, and rebuilds the whole message (`blocks`, tool calls included).
 #[derive(Default)]
 pub struct SseText {
     buf: Vec<u8>,
+    /// The message's content blocks so far, as the API would return them.
+    pub blocks: Vec<Value>,
+    /// The JSON of a tool call's input, as it streams in, by block index.
+    partial: std::collections::HashMap<usize, String>,
+    /// The stream ended with an error event.
+    pub failed: bool,
     /// The answer is complete (or failed): nothing more will come.
     pub done: bool,
     /// Why it stopped, once known (`end_turn`, `max_tokens`, `refusal`…).
@@ -303,10 +320,58 @@ impl SseText {
             let Ok(v) = serde_json::from_str::<Value>(&data) else {
                 continue;
             };
+            let index = v["index"].as_u64().unwrap_or(0) as usize;
             match v["type"].as_str() {
-                Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
-                    if let Some(t) = v["delta"]["text"].as_str() {
-                        out.push(t.to_string());
+                Some("content_block_start") => {
+                    let mut block = v["content_block"].clone();
+                    if block["type"] == "tool_use" {
+                        block["input"] = json!({});
+                    }
+                    if self.blocks.len() <= index {
+                        self.blocks.resize(index + 1, Value::Null);
+                    }
+                    self.blocks[index] = block;
+                }
+                Some("content_block_delta") => {
+                    let delta = &v["delta"];
+                    let block = self.blocks.get_mut(index);
+                    match delta["type"].as_str() {
+                        Some("text_delta") => {
+                            if let Some(t) = delta["text"].as_str() {
+                                out.push(t.to_string());
+                                if let Some(b) = block {
+                                    let joined = format!("{}{t}", b["text"].as_str().unwrap_or(""));
+                                    b["text"] = Value::String(joined);
+                                }
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            let piece = delta["partial_json"].as_str().unwrap_or("");
+                            self.partial.entry(index).or_default().push_str(piece);
+                        }
+                        Some("thinking_delta") => {
+                            if let (Some(b), Some(t)) = (block, delta["thinking"].as_str()) {
+                                let joined = format!("{}{t}", b["thinking"].as_str().unwrap_or(""));
+                                b["thinking"] = Value::String(joined);
+                            }
+                        }
+                        Some("signature_delta") => {
+                            if let Some(b) = block {
+                                b["signature"] = delta["signature"].clone();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some("content_block_stop") => {
+                    if let (Some(json), Some(b)) =
+                        (self.partial.remove(&index), self.blocks.get_mut(index))
+                    {
+                        // Unreadable input stays an object the tool will turn down.
+                        b["input"] = serde_json::from_str::<Value>(&json)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({ "__invalid": json }));
                     }
                 }
                 Some("message_delta") => {
@@ -317,6 +382,7 @@ impl SseText {
                 Some("message_stop") => self.done = true,
                 Some("error") => {
                     tracing::warn!("AI stream error: {}", v["error"]);
+                    self.failed = true;
                     self.done = true;
                 }
                 _ => {}
@@ -364,6 +430,32 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             assert!(p.done);
             assert_eq!(p.stop_reason.as_deref(), Some("end_turn"));
         }
+    }
+
+    #[test]
+    fn rebuilds_tool_calls() {
+        let events = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Let me look.\"}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
+data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"search_pages\",\"input\":{}}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\": \\\"bud\"}}\n\n\
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"get\\\"}\"}}\n\n\
+data: {\"type\":\"content_block_stop\",\"index\":1}\n\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        let mut p = SseText::default();
+        let text: String = events
+            .as_bytes()
+            .chunks(5)
+            .flat_map(|c| p.push(c))
+            .collect();
+        assert_eq!(text, "Let me look.");
+        assert_eq!(p.stop_reason.as_deref(), Some("tool_use"));
+        assert_eq!(p.blocks[0], json!({"type": "text", "text": "Let me look."}));
+        assert_eq!(
+            p.blocks[1],
+            json!({"type": "tool_use", "id": "t1", "name": "search_pages", "input": {"query": "budget"}})
+        );
     }
 
     #[test]

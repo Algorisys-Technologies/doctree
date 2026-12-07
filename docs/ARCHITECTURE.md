@@ -428,6 +428,23 @@ One protocol, with no Redis dependency. Schema:
   writing or summarize the page so far. The answer streams into a preview,
   then replaces the selection or goes below it, read as Markdown. If the
   selection changed meanwhile, Replace inserts below instead.
+- "Ask your workspace" (`POST /api/workspaces/{id}/ai/ask`, the sidebar's star
+  button or Ctrl/Cmd+J) answers questions from the pages. The app sends the
+  conversation; the server runs a tool loop with Claude, at most 6 rounds,
+  with two tools:
+  - `search_pages`: pages whose name has one of the words, then the full-text
+    index (any of the words, best first).
+  - `read_page`: a page's indexed text, or a database as a Markdown table of
+    up to 200 rows (fields in the first view's order; select options, people
+    and times written out; formulas and rollups left empty).
+  Both see what the user sees: the workspace's folder and their own private
+  one, never the trash or another member's private pages. The page list
+  (names and ids, up to 300) goes in the system prompt, so Claude can read a
+  page it is asked about by name. The answer streams back as JSON lines
+  (`text`, `search`, `read`, `break` before tools run, `error`, `done`), and
+  cites pages as `[Name](page:ID)` links that open them. No embeddings: the
+  existing index is enough to start, and vectors can come later if questions
+  need them.
 
 ## Phases
 

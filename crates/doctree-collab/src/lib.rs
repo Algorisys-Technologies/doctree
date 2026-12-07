@@ -6,9 +6,13 @@
 
 mod awareness;
 mod shared;
+mod table;
 mod text;
 pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
-pub use shared::{PageMeta, SharedPage, SharedView, database_rows, page_meta, shared_view};
+pub use shared::{
+    PageMeta, SharedPage, SharedView, database_rows, live_pages, page_meta, shared_view,
+};
+pub use table::{Column, Table, Values, cell_text, database_table, row_values};
 pub use text::page_json;
 pub use text::plain_text;
 

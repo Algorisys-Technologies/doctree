@@ -62,6 +62,18 @@ pub fn to_tsquery(input: &str) -> Option<String> {
     )
 }
 
+/// Any of the words (whole words, at most 12), for a ranked search that
+/// tolerates words the pages do not use.
+pub fn to_tsquery_any(input: &str) -> Option<String> {
+    let words: Vec<String> = input
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(12)
+        .map(|w| w.to_lowercase())
+        .collect();
+    (!words.is_empty()).then(|| words.join(" | "))
+}
+
 /// Index the text of pages that changed since they were last indexed.
 pub async fn index_pass(db: &doctree_db::PgPool) -> anyhow::Result<usize> {
     let stale = doctree_db::stale_texts(db, 50).await?;
@@ -93,5 +105,10 @@ mod tests {
         );
         assert_eq!(to_tsquery("  ¿?  ").as_deref(), None);
         assert_eq!(to_tsquery("Ünïcode").as_deref(), Some("ünïcode:*"));
+        assert_eq!(
+            super::to_tsquery_any("Q3 budget, travel?").as_deref(),
+            Some("q3 | budget | travel")
+        );
+        assert_eq!(super::to_tsquery_any(" - "), None);
     }
 }

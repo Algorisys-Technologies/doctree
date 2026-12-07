@@ -8,6 +8,7 @@ import { route } from "./route";
 import { Sidebar } from "./Sidebar";
 import { MobileBar } from "./MobileBar";
 import { AiPanel } from "./ai/assist";
+import { AskPanel, canAsk, useAskShortcut } from "./ai/AskPanel";
 import { QuickFind, findOpen, openQuickFind, setFindOpen, useQuickFindShortcut } from "./QuickFind";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
@@ -115,6 +116,7 @@ export function App() {
   onCleanup(() => window.removeEventListener("hashchange", onHash));
 
   useQuickFindShortcut(openQuickFind);
+  useAskShortcut(() => (ws.state === "ready" ? (ws() ?? undefined) : undefined));
 
   const signOut = async (session: Session) => {
     await session.signOut();
@@ -160,6 +162,9 @@ export function App() {
                     <MobileBar ws={w} onFind={openQuickFind} />
                     <QuickFind ws={w} open={findOpen()} onOpenChange={setFindOpen} />
                     <AiPanel />
+                    <Show when={canAsk(w)}>
+                      <AskPanel ws={w} />
+                    </Show>
                     <Show when={w.status() === "unauthorized"}>
                       <div class="dt-banner">
                         Your session ended, so changes are saved on this device only.

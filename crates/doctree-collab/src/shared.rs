@@ -155,9 +155,23 @@ pub fn page_meta(
     }))
 }
 
-/// The guest's view, given the folder doc and their grants (page id → can write).
-/// The rows of a database doc: the keys of its `rows` map.
-/// The ids of a database's rows. Given one update alone (an empty `state`),
+/// Every page of a folder doc that is not in the trash: (id, name, kind).
+pub fn live_pages(
+    state: &[u8],
+    updates: &[Vec<u8>],
+) -> Result<Vec<(String, String, String)>, CollabError> {
+    let tree = read_tree(&load(state, updates)?);
+    let mut pages: Vec<(String, String, String)> = tree
+        .meta
+        .iter()
+        .filter(|(id, _)| !tree.path(id).iter().any(|p| tree.trash.contains(p)))
+        .map(|(id, (name, kind, _))| (id.clone(), name.clone(), kind.clone()))
+        .collect();
+    pages.sort();
+    Ok(pages)
+}
+
+/// The ids of a database's rows (the keys of its `rows` map). Given one update alone (an empty `state`),
 /// the rows that update adds: a new row is a new key in the root `rows` map,
 /// which needs nothing earlier to read.
 pub fn database_rows(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, CollabError> {
@@ -169,6 +183,7 @@ pub fn database_rows(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, C
         .unwrap_or_default())
 }
 
+/// The guest's view, given the folder doc and their grants (page id → can write).
 pub fn shared_view(
     state: &[u8],
     updates: &[Vec<u8>],
@@ -266,6 +281,16 @@ mod tests {
     fn grants_in_the_trash_or_on_missing_pages_give_nothing() {
         let view = shared_view(&folder(), &[], &grants(&[("b1", true), ("gone", true)])).unwrap();
         assert_eq!(view, SharedView::default());
+    }
+
+    #[test]
+    fn live_pages_leave_out_the_trash() {
+        let ids: Vec<String> = live_pages(&folder(), &[])
+            .unwrap()
+            .into_iter()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(ids, ["a", "a1", "secret", "space"]);
     }
 
     #[test]

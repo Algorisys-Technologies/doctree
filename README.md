@@ -4,7 +4,7 @@ A local-first workspace for pages, documents and databases. It runs on the
 web, the desktop and mobile.
 
 > **Status:** Phases 1 to 4 done (pages, sync and collaboration, databases,
-> search, publishing, templates, mobile); Phase 5 (AI) under way. See
+> search, publishing, templates, mobile); Phase 5 (AI) under way: writer actions and "Ask your workspace". See
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the phases.
 
 ## Stack
