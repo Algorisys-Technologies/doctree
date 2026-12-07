@@ -13,6 +13,7 @@ import { compareCells, isDateLike, matchesFilter, rowBodyId, type CellValue, typ
 import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
+import { ChecklistCell } from "./checklist";
 import { PersonCell } from "./people";
 import { ComputedText, RelationCell } from "./relation";
 import type { OpenDatabase } from "./useDatabase";
@@ -128,6 +129,17 @@ export function Grid(props: {
         );
       case "url":
         return <LinkText value={typeof value === "string" ? value : ""} />;
+      case "checklist":
+        return (
+          <ChecklistCell
+            field={f}
+            value={value}
+            readOnly={props.readOnly}
+            onChange={(v) => setCell(r.id, f.id, v)}
+            isOpen={pickerCell() === `${r.id}:${f.id}`}
+            onOpenChange={(o) => setPickerCell(o ? `${r.id}:${f.id}` : null)}
+          />
+        );
       case "person":
       case "createdBy":
       case "editedBy":

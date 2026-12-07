@@ -28,6 +28,7 @@ export const FIELD_TYPES = [
   "checkbox",
   "date",
   "url",
+  "checklist",
   "person",
   "relation",
   "rollup",
@@ -43,6 +44,20 @@ export type FieldType = (typeof FIELD_TYPES)[number];
 export const COMPUTED_TYPES: readonly FieldType[] = ["rollup", "formula", "createdTime", "editedTime", "createdBy", "editedBy"];
 /** Fields holding user ids. */
 export const isPersonLike = (type: FieldType) => type === "person" || type === "createdBy" || type === "editedBy";
+
+/** One checklist item, as a checklist cell stores it: "x:" (done) or "o:" (to do), then the text. */
+export interface ChecklistItem {
+  text: string;
+  done: boolean;
+}
+export const readChecklist = (v: CellValue): ChecklistItem[] =>
+  (Array.isArray(v) ? v : []).map((s) => ({ done: s.startsWith("x:"), text: /^[xo]:/.test(s) ? s.slice(2) : s }));
+export const writeChecklist = (items: ChecklistItem[]): string[] => items.map((i) => `${i.done ? "x" : "o"}:${i.text}`);
+/** The share of a checklist that is done, 0 to 1 (null when it has no items). */
+export function checklistProgress(v: CellValue): number | null {
+  const items = readChecklist(v);
+  return items.length ? items.filter((i) => i.done).length / items.length : null;
+}
 
 /** A user's name for showing and sorting people; the app knows the members. */
 export type PersonNames = (userId: string) => string;
@@ -626,6 +641,7 @@ function formulaValue(field: FieldInfo, value: CellValue, names?: PersonNames): 
   if (value === null) return null;
   if (isPersonLike(field.type)) return cellText(field, value, names) || null;
   if (field.type === "relation") return Array.isArray(value) ? value.length : 0;
+  if (field.type === "checklist") return checklistProgress(value);
   if (field.type === "select" || field.type === "multiSelect") return cellText(field, value) || null;
   if (Array.isArray(value)) return value.join(", ");
   return value;
@@ -736,6 +752,12 @@ export function readCell(field: FieldInfo, raw: unknown): CellValue {
       const ids = toOptionIds(field, raw);
       return ids.length ? ids : null;
     }
+    case "checklist":
+      return Array.isArray(raw)
+        ? raw.filter((x): x is string => typeof x === "string")
+        : typeof raw === "string" && raw.trim()
+          ? raw.split(/\n|, /).map((t) => `o:${t.trim()}`)
+          : [];
     case "person": {
       const ids = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
       return ids.filter((x): x is string => typeof x === "string" && x !== "");
@@ -775,6 +797,10 @@ export function cellText(field: FieldInfo, value: CellValue, names?: PersonNames
   }
   if (field.type === "checkbox") return value ? "Yes" : "No";
   if (field.type === "relation") return Array.isArray(value) ? `${value.length} linked` : "";
+  if (field.type === "checklist") {
+    const items = readChecklist(value);
+    return items.length ? `${items.filter((i) => i.done).length}/${items.length}` : "";
+  }
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "number") return String(Math.round(value * 1e6) / 1e6);
   return String(value);
@@ -794,6 +820,8 @@ export function compareCells(field: FieldInfo, a: CellValue, b: CellValue, names
       return Number(a === true) - Number(b === true);
     case "relation":
       return (Array.isArray(a) ? a.length : 0) - (Array.isArray(b) ? b.length : 0);
+    case "checklist":
+      return (checklistProgress(a) ?? 0) - (checklistProgress(b) ?? 0);
     case "person":
     case "createdBy":
     case "editedBy":
@@ -835,6 +863,8 @@ export function filterOps(type: FieldType): FilterOp[] {
       return ["is", "gt", "lt"];
     case "relation":
       return ["isNotEmpty", "isEmpty"];
+    case "checklist":
+      return ["checked", "unchecked", "isEmpty", "isNotEmpty"];
     case "rollup":
     case "formula":
       return ["is", "isNot", "contains", "gt", "lt", "isEmpty", "isNotEmpty"];
@@ -848,6 +878,11 @@ export function matchesFilter(field: FieldInfo, value: CellValue, filter: Filter
   const { op } = filter;
   if (op === "isEmpty") return isEmpty(value);
   if (op === "isNotEmpty") return !isEmpty(value);
+  if (field.type === "checklist" && (op === "checked" || op === "unchecked")) {
+    // Checked: every item done.
+    const done = checklistProgress(value) === 1;
+    return op === "checked" ? done : !done;
+  }
   if (op === "checked") return value === true;
   if (op === "unchecked") return value !== true;
   const target = filter.value;

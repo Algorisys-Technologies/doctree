@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { Database, Row, cellText, compareCells, matchesFilter, readCell, type CellContext } from "./database";
+import {
+  Database,
+  Row,
+  cellText,
+  checklistProgress,
+  compareCells,
+  matchesFilter,
+  readCell,
+  readChecklist,
+  writeChecklist,
+  type CellContext,
+} from "./database";
 
 const sync = (a: Y.Doc, b: Y.Doc) => {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
@@ -303,5 +314,32 @@ describe("people", () => {
     const fx = db.addField("Who", "formula");
     db.setFormula(fx, 'concat(prop("Owner"), " / ", prop("Created by"))');
     expect(cell(fx)).toBe("Cy, Bo / Ann");
+  });
+});
+
+describe("checklists", () => {
+  test("items, progress, sorting and filtering", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const list = db.addField("Steps", "checklist");
+    const f = db.field(list)!;
+    const v = writeChecklist([
+      { text: "Plan", done: true },
+      { text: "Do: it", done: false },
+    ]);
+    expect(readChecklist(readCell(f, v))).toEqual([
+      { text: "Plan", done: true },
+      { text: "Do: it", done: false },
+    ]);
+    expect(cellText(f, v)).toBe("1/2");
+    expect(checklistProgress(v)).toBe(0.5);
+    expect(compareCells(f, v, writeChecklist([{ text: "a", done: true }]))).toBeLessThan(0);
+    expect(matchesFilter(f, v, { fieldId: list, op: "checked" })).toBe(false);
+    expect(matchesFilter(f, writeChecklist([{ text: "a", done: true }]), { fieldId: list, op: "checked" })).toBe(true);
+    // Text from a text field becomes items to do.
+    expect(readChecklist(readCell(f, "milk\neggs"))).toEqual([
+      { text: "milk", done: false },
+      { text: "eggs", done: false },
+    ]);
   });
 });

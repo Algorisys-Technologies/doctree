@@ -141,7 +141,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
   (the row entry's `createdBy`, the row doc's `meta.editedBy`). Names come from
   the workspace's member list, cached for offline use. Guests cannot read that
   list, so they see people other than themselves as "Someone".
-- Not yet: checklist and media fields.
+- Checklist cells are lists of strings, "x:" (done) or "o:" (to do) and the
+  text. They show a progress bar; "is complete" filters for all done.
+- Not yet: media fields.
 
 ## Block editor (`packages/block-editor-*`)
 
@@ -336,8 +338,7 @@ One protocol, with no Redis dependency. Schema:
    by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
-   times, people, relations, rollups and formulas. To do: checklist and media
-   fields, and loading rows lazily for large databases.
+   times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

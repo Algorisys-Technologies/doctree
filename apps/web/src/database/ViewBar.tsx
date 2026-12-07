@@ -30,7 +30,19 @@ const OP_LABEL: Record<FilterOp, string> = {
 };
 
 const opLabel = (field: FieldInfo, op: FilterOp) =>
-  op === "gt" ? (isDateLike(field.type) ? "is after" : ">") : op === "lt" ? (isDateLike(field.type) ? "is before" : "<") : OP_LABEL[op];
+  field.type === "checklist" && (op === "checked" || op === "unchecked")
+    ? op === "checked"
+      ? "is complete"
+      : "is not complete"
+    : op === "gt"
+      ? isDateLike(field.type)
+        ? "is after"
+        : ">"
+      : op === "lt"
+        ? isDateLike(field.type)
+          ? "is before"
+          : "<"
+        : OP_LABEL[op];
 
 const needsValue = (op: FilterOp) => !["isEmpty", "isNotEmpty", "checked", "unchecked"].includes(op);
 
