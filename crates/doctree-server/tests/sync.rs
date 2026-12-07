@@ -1699,3 +1699,162 @@ async fn full_text_search_finds_pages_but_not_others_private_ones() {
             .is_empty()
     );
 }
+
+/// Send one update of `doc` (made by `edit`) over the socket and wait for the ack.
+async fn push(
+    ws: &mut Socket,
+    oid: Uuid,
+    kind: CollabKind,
+    doc: &yrs::Doc,
+    edit: impl FnOnce(&mut yrs::TransactionMut),
+) {
+    let update = {
+        let mut txn = doc.transact_mut();
+        edit(&mut txn);
+        txn.encode_update_v1()
+    };
+    send(
+        ws,
+        Frame::Update(Update {
+            oid: oid.as_bytes().to_vec(),
+            kind: kind as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Frame::Ack(_) = next_real(ws).await else {
+        panic!("expected ack")
+    };
+}
+
+#[tokio::test]
+async fn published_pages_are_public_until_unpublished_or_trashed() {
+    use yrs::{Map as _, MapPrelim, WriteTxn as _};
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    let page = Uuid::new_v4();
+
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        let pages = txn.get_or_insert_map("pages");
+        pages.insert(
+            txn,
+            page.to_string(),
+            MapPrelim::from([
+                ("name".to_owned(), yrs::Any::from("Launch notes")),
+                ("kind".to_owned(), yrs::Any::from("document")),
+                ("icon".to_owned(), yrs::Any::from("🚀")),
+            ]),
+        );
+    })
+    .await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    write_paragraph(&mut a, page, &doc, "We ship on Friday.").await;
+
+    let publish = format!("/api/workspaces/{workspace}/pages/{page}/publish");
+    let (status, body) = server
+        .call("POST", &publish, Some(token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let slug = body["slug"].as_str().unwrap().to_owned();
+    // Publishing again keeps the link.
+    let (_, again) = server
+        .call("POST", &publish, Some(token), Value::Null)
+        .await;
+    assert_eq!(again["slug"], slug.as_str());
+
+    // Anyone can read it, with no account: the content as it is now.
+    let public = format!("/api/public/{slug}");
+    let (status, body) = server.call("GET", &public, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["name"].as_str(), body["icon"].as_str()),
+        (Some("Launch notes"), Some("🚀"))
+    );
+    assert_eq!(
+        body["doc"]["content"][0]["content"][0]["text"],
+        "We ship on Friday."
+    );
+    let (status, _) = server
+        .call("GET", "/api/public/nope", None, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A picture the page does not show is not served.
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{public}/files/{}", Uuid::new_v4()),
+            None,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/published"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(list[0]["slug"], slug.as_str());
+
+    // In the trash, it is not shown; restored, it is again.
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        txn.get_or_insert_map("trash").insert(
+            txn,
+            page.to_string(),
+            MapPrelim::from([("deletedAt".to_owned(), yrs::Any::from(1.0))]),
+        );
+    })
+    .await;
+    assert_eq!(
+        server.call("GET", &public, None, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        txn.get_or_insert_map("trash")
+            .remove(txn, &page.to_string());
+    })
+    .await;
+    assert_eq!(
+        server.call("GET", &public, None, Value::Null).await.0,
+        StatusCode::OK
+    );
+
+    // Unpublished, the link stops working.
+    let (status, _) = server
+        .call("DELETE", &publish, Some(token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        server.call("GET", &public, None, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // And nobody else's page can be published from here.
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!(
+                "/api/workspaces/{workspace}/pages/{}/publish",
+                Uuid::new_v4()
+            ),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

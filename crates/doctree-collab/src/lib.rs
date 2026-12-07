@@ -8,7 +8,8 @@ mod awareness;
 mod shared;
 mod text;
 pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
-pub use shared::{SharedPage, SharedView, database_rows, shared_view};
+pub use shared::{PageMeta, SharedPage, SharedView, database_rows, page_meta, shared_view};
+pub use text::page_json;
 pub use text::plain_text;
 
 use yrs::updates::decoder::Decode;

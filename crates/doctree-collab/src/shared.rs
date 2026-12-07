@@ -126,6 +126,35 @@ impl Tree {
     }
 }
 
+/// What the folder says about one page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageMeta {
+    pub name: String,
+    pub kind: String,
+    pub icon: String,
+    /// The page, or a page above it, is in the trash.
+    pub trashed: bool,
+}
+
+/// A page's name, kind and icon from a folder doc; `None` if it is not there.
+pub fn page_meta(
+    state: &[u8],
+    updates: &[Vec<u8>],
+    id: &str,
+) -> Result<Option<PageMeta>, CollabError> {
+    let tree = read_tree(&load(state, updates)?);
+    let Some((name, kind, icon)) = tree.meta.get(id).cloned() else {
+        return Ok(None);
+    };
+    let trashed = tree.path(id).iter().any(|p| tree.trash.contains(p));
+    Ok(Some(PageMeta {
+        name,
+        kind,
+        icon,
+        trashed,
+    }))
+}
+
 /// The guest's view, given the folder doc and their grants (page id → can write).
 /// The rows of a database doc: the keys of its `rows` map.
 pub fn database_rows(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, CollabError> {

@@ -914,3 +914,60 @@ pub async fn search(
     .fetch_all(pool)
     .await
 }
+
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
+pub struct Published {
+    pub oid: Uuid,
+    pub workspace_id: Uuid,
+    pub slug: String,
+    pub published_by: Uuid,
+}
+
+/// Publish a page under `slug`, or keep the slug it already has. Returns the slug in use.
+pub async fn publish(
+    pool: &PgPool,
+    oid: Uuid,
+    workspace: Uuid,
+    slug: &str,
+    by: Uuid,
+) -> sqlx::Result<String> {
+    let (slug,): (String,) = sqlx::query_as(
+        "INSERT INTO published_page (oid, workspace_id, slug, published_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (oid) DO UPDATE SET oid = EXCLUDED.oid
+         RETURNING slug",
+    )
+    .bind(oid)
+    .bind(workspace)
+    .bind(slug)
+    .bind(by)
+    .fetch_one(pool)
+    .await?;
+    Ok(slug)
+}
+
+pub async fn unpublish(pool: &PgPool, oid: Uuid, workspace: Uuid) -> sqlx::Result<bool> {
+    let done = sqlx::query("DELETE FROM published_page WHERE oid = $1 AND workspace_id = $2")
+        .bind(oid)
+        .bind(workspace)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+pub async fn published_by_slug(pool: &PgPool, slug: &str) -> sqlx::Result<Option<Published>> {
+    sqlx::query_as(
+        "SELECT oid, workspace_id, slug, published_by FROM published_page WHERE slug = $1",
+    )
+    .bind(slug)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn published_in(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Published>> {
+    sqlx::query_as(
+        "SELECT oid, workspace_id, slug, published_by FROM published_page WHERE workspace_id = $1",
+    )
+    .bind(workspace)
+    .fetch_all(pool)
+    .await
+}

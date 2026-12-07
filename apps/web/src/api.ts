@@ -323,6 +323,24 @@ export class Session {
     return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/access?${q}`, { method: "DELETE" });
   }
 
+  /** Publish a page to the web (or get its link again): returns its public slug. */
+  publish(workspaceId: string, pageId: string) {
+    return this.authed<{ slug: string }>(`/api/workspaces/${workspaceId}/pages/${pageId}/publish`, { method: "POST" });
+  }
+
+  unpublish(workspaceId: string, pageId: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/publish`, { method: "DELETE" });
+  }
+
+  published(workspaceId: string) {
+    return this.authed<Array<{ oid: string; slug: string }>>(`/api/workspaces/${workspaceId}/published`);
+  }
+
+  /** The link anyone can open to read a published page. */
+  publicLink(slug: string) {
+    return `${this.server}/#/pub/${slug}`;
+  }
+
   /** Pages whose text matches, best first; in each snippet matches are between \u0002 and \u0003. */
   search(workspaceId: string, q: string, signal?: AbortSignal) {
     return this.authed<{ hits: Array<{ oid: string; snippet: string }> }>(

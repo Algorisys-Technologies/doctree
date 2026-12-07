@@ -1,7 +1,9 @@
-//! The plain text of a page, for full-text search.
+//! A page's content read out of its doc: plain text for search, and
+//! ProseMirror JSON for published pages.
 
+use serde_json::{Map, Value, json};
 use yrs::types::text::YChange;
-use yrs::{Out, ReadTxn, Text, Transact, XmlFragment, XmlOut, XmlTextRef};
+use yrs::{Out, ReadTxn, Text, Transact, Xml, XmlElementRef, XmlFragment, XmlOut, XmlTextRef};
 
 use crate::{CollabError, load};
 
@@ -49,6 +51,83 @@ pub fn plain_text(state: &[u8]) -> Result<String, CollabError> {
     Ok(out)
 }
 
+/// A page doc's content as a ProseMirror document (`{"type": "doc", "content": […]}`),
+/// as y-prosemirror lays it out: elements are nodes with their attributes,
+/// and text formatting attributes are marks. Only what is there now: no history.
+pub fn page_json(state: &[u8], updates: &[Vec<u8>]) -> Result<Value, CollabError> {
+    let doc = load(state, updates)?;
+    let txn = doc.transact();
+    let mut content = Vec::new();
+    if let Some(fragment) = txn.get_xml_fragment("content") {
+        for child in fragment.children(&txn) {
+            content.extend(node_json(child, &txn));
+        }
+    }
+    Ok(json!({ "type": "doc", "content": content }))
+}
+
+fn node_json<T: ReadTxn>(node: XmlOut, txn: &T) -> Vec<Value> {
+    match node {
+        XmlOut::Element(el) => vec![element_json(&el, txn)],
+        XmlOut::Text(t) => text_json(&t, txn),
+        XmlOut::Fragment(_) => vec![],
+    }
+}
+
+fn element_json<T: ReadTxn>(el: &XmlElementRef, txn: &T) -> Value {
+    let mut attrs = Map::new();
+    for (key, value) in el.attributes(txn) {
+        if let Out::Any(any) = value {
+            attrs.insert(
+                key.to_owned(),
+                serde_json::to_value(&any).unwrap_or(Value::Null),
+            );
+        }
+    }
+    let content: Vec<Value> = el.children(txn).flat_map(|c| node_json(c, txn)).collect();
+    let mut node = Map::new();
+    node.insert("type".into(), Value::String(el.tag().to_string()));
+    if !attrs.is_empty() {
+        node.insert("attrs".into(), Value::Object(attrs));
+    }
+    if !content.is_empty() {
+        node.insert("content".into(), Value::Array(content));
+    }
+    Value::Object(node)
+}
+
+fn text_json<T: ReadTxn>(text: &XmlTextRef, txn: &T) -> Vec<Value> {
+    let mut out = Vec::new();
+    for run in text.diff(txn, YChange::identity) {
+        let Out::Any(yrs::Any::String(s)) = run.insert else {
+            continue;
+        };
+        if s.is_empty() {
+            continue;
+        }
+        let mut node = json!({ "type": "text", "text": s.to_string() });
+        let marks: Vec<Value> = run
+            .attributes
+            .iter()
+            .flat_map(|a| a.iter())
+            .filter(|(_, v)| !matches!(v, yrs::Any::Null | yrs::Any::Undefined))
+            .map(|(name, v)| {
+                // y-prosemirror names a repeated mark "name--hash".
+                let name = name.split("--").next().unwrap_or(name);
+                match serde_json::to_value(v) {
+                    Ok(Value::Object(a)) if !a.is_empty() => json!({ "type": name, "attrs": a }),
+                    _ => json!({ "type": name }),
+                }
+            })
+            .collect();
+        if !marks.is_empty() {
+            node["marks"] = Value::Array(marks);
+        }
+        out.push(node);
+    }
+    out
+}
+
 fn push_text<T: ReadTxn>(line: &mut String, text: &XmlTextRef, txn: &T) {
     for run in text.diff(txn, YChange::identity) {
         if let Out::Any(yrs::Any::String(s)) = run.insert {
@@ -82,5 +161,41 @@ mod tests {
             .encode_state_as_update_v1(&StateVector::default());
         assert_eq!(plain_text(&state).unwrap(), "Trip plans\nPack light.");
         assert_eq!(plain_text(&[]).unwrap(), "");
+    }
+
+    #[test]
+    fn page_json_is_prosemirror_shaped() {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        {
+            let mut txn = doc.transact_mut();
+            let h = content.push_back(&mut txn, XmlElementPrelim::empty("heading"));
+            h.insert_attribute(&mut txn, "level", Any::from(2));
+            let t = h.push_back(&mut txn, XmlTextPrelim::new("Hi "));
+            let link = Attrs::from([(
+                "link".into(),
+                Any::from(std::collections::HashMap::from([(
+                    "href".to_owned(),
+                    Any::from("https://a.test"),
+                )])),
+            )]);
+            t.insert_with_attributes(&mut txn, 3, "there", link);
+            t.insert(&mut txn, 0, "removed");
+            t.remove_range(&mut txn, 0, 7);
+            content.push_back(&mut txn, XmlElementPrelim::empty("divider"));
+        }
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert_eq!(
+            page_json(&state, &[]).unwrap(),
+            json!({"type": "doc", "content": [
+                {"type": "heading", "attrs": {"level": 2}, "content": [
+                    {"type": "text", "text": "Hi "},
+                    {"type": "text", "text": "there", "marks": [{"type": "link", "attrs": {"href": "https://a.test"}}]},
+                ]},
+                {"type": "divider"},
+            ]})
+        );
     }
 }

@@ -301,7 +301,10 @@ One protocol, with no Redis dependency. Schema:
   - `POST /api/workspaces/{id}/files` and `GET /api/workspaces/{id}/files/{file}`:
     see Files below.
   - Search: `GET /api/workspaces/{id}/search?q=`.
-  - Later: `/publish/*`, `/ai/*`.
+  - Publish: `POST|DELETE /api/workspaces/{id}/pages/{page}/publish`,
+    `GET /api/workspaces/{id}/published`, and for anyone
+    `GET /api/public/{slug}` and `GET /api/public/{slug}/files/{file}`.
+  - Later: `/ai/*`.
 - **Files:**
   - Bytes go through the server into an `object_store` backend: `DOCTREE_FILES_DIR`
     by default, S3 when `DOCTREE_S3_BUCKET` is set. Only members of the owning
@@ -339,7 +342,7 @@ One protocol, with no Redis dependency. Schema:
   so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
   `page_grant`, `collab(oid, workspace_id, kind, state, state_vector, compacted_seq)`,
-  `collab_update`, `email_token`, `file_object`. `collab_text` (search). Later: pgvector embeddings and `published_page`.
+  `collab_update`, `email_token`, `file_object`. `collab_text` (search), `published_page`. Later: pgvector embeddings.
 - **Search:** after each compaction pass, the compactor writes the plain text
   of page docs that changed (and of any never indexed) to `collab_text`, which
   keeps a `tsvector` ('simple' configuration: no stemming, any language).
@@ -369,6 +372,21 @@ One protocol, with no Redis dependency. Schema:
   paths to pictures picked along with the files, are stored like pasted ones;
   others keep their web address.
 
+## Publishing
+
+- A member publishes a page of text from its ⋮ menu and gets a link,
+  `<server>/#/pub/<slug>`, with a random 128-bit slug. Publishing again keeps
+  the link; "Stop publishing" ends it.
+- The server answers the public link with the page's name, icon and content
+  as ProseMirror JSON, read from the doc as it is now. It never sends the Yjs
+  state, which could hold deleted text.
+- The link stops working when the page is unpublished, deleted, or in the
+  trash, when the publisher leaves the workspace, and when the page is
+  private to someone other than the publisher. Pictures are served only if
+  the page shows them. Reads are rate-limited per page.
+- The web app opens `#/pub/` links in a read-only view with no sign-in.
+  Inline databases are not published and show a note in their place.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -386,6 +404,7 @@ One protocol, with no Redis dependency. Schema:
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
-   titles and where they are, and full-text search; Markdown export and import.
-   To do: Tauri iOS/Android builds and a mobile layout, publish, templates.
+   titles and where they are, and full-text search; Markdown export and import;
+   publishing pages to the web. To do: Tauri iOS/Android builds and a mobile
+   layout, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

@@ -1,5 +1,14 @@
-import { Show, createSignal } from "solid-js";
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, toast } from "@algorisys/zen-ui-solid";
+import { Show, createResource, createSignal } from "solid-js";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Icon,
+  toast,
+} from "@algorisys/zen-ui-solid";
 import { download, fileName, pageMarkdown } from "./markdown";
 import { PageShareDialog } from "./PageShareDialog";
 import { useFolderVersion } from "./reactive";
@@ -19,6 +28,41 @@ export function PageHeader(props: {
   const version = useFolderVersion(props.ws.folder);
   // Private pages are mine alone: they cannot be shared with guests (move them to a space first).
   const isPrivate = () => (version(), props.ws.folder.isPrivate(props.pageId));
+  // Publishing: for members of a cloud workspace, on pages of text that are not private.
+  const canPublish = () => !!props.ws.session && !isGuest && !isPrivate() && props.ws.folder.meta(props.pageId)?.kind === "document";
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [slug, { mutate: setSlug }] = createResource(
+    () => menuOpen() && canPublish(),
+    async () => (await props.ws.session!.published(props.ws.id)).find((p) => p.oid === props.pageId)?.slug ?? null,
+  );
+  const copyLink = async (s: string) => {
+    const link = props.ws.session!.publicLink(s);
+    try {
+      await navigator.clipboard.writeText(link);
+      toast.success("Public link copied.");
+    } catch {
+      toast(link);
+    }
+  };
+  const publish = async () => {
+    try {
+      const { slug: s } = await props.ws.session!.publish(props.ws.id, props.pageId);
+      setSlug(s);
+      await copyLink(s);
+    } catch (e) {
+      toast.error(`Could not publish: ${(e as Error).message}`);
+    }
+  };
+  const unpublish = async () => {
+    try {
+      await props.ws.session!.unpublish(props.ws.id, props.pageId);
+      setSlug(null);
+      toast.success("The page is no longer on the web.");
+    } catch (e) {
+      toast.error(`Could not stop publishing: ${(e as Error).message}`);
+    }
+  };
+
   const exportPage = async () => {
     try {
       download(fileName(props.name, "md"), await pageMarkdown(props.ws, props.pageId));
@@ -50,7 +94,7 @@ export function PageHeader(props: {
             onOpenChange={setSharing}
           />
         </Show>
-        <DropdownMenu>
+        <DropdownMenu open={menuOpen()} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger class="dt-icon-btn" aria-label="More page actions" title="More">
             <Icon name="more-vertical" size={16} />
           </DropdownMenuTrigger>
@@ -58,6 +102,28 @@ export function PageHeader(props: {
             <DropdownMenuItem onSelect={() => void exportPage()}>
               <Icon name="download" size={14} /> Export as Markdown
             </DropdownMenuItem>
+            <Show when={canPublish()}>
+              <DropdownMenuSeparator />
+              <Show
+                when={slug()}
+                fallback={
+                  <DropdownMenuItem disabled={slug.loading} onSelect={() => void publish()}>
+                    <Icon name="external-link" size={14} /> Publish to the web
+                  </DropdownMenuItem>
+                }
+              >
+                {(s) => (
+                  <>
+                    <DropdownMenuItem onSelect={() => void copyLink(s())}>
+                      <Icon name="external-link" size={14} /> Copy public link
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => void unpublish()}>
+                      <Icon name="x" size={14} /> Stop publishing
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </Show>
+            </Show>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
