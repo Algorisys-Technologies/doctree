@@ -91,6 +91,23 @@ Field types, in order: text, number, select, multi-select, checkbox, date,
 url, checklist, created/updated time, created/updated by, person, relation,
 rollup, formula, media. Relation and rollup are computed when read.
 
+What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
+- Field types text, number, select, multi-select, checkbox, date and link.
+  One field is primary (the row's title); it cannot be deleted or retyped.
+- Cells are never rewritten when a field's type changes. They are read through
+  the current type (`readCell`): "12" reads as a number, text that names an
+  option reads as that option, and changing the type back shows the old value.
+  Select choices are kept whatever the type.
+- Views are grids with a manual row order, a field order, hidden fields, and
+  typed sorts and filters (`Sort`, `Filter`) that everyone sees. Orders merge:
+  rows and fields added concurrently appear after the stored order.
+- The database doc of a database page has the page's id. Deleting the page for
+  good deletes its row docs too; deleting rows deletes their docs.
+- The grid is zen-ui's `DataTable`. Every row doc is opened while the database
+  is shown; lazy loading and `row_cell` come with large databases.
+- Not yet: board and calendar views, row pages, the other field types, and
+  sharing databases with guests (the server lets guests open documents only).
+
 ## Block editor (`packages/block-editor-*`)
 
 It is designed to be reusable and to move into zen-ui later. Rules:
@@ -282,9 +299,10 @@ One protocol, with no Redis dependency. Schema:
    cursors, server-side deletion, rate limits, profiles, image uploads, guests
    with per-page sharing. Tabs share one connection. Password reset is covered
    by magic links. Known gap: the "Private" space is visible to all members.
-3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
-   editors, filters, sorts and groups, then board, calendar, row pages, and
-   inline databases in documents. Then relation, rollup and formula.
+3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
+   their cell editors, sorts and filters, several views. To do: groups, board,
+   calendar, row pages, inline databases in documents, guests on databases,
+   then relation, rollup and formula.
 4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
    (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.

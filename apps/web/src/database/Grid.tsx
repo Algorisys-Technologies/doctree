@@ -1,0 +1,279 @@
+import { Show, createMemo, createSignal, on, untrack } from "solid-js";
+import {
+  ContextMenuItem,
+  DataTable,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  Icon,
+  type DataTableProps,
+} from "@algorisys/zen-ui-solid";
+import { compareCells, matchesFilter, readCell, type CellValue, type FieldInfo } from "@doctree/model";
+import type { Workspace } from "../workspace";
+import { CheckboxCell, DateCell, LinkText, OptionCell, formatDate } from "./cells";
+import { FieldMenu } from "./FieldMenu";
+import type { OpenDatabase } from "./useDatabase";
+
+interface GridRow {
+  id: string;
+  cells: Record<string, CellValue>;
+}
+type Column = DataTableProps<GridRow>["columns"][number];
+
+const ADD_FIELD = "__add_field";
+const ROW_MENU = "__row_menu";
+
+/** The rows of a view, filtered and sorted as the view says. */
+export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]): GridRow[] {
+  const { db } = open;
+  const all = db.fieldOrder(viewId).map((id) => db.field(id)!);
+  const byId = new Map(all.map((f) => [f.id, f]));
+  // Filters and sorts may use hidden fields too.
+  const needed = new Map([...fields, ...all].map((f) => [f.id, f]));
+  let rows = db.rowOrder(viewId).map((id) => {
+    const row = open.row(id);
+    const cells: Record<string, CellValue> = {};
+    for (const f of needed.values()) cells[f.id] = readCell(f, row?.raw(f.id));
+    return { id, cells };
+  });
+  const filters = db.filters(viewId);
+  if (filters.length)
+    rows = rows.filter((r) => filters.every((flt) => matchesFilter(byId.get(flt.fieldId)!, r.cells[flt.fieldId] ?? null, flt)));
+  const sorts = db.sorts(viewId);
+  if (sorts.length) {
+    rows = rows
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => {
+        for (const s of sorts) {
+          const f = byId.get(s.fieldId)!;
+          const x = a.r.cells[s.fieldId] ?? null;
+          const y = b.r.cells[s.fieldId] ?? null;
+          let c = compareCells(f, x, y);
+          // Empty cells stay last whichever the direction.
+          const ex = x === null || x === "";
+          const ey = y === null || y === "";
+          if (s.desc && !(ex || ey)) c = -c;
+          if (c) return c;
+        }
+        return a.i - b.i;
+      })
+      .map(({ r }) => r);
+  }
+  return rows;
+}
+
+export function Grid(props: { ws: Workspace; open: OpenDatabase; viewId: string; readOnly: boolean; onFilter(fieldId: string): void }) {
+  const db = props.open.db;
+  const version = props.open.version;
+
+  const fields = createMemo(() => (version(), db.visibleFields(props.viewId)), undefined, {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
+  const fieldMap = createMemo(() => new Map(fields().map((f) => [f.id, f])));
+  // Columns are rebuilt only when fields come, go, move or change type: a
+  // rename or a new option must not remount the headers (and close their menus).
+  const shape = createMemo(() =>
+    fields()
+      .map((f) => `${f.id}:${f.type}`)
+      .join(","),
+  );
+  const rows = createMemo(() => {
+    version();
+    return viewRows(props.open, props.viewId, fields());
+  });
+  // Dragging rows changes the manual order, which only shows unsorted and unfiltered.
+  const canReorder = () => (version(), !props.readOnly && db.sorts(props.viewId).length === 0 && db.filters(props.viewId).length === 0);
+
+  // Which header menu and which option picker are open, by id: survives remounts.
+  const [menuField, setMenuField] = createSignal<string | null>(null);
+  const [pickerCell, setPickerCell] = createSignal<string | null>(null);
+
+  const setCell = (rowId: string, fieldId: string, value: CellValue) => props.open.row(rowId)?.set(fieldId, value);
+
+  const render = (f: FieldInfo, r: GridRow) => {
+    const value = r.cells[f.id] ?? null;
+    const label = `${f.name || "Untitled"}`;
+    switch (f.type) {
+      case "checkbox":
+        return <CheckboxCell value={value} readOnly={props.readOnly} label={label} onChange={(v) => setCell(r.id, f.id, v)} />;
+      case "date":
+        return <DateCell value={value} readOnly={props.readOnly} label={label} onChange={(v) => setCell(r.id, f.id, v)} />;
+      case "select":
+      case "multiSelect":
+        return (
+          <OptionCell
+            db={db}
+            field={f}
+            value={value}
+            readOnly={props.readOnly}
+            onChange={(v) => setCell(r.id, f.id, v)}
+            open={pickerCell() === `${r.id}:${f.id}`}
+            onOpenChange={(o) => setPickerCell(o ? `${r.id}:${f.id}` : null)}
+          />
+        );
+      case "url":
+        return <LinkText value={typeof value === "string" ? value : ""} />;
+      case "number":
+        return <span class="dt-num dt-cell-fill">{value === null ? "" : (value as number).toLocaleString()}</span>;
+      default:
+        return (
+          <span classList={{ "dt-cell-text": true, "dt-cell-fill": true, "dt-cell-primary": f.primary }}>
+            {f.primary && value === null ? <span class="dt-muted">Untitled</span> : String(value ?? "")}
+          </span>
+        );
+    }
+  };
+
+  const columns = createMemo<Column[]>(
+    on(shape, () => {
+      const cols: Column[] = untrack(fields).map((f) => ({
+        id: f.id,
+        accessorFn: (r: GridRow) => {
+          const v = r.cells[f.id] ?? null;
+          return f.type === "date" ? formatDate(v) : v;
+        },
+        header: () => (
+          <Show when={fieldMap().get(f.id)}>
+            {(live) => (
+              <FieldMenu
+                db={db}
+                viewId={props.viewId}
+                field={live()}
+                readOnly={props.readOnly}
+                onFilter={props.onFilter}
+                open={menuField() === f.id}
+                onOpenChange={(o) => setMenuField(o ? f.id : null)}
+              />
+            )}
+          </Show>
+        ),
+        cell: (ctx: { row: { original: GridRow } }) => <>{render(fieldMap().get(f.id) ?? f, ctx.row.original)}</>,
+        size: db.width(props.viewId, f.id) ?? (f.primary ? 260 : 170),
+        enableSorting: false,
+        meta:
+          f.type === "text" || f.type === "url" || f.type === "number"
+            ? {
+                editable: !props.readOnly,
+                editVariant: f.type === "number" ? "number" : "text",
+              }
+            : undefined,
+      }));
+      if (!props.readOnly) {
+        // Row actions. (The right-click menu also has them, but zen-ui's DataTable
+        // offers it only while rows cannot be dragged.)
+        cols.unshift({
+          id: ROW_MENU,
+          header: () => null,
+          cell: (ctx: { row: { original: GridRow } }) => (
+            <DropdownMenu>
+              <DropdownMenuTrigger class="dt-icon-btn dt-row-menu" aria-label="Row actions">
+                <Icon name="more-vertical" size={14} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, ctx.row.original.id)}>
+                  Insert a row below
+                </DropdownMenuItem>
+                <DropdownMenuItem class="dt-danger" onSelect={() => deleteRows([ctx.row.original.id])}>
+                  Delete row
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ),
+          size: 36,
+          enableSorting: false,
+        });
+        cols.push({
+          id: ADD_FIELD,
+          header: () => (
+            <button type="button" class="dt-icon-btn" aria-label="Add a field" onClick={() => db.addField("", "text")}>
+              <Icon name="plus" size={14} />
+            </button>
+          ),
+          cell: () => null,
+          size: 44,
+          enableSorting: false,
+        });
+      }
+      return cols;
+    }),
+  );
+
+  const onCellEdit = (edit: { rowId: string; columnId: string; value: unknown }) => {
+    const f = db.field(edit.columnId);
+    if (!f) return;
+    if (f.type === "number") {
+      const raw = edit.value;
+      const n =
+        typeof raw === "number" ? raw : raw === "" || raw === null || raw === undefined ? NaN : Number(String(raw).replace(/[, ]/g, ""));
+      setCell(edit.rowId, f.id, Number.isFinite(n) ? n : null);
+    } else {
+      setCell(edit.rowId, f.id, String(edit.value ?? ""));
+    }
+  };
+
+  const deleteRows = (ids: string[]) => {
+    const gone = db.deleteRows(ids);
+    void props.ws.deleteDocs(gone);
+  };
+
+  /** Which row moved, from the order before and after one drag. */
+  const onRowOrderChange = (ids: string[]) => {
+    const before = rows().map((r) => r.id);
+    const i = ids.findIndex((id, k) => id !== before[k]);
+    if (i < 0) return;
+    const movedUp = before.indexOf(ids[i]!) > i;
+    const moved = movedUp ? ids[i]! : before[i]!;
+    db.moveRow(props.viewId, moved, ids.indexOf(moved));
+  };
+
+  return (
+    <div class="dt-grid">
+      {/* DataTable reads which columns are editable when it mounts: remount when fields change shape. */}
+      <Show when={shape()} keyed>
+        {(_) => (
+          <DataTable<GridRow>
+            data={rows()}
+            columns={columns()}
+            getRowId={(r) => r.id}
+            enableColumnResizing
+            enableColumnOrdering={!props.readOnly}
+            onColumnOrderChange={(order) =>
+              db.setFieldOrder(
+                props.viewId,
+                order.filter((id) => id !== ADD_FIELD && id !== ROW_MENU),
+              )
+            }
+            enableRowOrdering={canReorder()}
+            onRowOrderChange={onRowOrderChange}
+            enableCellNavigation
+            onCellEdit={onCellEdit}
+            onCellsEdit={(edits) => db.doc.transact(() => edits.forEach(onCellEdit))}
+            enableColumnSeparators
+            headerVariant="plain"
+            emptyMessage={db.filters(props.viewId).length ? "No rows match the filters." : "No rows yet."}
+            contextMenu={
+              props.readOnly
+                ? undefined
+                : ({ row, selection }) => (
+                    <>
+                      <ContextMenuItem onSelect={() => db.addRow(props.ws.userId, props.viewId, row.original.id)}>
+                        Insert a row below
+                      </ContextMenuItem>
+                      <ContextMenuItem variant="destructive" onSelect={() => deleteRows(selection.map((r) => r.original.id))}>
+                        {selection.length > 1 ? `Delete ${selection.length} rows` : "Delete row"}
+                      </ContextMenuItem>
+                    </>
+                  )
+            }
+          />
+        )}
+      </Show>
+      <Show when={!props.readOnly}>
+        <button type="button" class="dt-new-row" onClick={() => db.addRow(props.ws.userId, props.viewId)}>
+          <Icon name="plus" size={14} /> New row
+        </button>
+      </Show>
+    </div>
+  );
+}

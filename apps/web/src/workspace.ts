@@ -1,4 +1,4 @@
-import { CollabKind, Folder } from "@doctree/model";
+import { CollabKind, Database, Folder } from "@doctree/model";
 import { LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
@@ -31,8 +31,15 @@ export interface Workspace {
   session?: Session;
   /** Open a page's document. The caller destroys it when done. */
   openPage(pageId: string): PageHandle;
-  /** Delete a page and its subtree for good, documents included. */
+  /**
+   * Open any other doc of this workspace (a database, a row), synced like a page.
+   * `ready` waits for the server's copy when this device has none.
+   */
+  openCollab(oid: string, kind: CollabKind): PageHandle;
+  /** Delete a page and its subtree for good, documents (and database rows) included. */
   deleteForever(pageId: string): Promise<void>;
+  /** Delete docs for good, here and on the server: e.g. the rows deleted from a database. */
+  deleteDocs(oids: string[]): Promise<void>;
   /** Uploads and stored images for the editor. */
   files: FileHandler;
   /** Re-announce our name and colour to people on the pages we have open. */
@@ -76,6 +83,23 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     });
   }
 
+  const openLocal = (oid: string): PageHandle => {
+    const p = openDoc(store, oid);
+    let unshare: (() => void) | undefined;
+    const ready = p.ready.then(() => {
+      unshare = tabs?.attach(oid, p.doc);
+    });
+    return {
+      doc: p.doc,
+      ready,
+      async destroy() {
+        await ready.catch(() => {});
+        unshare?.();
+        await p.destroy();
+      },
+    };
+  };
+
   return {
     id: workspaceId,
     name: "On this device",
@@ -85,25 +109,14 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     role: "local",
     canEdit: () => true,
     files: fileHandler(workspaceId),
-    openPage(pageId) {
-      const p = openDoc(store, pageId);
-      let unshare: (() => void) | undefined;
-      const ready = p.ready.then(() => {
-        unshare = tabs?.attach(pageId, p.doc);
-      });
-      return {
-        doc: p.doc,
-        ready,
-        async destroy() {
-          await ready.catch(() => {});
-          unshare?.();
-          await p.destroy();
-        },
-      };
-    },
+    openPage: (pageId) => openLocal(pageId),
+    openCollab: (oid) => openLocal(oid),
     async deleteForever(pageId) {
-      const ids = folder.removeForever(pageId);
+      const ids = await removePages(folder, pageId, openLocal);
       await Promise.all(ids.map((id) => store.remove(id)));
+    },
+    async deleteDocs(oids) {
+      await Promise.all(oids.map((id) => store.remove(id)));
     },
     async close() {
       unshareFolder?.();
@@ -114,6 +127,24 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
 }
 
 const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Remove pages from the folder for good, and list every doc that goes with
+ * them: the pages' own docs, and the rows of any database among them.
+ */
+async function removePages(folder: Folder, pageId: string, open: (oid: string, kind: CollabKind) => PageHandle): Promise<string[]> {
+  const pages = folder.subtree(pageId);
+  const rows: string[] = [];
+  for (const id of pages) {
+    if (folder.meta(id)?.kind !== "database") continue;
+    const h = open(id, CollabKind.Database);
+    await h.ready;
+    rows.push(...new Database(h.doc).rowIds());
+    await h.destroy();
+  }
+  folder.removeForever(pageId);
+  return [...pages, ...rows];
+}
 
 /** What the leader tab tells the others. */
 type AppMessage =
@@ -421,7 +452,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   }
   if (sync) void addWelcome();
 
-  return {
+  const ws: Workspace = {
     id: workspaceId,
     name: session.workspaces.find((w) => w.id === workspaceId)?.name ?? "Workspace",
     folder,
@@ -456,6 +487,27 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         },
       };
     },
+    openCollab(oid, kind) {
+      const e = acquire(oid, kind);
+      let done = false;
+      const ready = (async () => {
+        await e.loaded;
+        // Nothing on this device yet: wait for the server rather than show an empty doc.
+        if (Y.encodeStateVector(e.doc).length <= 1) {
+          await Promise.race([e.synced, timeout(status() === "online" ? 5000 : 1500)]);
+        }
+      })();
+      return {
+        doc: e.doc,
+        ready,
+        async destroy() {
+          if (done) return;
+          done = true;
+          release(oid, e);
+          await ready.catch(() => {});
+        },
+      };
+    },
     files: fileHandler(workspaceId, {
       upload: (file) => session.uploadFile(workspaceId, file),
       download: (id) => session.downloadFile(workspaceId, id),
@@ -464,7 +516,9 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       for (const e of docs.values()) if (e.visible > 0) showCursor(e);
     },
     async deleteForever(pageId) {
-      const ids = folder.removeForever(pageId);
+      await ws.deleteDocs(await removePages(folder, pageId, (oid, kind) => ws.openCollab(oid, kind)));
+    },
+    async deleteDocs(ids) {
       await Promise.all(ids.map((id) => store.remove(id)));
       for (const id of ids) dirty?.delete(id); // nothing left to send
       tell({ deleted: ids });
@@ -489,4 +543,5 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       leadership.release();
     },
   };
+  return ws;
 }

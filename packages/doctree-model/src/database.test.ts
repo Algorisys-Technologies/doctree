@@ -1,0 +1,165 @@
+import { describe, expect, test } from "bun:test";
+import * as Y from "yjs";
+import { Database, Row, compareCells, matchesFilter, readCell } from "./database";
+
+const sync = (a: Y.Doc, b: Y.Doc) => {
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
+  Y.applyUpdate(a, Y.encodeStateAsUpdate(b, Y.encodeStateVector(a)));
+};
+
+describe("Database", () => {
+  test("init makes a primary field, a select with choices, a view and rows", () => {
+    const db = new Database(new Y.Doc());
+    expect(db.isEmpty).toBe(true);
+    const rows = db.init("me");
+    const view = db.viewIds()[0]!;
+    expect(rows).toHaveLength(3);
+    expect(db.rowOrder(view)).toEqual(rows);
+    const fields = db.visibleFields(view);
+    expect(fields.map((f) => f.name)).toEqual(["Name", "Status"]);
+    expect(fields[0]!.primary).toBe(true);
+    expect(fields[1]!.options.map((o) => o.name)).toEqual(["Not started", "In progress", "Done"]);
+  });
+
+  test("the primary field cannot be deleted or retyped", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me");
+    const primary = db.primaryField()!;
+    db.setFieldType(primary.id, "number");
+    db.deleteField(primary.id);
+    expect(db.field(primary.id)?.type).toBe("text");
+  });
+
+  test("changing a field's type keeps cells and select choices", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const f = db.addField("Tags", "multiSelect");
+    const red = db.addOption(f, "Red");
+    const row = new Row(new Y.Doc());
+    row.set(f, [red]);
+    db.setFieldType(f, "text");
+    expect(readCell(db.field(f)!, row.raw(f))).toBe("Red");
+    db.setFieldType(f, "select");
+    expect(readCell(db.field(f)!, row.raw(f))).toBe(red);
+    db.setFieldType(f, "multiSelect");
+    expect(readCell(db.field(f)!, row.raw(f))).toEqual([red]);
+  });
+
+  test("text that names an option reads as that option", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const f = db.addField("Kind", "text");
+    const row = new Row(new Y.Doc());
+    row.set(f, " bug ");
+    db.setFieldType(f, "select");
+    const bug = db.addOption(f, "Bug");
+    expect(readCell(db.field(f)!, row.raw(f))).toBe(bug);
+    db.setFieldType(f, "number");
+    expect(readCell(db.field(f)!, row.raw(f))).toBeNull();
+  });
+
+  test("deleting a field removes it from views, sorts and filters", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const view = db.viewIds()[0]!;
+    const f = db.addField("Size", "number");
+    db.setSorts(view, [{ fieldId: f, desc: true }]);
+    db.setFilters(view, [{ fieldId: f, op: "gt", value: 2 }]);
+    db.deleteField(f);
+    expect(db.fieldOrder(view)).not.toContain(f);
+    expect(db.sorts(view)).toEqual([]);
+    expect(db.filters(view)).toEqual([]);
+  });
+
+  test("rows added on two devices at once both appear, in a stable order", () => {
+    const a = new Y.Doc();
+    const dbA = new Database(a);
+    dbA.init("me", { rows: 1 });
+    const b = new Y.Doc();
+    sync(a, b);
+    const dbB = new Database(b);
+    const view = dbA.viewIds()[0]!;
+    const x = dbA.addRow("me", view);
+    const y = dbB.addRow("you", view);
+    sync(a, b);
+    expect(dbA.rowOrder(view)).toEqual(dbB.rowOrder(view));
+    expect(dbA.rowOrder(view)).toContain(x);
+    expect(dbA.rowOrder(view)).toContain(y);
+  });
+
+  test("a field added while another device reorders fields still shows", () => {
+    const a = new Y.Doc();
+    const dbA = new Database(a);
+    dbA.init("me", { rows: 0 });
+    const view = dbA.viewIds()[0]!;
+    const b = new Y.Doc();
+    sync(a, b);
+    const dbB = new Database(b);
+    const added = dbA.addField("Due", "date");
+    const [name, status] = dbB.fieldOrder(view);
+    dbB.setFieldOrder(view, [status!, name!]);
+    sync(a, b);
+    expect(new Set(dbA.fieldOrder(view))).toEqual(new Set([name!, status!, added]));
+    expect(dbA.fieldOrder(view)).toEqual(dbB.fieldOrder(view));
+  });
+
+  test("moveRow and deleteRows", () => {
+    const db = new Database(new Y.Doc());
+    const [r1, r2, r3] = db.init("me") as [string, string, string];
+    const view = db.viewIds()[0]!;
+    db.moveRow(view, r3!, 0);
+    expect(db.rowOrder(view)).toEqual([r3, r1, r2]);
+    db.moveRow(view, r3!, 2);
+    expect(db.rowOrder(view)).toEqual([r1, r2, r3]);
+    expect(db.deleteRows([r2!, "nope"])).toEqual([r2!]);
+    expect(db.rowOrder(view)).toEqual([r1, r3]);
+  });
+
+  test("a new view copies the order of the first", () => {
+    const db = new Database(new Y.Doc());
+    const [r1, r2] = db.init("me", { rows: 2 }) as [string, string];
+    const grid = db.viewIds()[0]!;
+    db.moveRow(grid, r2!, 0);
+    const board = db.addView("Board", "board");
+    expect(db.viewIds()).toEqual([grid, board]);
+    expect(db.rowOrder(board)).toEqual([r2, r1]);
+    expect(db.view(board)?.groupBy).toBe(db.visibleFields(grid)[1]!.id);
+  });
+});
+
+describe("cells", () => {
+  const field = (type: Parameters<typeof readCell>[0]["type"]) => ({
+    id: "f",
+    name: "F",
+    type,
+    primary: false,
+    options: [
+      { id: "a", name: "Alpha", color: "red" as const },
+      { id: "b", name: "Beta", color: "blue" as const },
+    ],
+  });
+
+  test("numbers from text", () => {
+    expect(readCell(field("number"), "1,234.5")).toBe(1234.5);
+    expect(readCell(field("number"), "abc")).toBeNull();
+    expect(readCell(field("number"), "")).toBeNull();
+  });
+
+  test("sorting puts empty cells last and follows option order", () => {
+    const f = field("select");
+    const sorted = ["b", null, "a"].sort((x, y) => compareCells(f, x, y));
+    expect(sorted).toEqual(["a", "b", null]);
+    const n = field("number");
+    expect([3, null, 1].sort((x, y) => compareCells(n, x, y))).toEqual([1, 3, null]);
+  });
+
+  test("filters by type", () => {
+    expect(matchesFilter(field("text"), "Hello there", { fieldId: "f", op: "contains", value: "THERE" })).toBe(true);
+    expect(matchesFilter(field("number"), 5, { fieldId: "f", op: "gt", value: 7 })).toBe(false);
+    expect(matchesFilter(field("multiSelect"), ["a", "b"], { fieldId: "f", op: "contains", value: "b" })).toBe(true);
+    expect(matchesFilter(field("checkbox"), false, { fieldId: "f", op: "unchecked" })).toBe(true);
+    expect(matchesFilter(field("date"), "2026-12-07", { fieldId: "f", op: "lt", value: "2027-01-01" })).toBe(true);
+    expect(matchesFilter(field("text"), null, { fieldId: "f", op: "isEmpty" })).toBe(true);
+    expect(matchesFilter(field("text"), "x", { fieldId: "f", op: "contains" })).toBe(true); // no value yet
+  });
+});

@@ -137,3 +137,81 @@ body {
 .dt-page-head { display: flex; justify-content: flex-end; gap: 8px; min-height: 32px; margin-bottom: 4px; }
 .dt-readonly-tag { font-size: 0.8rem; color: var(--zen-color-muted-fg); align-self: center; }
 .dt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.875rem; }
+
+/* ---- databases ---------------------------------------------------------- */
+.dt-space-actions { display: flex; gap: 2px; }
+.dt-database-page { max-width: none; }
+.dt-views { display: flex; align-items: center; gap: 2px; border-bottom: 1px solid var(--zen-color-border); margin: 12px 0 6px; }
+.dt-view-tab {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 0.875rem;
+  background: none; border: 0; border-bottom: 2px solid transparent; color: var(--zen-color-muted-fg); cursor: pointer;
+}
+.dt-view-tab[aria-selected="true"] { color: var(--zen-color-foreground); border-bottom-color: var(--zen-color-foreground); }
+.dt-view-rename { font: inherit; font-size: 0.875rem; padding: 4px 6px; width: 10rem; }
+.dt-viewbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 34px; margin-bottom: 6px; }
+.dt-viewbar-spacer { flex: 1; }
+.dt-bar-btn, .dt-pill {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 0.8125rem; padding: 3px 8px; border-radius: 999px;
+  background: none; border: 1px solid transparent; color: var(--zen-color-muted-fg); cursor: pointer;
+}
+.dt-bar-btn:hover { background: var(--zen-color-muted); color: var(--zen-color-foreground); }
+.dt-pill { border-color: var(--zen-color-border); color: var(--zen-color-foreground); background: var(--zen-color-muted); padding: 0; }
+.dt-pill.dt-pill-main, .dt-pill-main { padding: 3px 8px; background: none; border: 0; color: inherit; font: inherit; display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+button.dt-pill.dt-pill-main { border: 1px solid var(--zen-color-border); background: var(--zen-color-muted); }
+.dt-pill-x { background: none; border: 0; padding: 3px 6px 3px 0; color: var(--zen-color-muted-fg); cursor: pointer; display: inline-flex; }
+.dt-filter-editor, .dt-field-menu, .dt-option-picker { display: flex; flex-direction: column; gap: 6px; min-width: 240px; padding: 8px; }
+.dt-filter-row, .dt-menu-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.875rem; }
+.dt-filter-field { font-weight: 600; font-size: 0.875rem; }
+.dt-field-rename, .dt-option-search {
+  font: inherit; font-size: 0.875rem; padding: 5px 8px; border: 1px solid var(--zen-color-border); border-radius: 6px;
+  background: var(--zen-color-background); color: inherit; width: 100%;
+}
+.dt-menu-sep { height: 1px; background: var(--zen-color-border); margin: 2px -8px; }
+.dt-menu-label { font-size: 0.75rem; color: var(--zen-color-muted-fg); text-transform: uppercase; letter-spacing: 0.04em; }
+.dt-menu-item, .dt-option-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; font: inherit; font-size: 0.875rem;
+  padding: 5px 6px; border-radius: 6px; background: none; border: 0; color: inherit; cursor: pointer;
+}
+.dt-option-item { justify-content: space-between; }
+.dt-option-create { justify-content: flex-start; color: var(--zen-color-muted-fg); }
+.dt-menu-item:hover, .dt-option-item:hover { background: var(--zen-color-muted); }
+.dt-danger { color: var(--zen-color-error, #c0392b); }
+.dt-options ul, .dt-option-list { list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto; }
+.dt-option-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.dt-option-row .dt-chip { flex: none; max-width: 6rem; overflow: hidden; text-overflow: ellipsis; }
+.dt-option-name { flex: 1; min-width: 0; font: inherit; font-size: 0.8125rem; padding: 3px 6px; border: 1px solid transparent; border-radius: 4px; background: none; color: inherit; }
+.dt-option-name:hover, .dt-option-name:focus { border-color: var(--zen-color-border); }
+.dt-option-color { font-size: 0.75rem; background: none; color: inherit; border: 1px solid var(--zen-color-border); border-radius: 4px; }
+.dt-icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border-radius: 6px; background: none; border: 0; color: var(--zen-color-muted-fg); cursor: pointer; }
+.dt-icon-btn:hover { background: var(--zen-color-muted); color: var(--zen-color-foreground); }
+.dt-field-trigger { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; width: 100%; text-align: left; }
+.dt-field-head { display: inline-flex; align-items: center; gap: 6px; color: var(--zen-color-muted-fg); font-weight: 500; }
+.dt-field-name { color: var(--zen-color-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-grid { overflow-x: auto; }
+.dt-cell-button { background: none; border: 0; padding: 0; font: inherit; color: inherit; width: 100%; min-height: 1.5rem; text-align: left; cursor: pointer; }
+.dt-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.dt-chip {
+  --c: #8a8f98; display: inline-block; font-size: 0.75rem; line-height: 1.5; padding: 0 7px; border-radius: 4px;
+  background: color-mix(in srgb, var(--c) 18%, transparent); color: color-mix(in srgb, var(--c) 75%, var(--zen-color-foreground)); white-space: nowrap;
+}
+.dt-chip[data-color="brown"] { --c: #9a6b4b; }
+.dt-chip[data-color="orange"] { --c: #d9730d; }
+.dt-chip[data-color="yellow"] { --c: #c29a0b; }
+.dt-chip[data-color="green"] { --c: #2f9a5f; }
+.dt-chip[data-color="blue"] { --c: #2f7ad9; }
+.dt-chip[data-color="purple"] { --c: #8a56c9; }
+.dt-chip[data-color="pink"] { --c: #c94f8a; }
+.dt-chip[data-color="red"] { --c: #d44c47; }
+.dt-date-input { font: inherit; font-size: 0.875rem; background: none; border: 0; color: inherit; padding: 0; }
+.dt-num { display: block; text-align: right; font-variant-numeric: tabular-nums; }
+.dt-cell-link { color: var(--zen-color-primary); text-decoration: underline; }
+.dt-cell-primary { font-weight: 500; }
+.dt-new-row {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 8px; font: inherit; font-size: 0.875rem;
+  background: none; border: 0; border-bottom: 1px solid var(--zen-color-border); color: var(--zen-color-muted-fg); cursor: pointer; text-align: left;
+}
+.dt-new-row:hover { background: var(--zen-color-muted); }
+/* Empty cells still fill the cell, so a double-click anywhere starts editing. */
+.dt-cell-fill { display: block; flex: 1; min-width: 0; min-height: 1.5rem; line-height: 1.5rem; }
+.dt-row-menu { opacity: 0; }
+tr:hover .dt-row-menu, .dt-row-menu:focus-visible, .dt-row-menu[data-expanded] { opacity: 1; }

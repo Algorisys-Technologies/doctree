@@ -15,7 +15,7 @@ import {
   Tree,
   type TreeNode,
 } from "@algorisys/zen-ui-solid";
-import type { TreeItem } from "@doctree/model";
+import { CollabKind, Database, type TreeItem } from "@doctree/model";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -23,7 +23,7 @@ import { useDocVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
 /** A small icon button inside a tree row; it must not select the row. */
-function RowButton(props: { label: string; icon: "plus" | "trash"; onClick: () => void }) {
+function RowButton(props: { label: string; icon: "plus" | "trash" | "chart"; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -116,6 +116,17 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
     go({ name: "page", id });
   };
 
+  const addDatabase = async (parentId: string) => {
+    const id = folder.addPage(parentId, { name: "", kind: "database" }, props.ws.userId);
+    if (parentId !== folder.rootId) setExpanded((e) => (e.includes(parentId) ? e : [...e, parentId]));
+    const h = props.ws.openCollab(id, CollabKind.Database);
+    await h.ready;
+    const db = new Database(h.doc);
+    if (db.isEmpty) db.init(props.ws.userId);
+    await h.destroy();
+    go({ name: "page", id });
+  };
+
   const trash = (id: string) => {
     folder.moveToTrash(id, props.ws.userId);
     const r = route();
@@ -140,6 +151,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
             <Show when={canArrange}>
               <span class="dt-row-actions">
                 <RowButton label="Add a page inside" icon="plus" onClick={() => addPage(item.id)} />
+                <RowButton label="Add a database inside" icon="chart" onClick={() => void addDatabase(item.id)} />
                 <RowButton label="Move to trash" icon="trash" onClick={() => trash(item.id)} />
               </span>
             </Show>
@@ -175,7 +187,10 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <div class="dt-space-head">
                 <h2 class="dt-space-title">{space.name}</h2>
                 <Show when={canArrange}>
-                  <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
+                  <span class="dt-space-actions">
+                    <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
+                    <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
+                  </span>
                 </Show>
               </div>
               <Show when={!canArrange && space.children.length === 0}>

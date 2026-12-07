@@ -3,6 +3,7 @@ import { Button, SidebarProvider } from "@algorisys/zen-ui-solid";
 import { ApiError, Session, defaultServer } from "./api";
 import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
+import { DatabasePage } from "./database/DatabasePage";
 import { route } from "./route";
 import { Sidebar } from "./Sidebar";
 import { createStore } from "./storage";
@@ -159,7 +160,11 @@ export function App() {
                   </Show>
                   <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
                     <Match when={(() => { const r = route(); return r.name === "page" ? r.id : null; })()} keyed>
-                      {(id) => <PageView ws={w} pageId={id} />}
+                      {(id) => (
+                        <Show when={w.folder.meta(id)?.kind === "database"} fallback={<PageView ws={w} pageId={id} />}>
+                          <DatabasePage ws={w} pageId={id} />
+                        </Show>
+                      )}
                     </Match>
                     <Match when={route().name === "trash"}>
                       <TrashView ws={w} />

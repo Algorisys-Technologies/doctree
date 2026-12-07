@@ -1,0 +1,613 @@
+import * as Y from "yjs";
+
+/**
+ * The database doc: the schema and the views of one database, with no cell data.
+ *
+ *   fields: Map<fieldId, Map{name, type, primary?, options: Map<optionKind, Map>}>
+ *   rows:   Map<rowId, Map{createdAt, createdBy}>     which rows belong here
+ *   views:  Map<viewId, Map{name, layout, rowOrder: Array, fieldOrder: Array,
+ *                           widths: Map, hidden: Map, sorts: Array, filters: Array}>
+ *
+ * Each row's cells live in that row's own doc (see `Row`), so editing one row
+ * never touches another, and a large database loads row by row.
+ *
+ * A field's options are kept per kind of option (all select types share one),
+ * so changing a field's type and back keeps its choices. Cells are never
+ * rewritten when a type changes: they are read through the field's current
+ * type (`readCell`), and the old value comes back if the type is changed back.
+ */
+
+export const FIELD_TYPES = ["text", "number", "select", "multiSelect", "checkbox", "date", "url"] as const;
+export type FieldType = (typeof FIELD_TYPES)[number];
+
+export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
+export type OptionColor = (typeof OPTION_COLORS)[number];
+
+export interface SelectOption {
+  id: string;
+  name: string;
+  color: OptionColor;
+}
+
+export interface FieldInfo {
+  id: string;
+  name: string;
+  type: FieldType;
+  /** The row's title. Exactly one field is primary; it cannot be deleted or change type. */
+  primary: boolean;
+  /** The select choices. Shown for select types; kept (and used to read old values) for the rest. */
+  options: SelectOption[];
+}
+
+export type ViewLayout = "grid" | "board";
+
+export interface Sort {
+  fieldId: string;
+  desc: boolean;
+}
+
+/** Typed filters; what each operator means depends on the field's type. */
+export type FilterOp = "contains" | "notContains" | "is" | "isNot" | "isEmpty" | "isNotEmpty" | "gt" | "lt" | "checked" | "unchecked";
+
+export interface Filter {
+  fieldId: string;
+  op: FilterOp;
+  /** Text, a number, an option id, or a date (YYYY-MM-DD), by field type. */
+  value?: string | number;
+}
+
+export interface ViewInfo {
+  id: string;
+  name: string;
+  layout: ViewLayout;
+  /** For boards: the select field that makes the columns. */
+  groupBy?: string;
+}
+
+/** What a cell holds, by field type. */
+export type CellValue = string | number | boolean | string[] | null;
+
+const SELECT = "select"; // the option kind both select types share
+
+export class Database {
+  readonly fields: Y.Map<Y.Map<unknown>>;
+  readonly rows: Y.Map<Y.Map<unknown>>;
+  readonly views: Y.Map<Y.Map<unknown>>;
+
+  constructor(readonly doc: Y.Doc) {
+    this.fields = doc.getMap("fields");
+    this.rows = doc.getMap("rows");
+    this.views = doc.getMap("views");
+  }
+
+  /** Whether the database has been set up (a new doc is empty until `init`). */
+  get isEmpty(): boolean {
+    return this.fields.size === 0 && this.views.size === 0;
+  }
+
+  /**
+   * Give a new database its first fields, view and rows. Returns the row ids, so
+   * the caller can create their docs if it wants to fill them.
+   */
+  init(by: string, opts: { viewName?: string; rows?: number } = {}): string[] {
+    const rowIds: string[] = [];
+    this.doc.transact(() => {
+      const view = this.addView(opts.viewName ?? "Grid", "grid");
+      this.addField("Name", "text", { primary: true });
+      const status = this.addField("Status", "select");
+      for (const name of ["Not started", "In progress", "Done"]) this.addOption(status, name);
+      for (let i = 0; i < (opts.rows ?? 3); i++) rowIds.push(this.addRow(by, view));
+    });
+    return rowIds;
+  }
+
+  // ---- fields ---------------------------------------------------------------
+
+  field(id: string): FieldInfo | undefined {
+    const f = this.fields.get(id);
+    if (!f) return undefined;
+    const type = (f.get("type") as FieldType) ?? "text";
+    return {
+      id,
+      name: (f.get("name") as string) ?? "",
+      type,
+      primary: f.get("primary") === true,
+      // Kept whatever the type, so values chosen before a type change still read.
+      options: this.optionList(f, SELECT).map(readOption),
+    };
+  }
+
+  primaryField(): FieldInfo | undefined {
+    for (const [id, f] of this.fields) if (f.get("primary") === true) return this.field(id);
+    return undefined;
+  }
+
+  addField(name: string, type: FieldType, opts: { primary?: boolean; after?: string; viewId?: string } = {}): string {
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      const f = new Y.Map<unknown>();
+      this.fields.set(id, f);
+      f.set("name", name);
+      f.set("type", type);
+      if (opts.primary) f.set("primary", true);
+      f.set("options", new Y.Map());
+      for (const [viewId, v] of this.views) {
+        const order = v.get("fieldOrder") as Y.Array<string>;
+        const at = opts.after && viewId === (opts.viewId ?? viewId) ? order.toArray().indexOf(opts.after) : -1;
+        order.insert(at >= 0 ? at + 1 : opts.primary ? 0 : order.length, [id]);
+      }
+    });
+    return id;
+  }
+
+  renameField(id: string, name: string) {
+    this.fields.get(id)?.set("name", name);
+  }
+
+  setFieldType(id: string, type: FieldType) {
+    const f = this.fields.get(id);
+    if (!f || f.get("primary") === true) return;
+    f.set("type", type);
+  }
+
+  /** Cells keep their values in the row docs; they are just no longer shown. */
+  deleteField(id: string) {
+    const f = this.fields.get(id);
+    if (!f || f.get("primary") === true) return;
+    this.doc.transact(() => {
+      this.fields.delete(id);
+      for (const v of this.views.values()) {
+        removeValue(v.get("fieldOrder") as Y.Array<string>, id);
+        (v.get("widths") as Y.Map<number>).delete(id);
+        (v.get("hidden") as Y.Map<boolean>).delete(id);
+        const sorts = v.get("sorts") as Y.Array<Sort>;
+        const filters = v.get("filters") as Y.Array<Filter>;
+        replaceArray(
+          sorts,
+          sorts.toArray().filter((s) => s.fieldId !== id),
+        );
+        replaceArray(
+          filters,
+          filters.toArray().filter((x) => x.fieldId !== id),
+        );
+        if (v.get("groupBy") === id) v.delete("groupBy");
+      }
+    });
+  }
+
+  private optionList(f: Y.Map<unknown>, kind: string): Y.Array<Y.Map<unknown>> {
+    const all = f.get("options") as Y.Map<Y.Map<unknown>>;
+    let entry = all.get(kind);
+    if (!entry) {
+      entry = new Y.Map();
+      all.set(kind, entry);
+    }
+    let list = entry.get("choices") as Y.Array<Y.Map<unknown>> | undefined;
+    if (!list) {
+      list = new Y.Array();
+      entry.set("choices", list);
+    }
+    return list;
+  }
+
+  addOption(fieldId: string, name: string, color?: OptionColor): string {
+    const f = this.fields.get(fieldId);
+    if (!f) throw new Error(`no field ${fieldId}`);
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      const list = this.optionList(f, SELECT);
+      const o = new Y.Map<unknown>();
+      list.push([o]);
+      o.set("id", id);
+      o.set("name", name);
+      o.set("color", color ?? OPTION_COLORS[list.length % OPTION_COLORS.length]);
+    });
+    return id;
+  }
+
+  updateOption(fieldId: string, optionId: string, change: { name?: string; color?: OptionColor }) {
+    const f = this.fields.get(fieldId);
+    if (!f) return;
+    const o = this.optionList(f, SELECT)
+      .toArray()
+      .find((x) => x.get("id") === optionId);
+    if (!o) return;
+    this.doc.transact(() => {
+      if (change.name !== undefined) o.set("name", change.name);
+      if (change.color !== undefined) o.set("color", change.color);
+    });
+  }
+
+  /** Cells that chose it read as empty from then on. */
+  deleteOption(fieldId: string, optionId: string) {
+    const f = this.fields.get(fieldId);
+    if (!f) return;
+    const list = this.optionList(f, SELECT);
+    const i = list.toArray().findIndex((x) => x.get("id") === optionId);
+    if (i >= 0) list.delete(i, 1);
+  }
+
+  // ---- views ----------------------------------------------------------------
+
+  addView(name: string, layout: ViewLayout): string {
+    const id = crypto.randomUUID();
+    // A new view starts with the fields and rows of an existing one, in its order.
+    const first = this.viewIds()[0];
+    const fieldOrder = first ? this.fieldOrder(first) : [...this.fields.keys()];
+    const rowOrder = first ? this.rowOrder(first) : [...this.rows.keys()];
+    this.doc.transact(() => {
+      const v = new Y.Map<unknown>();
+      this.views.set(id, v);
+      v.set("name", name);
+      v.set("layout", layout);
+      v.set("position", Math.max(0, ...[...this.views.values()].map((x) => (x.get("position") as number) ?? 0)) + 1);
+      v.set("fieldOrder", Y.Array.from(fieldOrder));
+      v.set("rowOrder", Y.Array.from(rowOrder));
+      v.set("widths", new Y.Map());
+      v.set("hidden", new Y.Map());
+      v.set("sorts", new Y.Array());
+      v.set("filters", new Y.Array());
+      if (layout === "board") {
+        const group = [...this.fields.keys()].find((f) => this.field(f)?.type === "select");
+        if (group) v.set("groupBy", group);
+      }
+    });
+    return id;
+  }
+
+  /** Views in the order they were made (two made at once: by id). */
+  viewIds(): string[] {
+    return [...this.views.entries()]
+      .sort((a, b) => ((a[1].get("position") as number) ?? 0) - ((b[1].get("position") as number) ?? 0) || a[0].localeCompare(b[0]))
+      .map(([id]) => id);
+  }
+
+  view(id: string): ViewInfo | undefined {
+    const v = this.views.get(id);
+    if (!v) return undefined;
+    return {
+      id,
+      name: (v.get("name") as string) ?? "",
+      layout: (v.get("layout") as ViewLayout) ?? "grid",
+      groupBy: v.get("groupBy") as string | undefined,
+    };
+  }
+
+  renameView(id: string, name: string) {
+    this.views.get(id)?.set("name", name);
+  }
+
+  setGroupBy(viewId: string, fieldId: string) {
+    this.views.get(viewId)?.set("groupBy", fieldId);
+  }
+
+  /** The last view cannot be deleted. */
+  deleteView(id: string) {
+    if (this.views.size > 1) this.views.delete(id);
+  }
+
+  /**
+   * The view's fields in order, hidden ones included. Fields another client
+   * added concurrently, and so missing from this order, come last.
+   */
+  fieldOrder(viewId: string): string[] {
+    const v = this.views.get(viewId);
+    const order = v ? (v.get("fieldOrder") as Y.Array<string>).toArray() : [];
+    return withRest(order, [...this.fields.keys()], (id) => this.fields.has(id));
+  }
+
+  /** Visible fields in order; the primary field is always visible. */
+  visibleFields(viewId: string): FieldInfo[] {
+    const hidden = this.views.get(viewId)?.get("hidden") as Y.Map<boolean> | undefined;
+    return this.fieldOrder(viewId)
+      .map((id) => this.field(id)!)
+      .filter((f) => f.primary || !hidden?.get(f.id));
+  }
+
+  isHidden(viewId: string, fieldId: string): boolean {
+    return ((this.views.get(viewId)?.get("hidden") as Y.Map<boolean> | undefined)?.get(fieldId) ?? false) === true;
+  }
+
+  setHidden(viewId: string, fieldId: string, hidden: boolean) {
+    const map = this.views.get(viewId)?.get("hidden") as Y.Map<boolean> | undefined;
+    if (!map) return;
+    if (hidden) map.set(fieldId, true);
+    else map.delete(fieldId);
+  }
+
+  width(viewId: string, fieldId: string): number | undefined {
+    return (this.views.get(viewId)?.get("widths") as Y.Map<number> | undefined)?.get(fieldId);
+  }
+
+  setWidth(viewId: string, fieldId: string, width: number) {
+    (this.views.get(viewId)?.get("widths") as Y.Map<number> | undefined)?.set(fieldId, Math.round(width));
+  }
+
+  /** Put the view's fields in this order (ids not given keep their relative order, after these). */
+  setFieldOrder(viewId: string, ids: string[]) {
+    const v = this.views.get(viewId);
+    if (!v) return;
+    const next = withRest(ids, this.fieldOrder(viewId), (id) => this.fields.has(id));
+    replaceArray(v.get("fieldOrder") as Y.Array<string>, next);
+  }
+
+  /** The view's rows in its manual order. Rows added concurrently come last. */
+  rowOrder(viewId: string): string[] {
+    const v = this.views.get(viewId);
+    const order = v ? (v.get("rowOrder") as Y.Array<string>).toArray() : [];
+    return withRest(order, [...this.rows.keys()], (id) => this.rows.has(id));
+  }
+
+  /** Move one row to `index` in the view's manual order (a small edit, so concurrent moves merge). */
+  moveRow(viewId: string, rowId: string, index: number) {
+    const v = this.views.get(viewId);
+    if (!v) return;
+    const order = v.get("rowOrder") as Y.Array<string>;
+    this.doc.transact(() => {
+      removeValue(order, rowId);
+      // Index in the full order; rows missing from the stored array were appended.
+      const visible = order.toArray();
+      const target = this.rowOrder(viewId).filter((id) => id !== rowId)[index];
+      const at = target === undefined ? visible.length : visible.indexOf(target);
+      order.insert(at < 0 ? visible.length : at, [rowId]);
+    });
+  }
+
+  sorts(viewId: string): Sort[] {
+    const list = this.views.get(viewId)?.get("sorts") as Y.Array<Sort> | undefined;
+    return (list?.toArray() ?? []).filter((s) => this.fields.has(s.fieldId));
+  }
+
+  setSorts(viewId: string, sorts: Sort[]) {
+    const list = this.views.get(viewId)?.get("sorts") as Y.Array<Sort> | undefined;
+    if (list) replaceArray(list, sorts);
+  }
+
+  filters(viewId: string): Filter[] {
+    const list = this.views.get(viewId)?.get("filters") as Y.Array<Filter> | undefined;
+    return (list?.toArray() ?? []).filter((f) => this.fields.has(f.fieldId));
+  }
+
+  setFilters(viewId: string, filters: Filter[]) {
+    const list = this.views.get(viewId)?.get("filters") as Y.Array<Filter> | undefined;
+    if (list) replaceArray(list, filters);
+  }
+
+  // ---- rows -----------------------------------------------------------------
+
+  /** Add a row (its cells live in a row doc with the same id). */
+  addRow(by: string, viewId?: string, after?: string): string {
+    const id = crypto.randomUUID();
+    this.doc.transact(() => {
+      const r = new Y.Map<unknown>();
+      this.rows.set(id, r);
+      r.set("createdAt", Date.now());
+      r.set("createdBy", by);
+      for (const [vid, v] of this.views) {
+        const order = v.get("rowOrder") as Y.Array<string>;
+        const at = after && vid === (viewId ?? vid) ? order.toArray().indexOf(after) : -1;
+        order.insert(at >= 0 ? at + 1 : order.length, [id]);
+      }
+    });
+    return id;
+  }
+
+  /** Remove rows from the database. Returns their ids, whose docs can then be deleted. */
+  deleteRows(ids: string[]): string[] {
+    const gone = ids.filter((id) => this.rows.has(id));
+    this.doc.transact(() => {
+      for (const id of gone) {
+        this.rows.delete(id);
+        for (const v of this.views.values()) removeValue(v.get("rowOrder") as Y.Array<string>, id);
+      }
+    });
+    return gone;
+  }
+
+  rowIds(): string[] {
+    return [...this.rows.keys()];
+  }
+}
+
+/** One database row: `cells: Map<fieldId, value>` and `meta: Map{icon, ...}`. */
+export class Row {
+  readonly cells: Y.Map<unknown>;
+  readonly meta: Y.Map<unknown>;
+
+  constructor(readonly doc: Y.Doc) {
+    this.cells = doc.getMap("cells");
+    this.meta = doc.getMap("meta");
+  }
+
+  raw(fieldId: string): unknown {
+    return this.cells.get(fieldId);
+  }
+
+  /** Set a cell; an empty value removes it. */
+  set(fieldId: string, value: CellValue) {
+    const empty = value === null || value === "" || (Array.isArray(value) && value.length === 0);
+    if (empty) this.cells.delete(fieldId);
+    else this.cells.set(fieldId, value);
+  }
+}
+
+function readOption(o: Y.Map<unknown>): SelectOption {
+  return {
+    id: o.get("id") as string,
+    name: (o.get("name") as string) ?? "",
+    color: (o.get("color") as OptionColor) ?? "gray",
+  };
+}
+
+/** `first` (filtered by `keep`), then the ids of `all` it lacks, without duplicates. */
+function withRest(first: string[], all: string[], keep: (id: string) => boolean): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of [...first, ...all]) {
+    if (seen.has(id) || !keep(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function removeValue<T>(arr: Y.Array<T>, value: T) {
+  const items = arr.toArray();
+  for (let i = items.length - 1; i >= 0; i--) if (items[i] === value) arr.delete(i, 1);
+}
+
+function replaceArray<T>(arr: Y.Array<T>, items: T[]) {
+  const doc = arr.doc;
+  const run = () => {
+    arr.delete(0, arr.length);
+    arr.push(items);
+  };
+  if (doc) doc.transact(run);
+  else run();
+}
+
+// ---- reading cells through their field's type ---------------------------------
+
+/**
+ * A cell as the field's current type sees it. Never throws: a value written
+ * under another type is converted when it makes sense, and reads as empty
+ * otherwise.
+ */
+export function readCell(field: FieldInfo, raw: unknown): CellValue {
+  if (raw === undefined || raw === null) return null;
+  switch (field.type) {
+    case "text":
+    case "url":
+      return Array.isArray(raw)
+        ? optionNames(field, raw).join(", ") || raw.join(", ")
+        : typeof raw === "boolean"
+          ? raw
+            ? "Yes"
+            : ""
+          : String(raw);
+    case "number": {
+      const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw.replace(/[, ]/g, "")) : NaN;
+      return Number.isFinite(n) && raw !== "" ? n : null;
+    }
+    case "checkbox":
+      return raw === true || raw === "true" || raw === "Yes" || raw === 1;
+    case "date":
+      return typeof raw === "string" && /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
+    case "select": {
+      const ids = toOptionIds(field, raw);
+      return ids[0] ?? null;
+    }
+    case "multiSelect": {
+      const ids = toOptionIds(field, raw);
+      return ids.length ? ids : null;
+    }
+  }
+}
+
+function toOptionIds(field: FieldInfo, raw: unknown): string[] {
+  const values = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  const out: string[] = [];
+  for (const v of values) {
+    if (typeof v !== "string") continue;
+    // An option id, or text that names an option (after a change from a text field).
+    const option = field.options.find((o) => o.id === v) ?? field.options.find((o) => o.name.toLowerCase() === v.trim().toLowerCase());
+    if (option && !out.includes(option.id)) out.push(option.id);
+  }
+  return out;
+}
+
+function optionNames(field: FieldInfo, ids: unknown[]): string[] {
+  return ids.flatMap((id) => field.options.find((o) => o.id === id)?.name ?? []);
+}
+
+/** The cell as plain text: for search, sorting and copying. */
+export function cellText(field: FieldInfo, value: CellValue): string {
+  if (value === null) return "";
+  if (field.type === "select" || field.type === "multiSelect") {
+    const ids = Array.isArray(value) ? value : [String(value)];
+    return optionNames(field, ids).join(", ");
+  }
+  if (field.type === "checkbox") return value ? "Yes" : "No";
+  return String(value);
+}
+
+const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
+
+/** Compare two cells of one field for sorting. Empty cells go last either way. */
+export function compareCells(field: FieldInfo, a: CellValue, b: CellValue): number {
+  const ea = isEmpty(a);
+  const eb = isEmpty(b);
+  if (field.type !== "checkbox" && (ea || eb)) return ea === eb ? 0 : ea ? 1 : -1;
+  switch (field.type) {
+    case "number":
+      return (a as number) - (b as number);
+    case "checkbox":
+      return Number(a === true) - Number(b === true);
+    case "select":
+    case "multiSelect": {
+      // By the options' order, which the user controls.
+      const rank = (v: CellValue) => field.options.findIndex((o) => o.id === (Array.isArray(v) ? v[0] : v));
+      return rank(a) - rank(b);
+    }
+    default:
+      return cellText(field, a).localeCompare(cellText(field, b), undefined, { numeric: true, sensitivity: "base" });
+  }
+}
+
+/** The operators that make sense for a field type, the first being the default. */
+export function filterOps(type: FieldType): FilterOp[] {
+  switch (type) {
+    case "number":
+      return ["is", "isNot", "gt", "lt", "isEmpty", "isNotEmpty"];
+    case "checkbox":
+      return ["checked", "unchecked"];
+    case "select":
+      return ["is", "isNot", "isEmpty", "isNotEmpty"];
+    case "multiSelect":
+      return ["contains", "notContains", "isEmpty", "isNotEmpty"];
+    case "date":
+      return ["is", "gt", "lt", "isEmpty", "isNotEmpty"];
+    default:
+      return ["contains", "notContains", "is", "isNot", "isEmpty", "isNotEmpty"];
+  }
+}
+
+/** Whether a cell passes a filter. A filter with no value yet lets everything through. */
+export function matchesFilter(field: FieldInfo, value: CellValue, filter: Filter): boolean {
+  const { op } = filter;
+  if (op === "isEmpty") return isEmpty(value);
+  if (op === "isNotEmpty") return !isEmpty(value);
+  if (op === "checked") return value === true;
+  if (op === "unchecked") return value !== true;
+  const target = filter.value;
+  if (target === undefined || target === "") return true;
+  switch (field.type) {
+    case "number": {
+      const n = Number(target);
+      if (value === null || !Number.isFinite(n)) return op === "isNot";
+      const v = value as number;
+      return op === "is" ? v === n : op === "isNot" ? v !== n : op === "gt" ? v > n : op === "lt" ? v < n : true;
+    }
+    case "select":
+      return op === "is" ? value === target : op === "isNot" ? value !== target : true;
+    case "multiSelect": {
+      const has = Array.isArray(value) && value.includes(String(target));
+      return op === "contains" ? has : op === "notContains" ? !has : true;
+    }
+    case "date": {
+      if (value === null) return false;
+      const v = String(value);
+      const t = String(target);
+      return op === "is" ? v === t : op === "gt" ? v > t : op === "lt" ? v < t : true;
+    }
+    default: {
+      const v = cellText(field, value).toLowerCase();
+      const t = String(target).toLowerCase();
+      if (op === "contains") return v.includes(t);
+      if (op === "notContains") return !v.includes(t);
+      if (op === "is") return v === t;
+      if (op === "isNot") return v !== t;
+      return true;
+    }
+  }
+}
