@@ -17,8 +17,14 @@ import * as Y from "yjs";
  * type (`readCell`), and the old value comes back if the type is changed back.
  */
 
-export const FIELD_TYPES = ["text", "number", "select", "multiSelect", "checkbox", "date", "url"] as const;
+export const FIELD_TYPES = ["text", "number", "select", "multiSelect", "checkbox", "date", "url", "createdTime", "editedTime"] as const;
 export type FieldType = (typeof FIELD_TYPES)[number];
+
+/** Fields whose value the app works out (from the row's history); nobody types into them. */
+export const COMPUTED_TYPES: readonly FieldType[] = ["createdTime", "editedTime"];
+export const isComputed = (type: FieldType) => COMPUTED_TYPES.includes(type);
+/** Fields holding a day (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM): filtered by day. */
+export const isDateLike = (type: FieldType) => type === "date" || isComputed(type);
 
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 export type OptionColor = (typeof OPTION_COLORS)[number];
@@ -422,6 +428,32 @@ export class Database {
   rowIds(): string[] {
     return [...this.rows.keys()];
   }
+
+  /** When and by whom a row was added. */
+  rowCreated(rowId: string): { at?: number; by?: string } {
+    const r = this.rows.get(rowId);
+    return { at: r?.get("createdAt") as number | undefined, by: r?.get("createdBy") as string | undefined };
+  }
+
+  /** A cell as a view shows it: stored cells read through the field's type, computed ones worked out. */
+  cell(field: FieldInfo, rowId: string, row: Row | undefined): CellValue {
+    switch (field.type) {
+      case "createdTime":
+        return stamp(this.rowCreated(rowId).at);
+      case "editedTime":
+        return stamp((row?.meta.get("editedAt") as number | undefined) ?? this.rowCreated(rowId).at);
+      default:
+        return readCell(field, row?.raw(field.id));
+    }
+  }
+}
+
+/** A local time as YYYY-MM-DDTHH:MM, which sorts as text and starts with its day. */
+export function stamp(ms: number | undefined): CellValue {
+  if (typeof ms !== "number") return null;
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** One database row: `cells: Map<fieldId, value>` and `meta: Map{icon, ...}`. */
@@ -439,10 +471,15 @@ export class Row {
   }
 
   /** Set a cell; an empty value removes it. */
-  set(fieldId: string, value: CellValue) {
+  /** Set a cell; an empty value removes it. Records when the row was last edited, and by whom. */
+  set(fieldId: string, value: CellValue, by?: string) {
     const empty = value === null || value === "" || (Array.isArray(value) && value.length === 0);
-    if (empty) this.cells.delete(fieldId);
-    else this.cells.set(fieldId, value);
+    this.doc.transact(() => {
+      if (empty) this.cells.delete(fieldId);
+      else this.cells.set(fieldId, value);
+      this.meta.set("editedAt", Date.now());
+      if (by) this.meta.set("editedBy", by);
+    });
   }
 }
 
@@ -489,7 +526,7 @@ function replaceArray<T>(arr: Y.Array<T>, items: T[]) {
  * otherwise.
  */
 export function readCell(field: FieldInfo, raw: unknown): CellValue {
-  if (raw === undefined || raw === null) return null;
+  if (raw === undefined || raw === null || isComputed(field.type)) return null;
   switch (field.type) {
     case "text":
     case "url":
@@ -516,6 +553,8 @@ export function readCell(field: FieldInfo, raw: unknown): CellValue {
       const ids = toOptionIds(field, raw);
       return ids.length ? ids : null;
     }
+    default:
+      return null; // computed: see Database.cell
   }
 }
 
@@ -582,6 +621,9 @@ export function filterOps(type: FieldType): FilterOp[] {
       return ["contains", "notContains", "isEmpty", "isNotEmpty"];
     case "date":
       return ["is", "gt", "lt", "isEmpty", "isNotEmpty"];
+    case "createdTime":
+    case "editedTime":
+      return ["is", "gt", "lt"];
     default:
       return ["contains", "notContains", "is", "isNot", "isEmpty", "isNotEmpty"];
   }
@@ -609,9 +651,12 @@ export function matchesFilter(field: FieldInfo, value: CellValue, filter: Filter
       const has = Array.isArray(value) && value.includes(String(target));
       return op === "contains" ? has : op === "notContains" ? !has : true;
     }
-    case "date": {
+    case "date":
+    case "createdTime":
+    case "editedTime": {
       if (value === null) return false;
-      const v = String(value);
+      // By day: times are compared on their date part.
+      const v = String(value).slice(0, 10);
       const t = String(target);
       return op === "is" ? v === t : op === "gt" ? v > t : op === "lt" ? v < t : true;
     }

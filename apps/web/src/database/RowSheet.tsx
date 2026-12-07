@@ -2,9 +2,9 @@ import { For, Match, Show, Switch, createMemo, createResource, createSignal, onC
 import { Icon, Sheet, SheetContent, SheetTitle } from "@algorisys/zen-ui-solid";
 import { BlockEditor } from "@doctree/block-editor-solid";
 import { yjsAdapter } from "@doctree/block-editor-core/yjs";
-import { readCell, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
+import { isComputed, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import { contentOf, type Workspace } from "../workspace";
-import { CheckboxCell, DateCell, LinkText, OptionCell, TYPE_ICON } from "./cells";
+import { CheckboxCell, DateCell, LinkText, OptionCell, TYPE_ICON, formatDate } from "./cells";
 import type { OpenDatabase } from "./useDatabase";
 
 /**
@@ -34,8 +34,8 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
   const db = props.open.db;
   const fields = createMemo(() => (props.open.version(), db.fieldOrder(props.viewId).map((id) => db.field(id)!)));
   const primary = () => fields().find((f) => f.primary);
-  const value = (f: FieldInfo): CellValue => (props.open.version(), readCell(f, props.open.row(props.rowId)?.raw(f.id)));
-  const set = (f: FieldInfo, v: CellValue) => props.open.row(props.rowId)?.set(f.id, v);
+  const value = (f: FieldInfo): CellValue => (props.open.version(), props.open.db.cell(f, props.rowId!, props.open.row(props.rowId!)));
+  const set = (f: FieldInfo, v: CellValue) => props.open.row(props.rowId)?.set(f.id, v, props.ws.userId);
   const [picker, setPicker] = createSignal<string | null>(null);
   const [bodyId] = createResource(() => rowBodyId(props.rowId));
 
@@ -75,6 +75,9 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
                       open={picker() === f.id}
                       onOpenChange={(o) => setPicker(o ? f.id : null)}
                     />
+                  </Match>
+                  <Match when={isComputed(f.type)}>
+                    <span class="dt-muted">{formatDate(value(f))}</span>
                   </Match>
                   <Match when={props.readOnly && f.type === "url"}>
                     <LinkText value={String(value(f) ?? "")} />

@@ -9,7 +9,7 @@ import {
   Icon,
   type DataTableProps,
 } from "@algorisys/zen-ui-solid";
-import { compareCells, matchesFilter, readCell, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
+import { compareCells, isDateLike, matchesFilter, rowBodyId, type CellValue, type FieldInfo } from "@doctree/model";
 import type { Workspace } from "../workspace";
 import { CheckboxCell, DateCell, LinkText, OptionCell, OptionChip, formatDate } from "./cells";
 import { FieldMenu } from "./FieldMenu";
@@ -34,7 +34,7 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
   let rows = db.rowOrder(viewId).map((id) => {
     const row = open.row(id);
     const cells: Record<string, CellValue> = {};
-    for (const f of needed.values()) cells[f.id] = readCell(f, row?.raw(f.id));
+    for (const f of needed.values()) cells[f.id] = db.cell(f, id, row);
     return { id, cells };
   });
   const filters = db.filters(viewId);
@@ -99,7 +99,7 @@ export function Grid(props: {
   const [menuField, setMenuField] = createSignal<string | null>(null);
   const [pickerCell, setPickerCell] = createSignal<string | null>(null);
 
-  const setCell = (rowId: string, fieldId: string, value: CellValue) => props.open.row(rowId)?.set(fieldId, value);
+  const setCell = (rowId: string, fieldId: string, value: CellValue) => props.open.row(rowId)?.set(fieldId, value, props.ws.userId);
 
   const render = (f: FieldInfo, r: GridRow) => {
     const value = r.cells[f.id] ?? null;
@@ -124,6 +124,9 @@ export function Grid(props: {
         );
       case "url":
         return <LinkText value={typeof value === "string" ? value : ""} />;
+      case "createdTime":
+      case "editedTime":
+        return <span class="dt-cell-text dt-cell-fill dt-muted">{formatDate(value)}</span>;
       case "number":
         return <span class="dt-num dt-cell-fill">{value === null ? "" : (value as number).toLocaleString()}</span>;
       default:
@@ -156,7 +159,7 @@ export function Grid(props: {
         id: f.id,
         accessorFn: (r: GridRow) => {
           const v = r.cells[f.id] ?? null;
-          return f.type === "date" ? formatDate(v) : v;
+          return isDateLike(f.type) ? formatDate(v) : v;
         },
         header: () => (
           <Show when={fieldMap().get(f.id)}>

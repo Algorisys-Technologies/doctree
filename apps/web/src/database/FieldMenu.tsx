@@ -1,6 +1,6 @@
 import { For, Show, createSignal } from "solid-js";
 import { Icon, NativeSelect, Popover, PopoverContent, PopoverTrigger } from "@algorisys/zen-ui-solid";
-import { FIELD_TYPES, OPTION_COLORS, type Database, type FieldInfo, type FieldType, type OptionColor } from "@doctree/model";
+import { FIELD_TYPES, OPTION_COLORS, isComputed, type Database, type FieldInfo, type FieldType, type OptionColor } from "@doctree/model";
 import { OptionChip, TYPE_ICON, TYPE_LABEL } from "./cells";
 
 /**
@@ -56,7 +56,9 @@ export function FieldMenu(props: {
                 value={f().type}
                 onChange={(e) => db().setFieldType(f().id, e.currentTarget.value as FieldType)}
               >
-                <For each={FIELD_TYPES}>{(t) => <option value={t}>{TYPE_LABEL[t]}</option>}</For>
+                <For each={props.field.primary ? FIELD_TYPES.filter((t) => !isComputed(t)) : FIELD_TYPES}>
+                  {(t) => <option value={t}>{TYPE_LABEL[t]}</option>}
+                </For>
               </NativeSelect>
             </label>
           </Show>

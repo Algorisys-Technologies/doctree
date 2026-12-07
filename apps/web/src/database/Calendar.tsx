@@ -78,7 +78,7 @@ export function Calendar(props: { ws: Workspace; open: OpenDatabase; viewId: str
   const shift = (n: number) => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + n, 1));
   const setDate = (rowId: string, day: string) => {
     const f = dateField();
-    if (f && !props.readOnly) props.open.row(rowId)?.set(f.id, day);
+    if (f && !props.readOnly) props.open.row(rowId)?.set(f.id, day, props.ws.userId);
   };
   const add = (day: string) => {
     const id = db.addRow(props.ws.userId, props.viewId);

@@ -8,7 +8,7 @@ import {
   Icon,
   NativeSelect,
 } from "@algorisys/zen-ui-solid";
-import { cellText, type CellValue, type FieldInfo, type SelectOption } from "@doctree/model";
+import { cellText, isDateLike, type CellValue, type FieldInfo, type SelectOption } from "@doctree/model";
 import type { Workspace } from "../workspace";
 import { OptionChip, formatDate } from "./cells";
 import { viewRows, type GridRow } from "./Grid";
@@ -62,7 +62,7 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
     const g = group();
     if (!g || props.readOnly) return;
     db.doc.transact(() => {
-      props.open.row(rowId)?.set(g.id, columnId === NONE ? null : columnId);
+      props.open.row(rowId)?.set(g.id, columnId === NONE ? null : columnId, props.ws.userId);
       const order = db.rowOrder(props.viewId).filter((id) => id !== rowId);
       if (beforeRowId && beforeRowId !== rowId) {
         db.moveRow(props.viewId, rowId, order.indexOf(beforeRowId));
@@ -78,7 +78,7 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
   const addCard = (columnId: string) => {
     const id = db.addRow(props.ws.userId, props.viewId);
     const g = group();
-    if (g && columnId !== NONE) props.open.row(id)?.set(g.id, columnId);
+    if (g && columnId !== NONE) props.open.row(id)?.set(g.id, columnId, props.ws.userId);
     props.onOpenRow(id);
   };
 
@@ -244,7 +244,7 @@ function CardValue(props: { field: FieldInfo; value: CellValue }) {
     <span class="dt-card-value">
       <Show
         when={f().type === "select" || f().type === "multiSelect"}
-        fallback={f().type === "date" ? formatDate(props.value) : cellText(f(), props.value)}
+        fallback={isDateLike(f().type) ? formatDate(props.value) : cellText(f(), props.value)}
       >
         <span class="dt-chips">
           <For

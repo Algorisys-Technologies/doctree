@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal } from "solid-js";
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon } from "@algorisys/zen-ui-solid";
 import type { Workspace } from "../workspace";
+import { isDateLike } from "@doctree/model";
 import { Board } from "./Board";
 import { Calendar } from "./Calendar";
 import { Grid } from "./Grid";
@@ -37,7 +38,7 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
       ...now,
       {
         fieldId,
-        op: f.type === "checkbox" ? "checked" : f.type === "number" || f.type === "select" || f.type === "date" ? "is" : "contains",
+        op: f.type === "checkbox" ? "checked" : f.type === "number" || f.type === "select" || isDateLike(f.type) ? "is" : "contains",
       },
     ]);
     setEditingFilter(now.length);

@@ -10,6 +10,8 @@ export const TYPE_LABEL: Record<FieldType, string> = {
   checkbox: "Checkbox",
   date: "Date",
   url: "Link",
+  createdTime: "Created time",
+  editedTime: "Last edited",
 };
 
 export const TYPE_ICON: Record<FieldType, IconName> = {
@@ -20,6 +22,8 @@ export const TYPE_ICON: Record<FieldType, IconName> = {
   checkbox: "check-circle",
   date: "calendar",
   url: "external-link",
+  createdTime: "clock",
+  editedTime: "clock",
 };
 
 export function OptionChip(props: { option: SelectOption }) {
@@ -153,8 +157,13 @@ export function DateCell(props: { value: CellValue; readOnly: boolean; label: st
   );
 }
 
+/** A day (YYYY-MM-DD) or a time (YYYY-MM-DDTHH:MM) for people to read. */
 export function formatDate(value: CellValue): string {
   if (typeof value !== "string") return "";
+  if (value.length > 10) {
+    const t = new Date(value);
+    return Number.isNaN(t.getTime()) ? value : t.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
   const d = new Date(`${value}T00:00:00`);
   return Number.isNaN(d.getTime())
     ? value

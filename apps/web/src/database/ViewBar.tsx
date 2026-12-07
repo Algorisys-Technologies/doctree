@@ -12,7 +12,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@algorisys/zen-ui-solid";
-import { filterOps, type Database, type FieldInfo, type Filter, type FilterOp } from "@doctree/model";
+import { filterOps, isDateLike, type Database, type FieldInfo, type Filter, type FilterOp } from "@doctree/model";
 import { TYPE_ICON } from "./cells";
 
 const OP_LABEL: Record<FilterOp, string> = {
@@ -29,7 +29,7 @@ const OP_LABEL: Record<FilterOp, string> = {
 };
 
 const opLabel = (field: FieldInfo, op: FilterOp) =>
-  op === "gt" ? (field.type === "date" ? "is after" : ">") : op === "lt" ? (field.type === "date" ? "is before" : "<") : OP_LABEL[op];
+  op === "gt" ? (isDateLike(field.type) ? "is after" : ">") : op === "lt" ? (isDateLike(field.type) ? "is before" : "<") : OP_LABEL[op];
 
 const needsValue = (op: FilterOp) => !["isEmpty", "isNotEmpty", "checked", "unchecked"].includes(op);
 
@@ -247,7 +247,7 @@ function FilterValue(props: { field: FieldInfo; filter: Filter; onChange(v: stri
         <input
           class="dt-field-rename"
           aria-label="Value"
-          type={type() === "number" ? "number" : type() === "date" ? "date" : "text"}
+          type={type() === "number" ? "number" : isDateLike(type()) ? "date" : "text"}
           value={props.filter.value ?? ""}
           autofocus
           onInput={(e) => {

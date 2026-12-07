@@ -122,6 +122,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
 - Inline databases: the block editor has an `embed` block (`kind`, `ref`)
   whose inside the app draws. Doctree's "/database" adds a child database page
   of the document and embeds it; the document stores only the page id.
+- Computed fields: "Created time" (from the database's row entry) and "Last
+  edited" (`editedAt` in the row doc's `meta`, set by every `Row.set`). Nobody
+  types into them; they sort as text and filter by day.
 - Not yet: the other field types.
 
 ## Block editor (`packages/block-editor-*`)

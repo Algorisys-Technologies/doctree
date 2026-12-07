@@ -190,3 +190,24 @@ describe("grouping", () => {
     expect(db.view(grid)?.groupBy).toBeUndefined();
   });
 });
+
+describe("computed time fields", () => {
+  test("created and last edited times come from the row, and filter by day", () => {
+    const db = new Database(new Y.Doc());
+    db.init("me", { rows: 0 });
+    const created = db.addField("Created", "createdTime");
+    const edited = db.addField("Edited", "editedTime");
+    const rowId = db.addRow("me");
+    const row = new Row(new Y.Doc());
+    const c = db.cell(db.field(created)!, rowId, row);
+    expect(c).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    // Not edited yet: last edited is when it was made.
+    expect(db.cell(db.field(edited)!, rowId, row)).toBe(c);
+    row.meta.set("editedAt", new Date(2030, 0, 2, 9, 5).getTime());
+    expect(db.cell(db.field(edited)!, rowId, row)).toBe("2030-01-02T09:05");
+    row.set(db.primaryField()!.id, "Hello", "you");
+    expect(row.meta.get("editedBy")).toBe("you");
+    expect(matchesFilter(db.field(created)!, "2030-01-02T09:05", { fieldId: created, op: "is", value: "2030-01-02" })).toBe(true);
+    expect(matchesFilter(db.field(created)!, "2030-01-02T09:05", { fieldId: created, op: "gt", value: "2030-01-01" })).toBe(true);
+  });
+});
