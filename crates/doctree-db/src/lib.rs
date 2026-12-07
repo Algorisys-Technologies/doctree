@@ -551,3 +551,56 @@ pub async fn finish_compaction(
         .await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Files
+
+pub struct FileRow {
+    pub object_key: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+}
+
+pub async fn create_file(
+    pool: &PgPool,
+    id: Uuid,
+    workspace: Uuid,
+    owner: Uuid,
+    object_key: &str,
+    content_type: &str,
+    size_bytes: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO file_object (id, workspace_id, owner_id, object_key, content_type, size_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(owner)
+    .bind(object_key)
+    .bind(content_type)
+    .bind(size_bytes)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A file, only if it belongs to `workspace`.
+pub async fn file(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Option<FileRow>> {
+    let row: Option<(String, String, i64)> =
+        sqlx::query_as("SELECT object_key, content_type, size_bytes FROM file_object WHERE id = $1 AND workspace_id = $2")
+            .bind(id)
+            .bind(workspace)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(object_key, content_type, size_bytes)| FileRow { object_key, content_type, size_bytes }))
+}
+
+/// Bytes stored for a workspace, for its quota.
+pub async fn workspace_file_bytes(pool: &PgPool, workspace: Uuid) -> sqlx::Result<i64> {
+    let (n,): (Option<i64>,) = sqlx::query_as("SELECT sum(size_bytes)::bigint FROM file_object WHERE workspace_id = $1")
+        .bind(workspace)
+        .fetch_one(pool)
+        .await?;
+    Ok(n.unwrap_or(0))
+}

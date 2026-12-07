@@ -37,6 +37,7 @@ export function defaultBlockItems(): BlockItem[] {
     { id: "callout", group: "Basic", title: "Callout", icon: "💡", keywords: ["callout", "note", "tip", "info"], command: setBlockType(n.callout!), turnInto: true },
     { id: "code", group: "Basic", title: "Code", icon: "</>", keywords: ["code", "snippet", "pre"], command: setBlockType(n.code!), turnInto: true },
     { id: "divider", group: "Basic", title: "Divider", icon: "—", keywords: ["divider", "hr", "line", "separator"], command: insertBlockAfter(n.divider!) },
+    { id: "image", group: "Media", title: "Image", icon: "🖼", keywords: ["image", "picture", "photo", "upload", "img"], command: insertBlockAfter(n.image!) },
   ];
 }
 

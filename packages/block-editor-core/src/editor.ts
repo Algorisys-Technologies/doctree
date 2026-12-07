@@ -8,11 +8,12 @@ import { decorationsPlugin, type PlaceholderMessages } from "./decorations";
 import { idsPlugin, type IdGenerator } from "./ids";
 import { blockInputRules } from "./inputrules";
 import { blockKeymap } from "./keymap";
+import { ImageView, filesPlugin, type FileHandler, type FileMessages } from "./files";
 import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 import { schema } from "./schema";
 import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
 
-export interface EditorMessages extends PlaceholderMessages, NodeViewMessages {}
+export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages {}
 
 export const defaultMessages: EditorMessages = {
   empty: "Type '/' for commands",
@@ -22,6 +23,12 @@ export const defaultMessages: EditorMessages = {
   toggleOpen: "Expand",
   toggleClose: "Collapse",
   todoCheck: "Done",
+  imageUpload: "Upload image",
+  imageLink: "Embed link",
+  imageLinkPlaceholder: "Paste an image link…",
+  imageUploading: "Uploading…",
+  imageFailed: "This image could not be loaded.",
+  imageEmpty: "No image",
 };
 
 export interface BlockEditorOptions {
@@ -32,6 +39,8 @@ export interface BlockEditorOptions {
   plugins?: Plugin[];
   editable?: boolean;
   generateId?: IdGenerator;
+  /** Where uploaded files go and how stored ones are shown. Without it, images are links only. */
+  files?: FileHandler;
   /** Called after every transaction is applied. */
   onUpdate?: (view: EditorView) => void;
 }
@@ -53,6 +62,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
   const plugins: Plugin[] = [
     ...(opts.plugins ?? []),
     slashPlugin(opts.slash),
+    ...(opts.files ? [filesPlugin(opts.files, messages)] : []),
     blockInputRules(),
     ...blockKeymap(adapter.undo, adapter.redo),
     ...adapter.plugins(schema),
@@ -65,7 +75,10 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
   const doc = adapter.initialDoc(schema) ?? schema.node("doc", null, [schema.nodes.paragraph!.create()]);
   const view = new EditorView(mount, {
     state: EditorState.create({ schema, doc, plugins }),
-    nodeViews: blockNodeViews(messages),
+    nodeViews: {
+      ...blockNodeViews(messages),
+      image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
+    },
     editable: () => editable,
     attributes: { class: "zbe-editor", spellcheck: "true" },
     // `this`, not `view`: plugins (y-prosemirror) dispatch while the view is still being constructed.

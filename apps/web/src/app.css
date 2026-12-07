@@ -131,3 +131,4 @@ body {
 .dt-plain-btn:hover { text-decoration: underline; }
 .dt-plain-btn:focus-visible { outline: 2px solid var(--zen-color-primary); outline-offset: 2px; }
 .dt-small { font-size: 0.875rem; margin: 4px 0 0; }
+.dt-upload-error { position: sticky; top: 8px; z-index: 5; margin-bottom: 8px; }

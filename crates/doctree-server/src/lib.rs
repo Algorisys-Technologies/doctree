@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod compactor;
 pub mod error;
+pub mod files;
 pub mod hub;
 pub mod mail;
 pub mod ratelimit;
@@ -33,11 +34,24 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     pub mailer: Arc<Mailer>,
     pub limits: Arc<RateLimiter>,
+    pub files: Arc<dyn object_store::ObjectStore>,
 }
 
 impl AppState {
     pub fn new(db: Option<doctree_db::PgPool>, keys: Keys, mailer: Mailer) -> Self {
-        Self { db, keys: Arc::new(keys), hub: Arc::default(), mailer: Arc::new(mailer), limits: Arc::default() }
+        Self {
+            db,
+            keys: Arc::new(keys),
+            hub: Arc::default(),
+            mailer: Arc::new(mailer),
+            limits: Arc::default(),
+            files: files::memory_store(),
+        }
+    }
+
+    pub fn with_files(mut self, store: Arc<dyn object_store::ObjectStore>) -> Self {
+        self.files = store;
+        self
     }
 
     pub fn db(&self) -> ApiResult<&doctree_db::PgPool> {
@@ -82,6 +96,11 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
             get(workspaces::invites).post(workspaces::invite).delete(workspaces::revoke_invite),
         )
         .route("/workspaces/{id}/docs/delete", post(workspaces::delete_docs))
+        .route(
+            "/workspaces/{id}/files",
+            post(files::upload).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE_BYTES)),
+        )
+        .route("/workspaces/{id}/files/{file}", get(files::download))
         .route("/workspaces/{id}/sync", get(sync::upgrade));
 
     // Tokens travel in headers, never cookies, so any origin may call the API

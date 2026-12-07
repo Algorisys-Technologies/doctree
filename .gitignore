@@ -9,3 +9,4 @@ dist/
 apps/desktop/src-tauri/gen/
 .playwright-mcp/
 dist-types/
+/data/

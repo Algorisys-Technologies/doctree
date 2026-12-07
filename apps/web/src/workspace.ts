@@ -3,7 +3,9 @@ import { LocalDirtyStore, SyncClient, openDoc, type DocStore, type SyncStatus } 
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import type { FileHandler } from "@doctree/block-editor-core";
 import { colorFor, type Session } from "./api";
+import { fileHandler } from "./files";
 import { fillWelcome } from "./seed";
 
 export interface PageHandle {
@@ -27,6 +29,8 @@ export interface Workspace {
   openPage(pageId: string): PageHandle;
   /** Delete a page and its subtree for good, documents included. */
   deleteForever(pageId: string): Promise<void>;
+  /** Uploads and stored images for the editor. */
+  files: FileHandler;
   /** Re-announce our name and colour to people on the pages we have open. */
   refreshPresence?(): void;
   close(): Promise<void>;
@@ -71,6 +75,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     folder,
     userId,
     status: () => "local",
+    files: fileHandler(workspaceId),
     openPage(pageId) {
       const p = openDoc(store, pageId);
       return { doc: p.doc, ready: p.ready, destroy: p.destroy };
@@ -237,6 +242,10 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     status,
     session,
     openPage: (pageId) => openSynced(pageId, true),
+    files: fileHandler(workspaceId, {
+      upload: (file) => session.uploadFile(workspaceId, file),
+      download: (id) => session.downloadFile(workspaceId, id),
+    }),
     refreshPresence() {
       for (const aw of presences) aw.setLocalStateField("user", me());
     },

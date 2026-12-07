@@ -14,6 +14,7 @@ export { blockInputRules } from "./inputrules";
 export { blockKeymap } from "./keymap";
 export { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 export { slashPlugin, slashKey, closeSlash, removeSlashText, openSlash, type SlashState, type SlashOptions } from "./slash";
+export { filesPlugin, uploadImages, ImageView, type FileHandler, type FileMessages } from "./files";
 export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
 export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
 export { jsonAdapter, type JSONDoc } from "./adapters/json";

@@ -188,6 +188,29 @@ export class Session {
     return request<T>(this.server, path, { ...init, token });
   }
 
+  /** Upload a file to a workspace; returns its id. */
+  async uploadFile(workspaceId: string, file: Blob): Promise<string> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
+      body: file,
+    });
+    const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; message?: string };
+    if (res.status === 413) throw new ApiError(413, "too_large", "Images can be at most 20 MB.");
+    if (!res.ok || !body.id) throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+    return body.id;
+  }
+
+  async downloadFile(workspaceId: string, id: string): Promise<Blob> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files/${id}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new ApiError(res.status, "http_error", `The server answered ${res.status}.`);
+    return res.blob();
+  }
+
   /** Reload the user and their workspaces. Offline, the saved copy stays. */
   async refreshMe(): Promise<void> {
     const me = await this.authed<{ user: User; has_password: boolean; workspaces: WorkspaceInfo[] }>("/api/me");

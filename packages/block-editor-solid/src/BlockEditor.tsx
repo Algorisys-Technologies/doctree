@@ -27,6 +27,7 @@ import {
   type BlockItem,
   type SlashState,
   type StorageAdapter,
+  type FileHandler,
 } from "@doctree/block-editor-core";
 import { FormatToolbar } from "./FormatToolbar";
 import { defaultSolidMessages, type BlockEditorMessages } from "./messages";
@@ -42,6 +43,8 @@ export interface BlockEditorProps {
   class?: string;
   /** Extra ProseMirror plugins. */
   plugins?: PMPlugin[];
+  /** Where uploads go and how stored files are shown. Read once at mount. */
+  files?: FileHandler;
   /** Called once the editor is mounted. */
   onReady?: (editor: CoreEditor) => void;
 }
@@ -198,6 +201,7 @@ export function BlockEditor(props: BlockEditorProps) {
       messages: messages(),
       editable: props.editable ?? true,
       plugins: [dragPlugin, ...(props.plugins ?? [])],
+      files: props.files,
       slash: {
         onKeyDown: onSlashKey,
         onChange(state, v) {

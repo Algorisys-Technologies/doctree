@@ -155,3 +155,22 @@
   user-select: none;
 }
 .zbe-editor .ProseMirror-yjs-selection { opacity: 0.25; }
+
+/* Images and uploads */
+.zbe-image { display: block; margin-top: 4px; margin-bottom: 4px; }
+.zbe-image img { display: block; height: auto; }
+.zbe-image.ProseMirror-selectednode img,
+.zbe-image.ProseMirror-selectednode .zbe-image-empty { outline: 2px solid var(--zbe-accent); outline-offset: 2px; }
+.zbe-image-loading { min-height: 120px; min-width: 200px; background: var(--zbe-soft); }
+.zbe-image-empty, .zbe-image-failed, .zbe-upload-placeholder {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 12px 14px; border-radius: 6px;
+  background: var(--zbe-soft); color: var(--zbe-muted, #6b7280); font-size: 0.9em;
+}
+.zbe-upload-placeholder { margin: 4px 0; animation: zbe-pulse 1.2s ease-in-out infinite; }
+@keyframes zbe-pulse { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .zbe-upload-placeholder { animation: none; } }
+.zbe-image-link { display: flex; gap: 6px; flex: 1; min-width: 220px; }
+.zbe-image-link input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid var(--zbe-border); border-radius: 4px; background: transparent; color: inherit; }
+.zbe-image-empty button { font: inherit; padding: 4px 10px; border: 1px solid var(--zbe-border); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.zbe-image-empty button:hover:not(:disabled) { background: var(--zbe-soft); }

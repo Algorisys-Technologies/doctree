@@ -54,6 +54,21 @@ impl Server {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
+    /// A raw-bytes request; returns the status, content type and body.
+    async fn raw(&self, method: &str, path: &str, token: &str, body: Vec<u8>) -> (StatusCode, String, Vec<u8>) {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/octet-stream")
+            .body(Body::from(body))
+            .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let ct = res.headers().get("content-type").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
+        (status, ct, res.into_body().collect().await.unwrap().to_bytes().to_vec())
+    }
+
     async fn sign_up(&self) -> Value {
         let email = format!("{}@test.doctree", Uuid::new_v4());
         let (status, body) = self.call("POST", "/api/auth/signup", None, json!({"email": email, "password": "long enough"})).await;
@@ -413,4 +428,36 @@ async fn invitations_and_deleting_docs() {
     send(&mut a, Frame::SyncRequest(SyncRequest { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, state_vector: vec![0] })).await;
     let Ok(Frame::Notice(n)) = next(&mut a).await else { panic!() };
     assert_eq!(n.code, "gone");
+}
+
+#[tokio::test]
+async fn members_upload_and_read_images() {
+    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let files = format!("/api/workspaces/{workspace}/files");
+
+    let png = b"\x89PNG\r\n\x1a\n-pretend-pixels".to_vec();
+    let (status, _, body) = server.raw("POST", &files, token, png.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let up: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(up["content_type"], "image/png");
+    let url = format!("{files}/{}", up["id"].as_str().unwrap());
+    let (status, ct, bytes) = server.raw("GET", &url, token, vec![]).await;
+    assert_eq!((status, ct.as_str(), bytes), (StatusCode::OK, "image/png", png));
+
+    // Scripts dressed up as images are refused.
+    let (status, _, _) = server.raw("POST", &files, token, b"<svg onload=alert(1)>".to_vec()).await;
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    // Outsiders can neither read nor upload; a file is not reachable through another workspace.
+    let outsider = server.sign_up().await;
+    let other_token = outsider["access_token"].as_str().unwrap();
+    let (status, _, _) = server.raw("GET", &url, other_token, vec![]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = server.raw("POST", &files, other_token, b"\xff\xd8\xff".to_vec()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let elsewhere = format!("/api/workspaces/{}/files/{}", outsider["new_workspace"].as_str().unwrap(), up["id"].as_str().unwrap());
+    let (status, _, _) = server.raw("GET", &elsewhere, other_token, vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

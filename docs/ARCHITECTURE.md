@@ -9,7 +9,7 @@ only, so they can later move into zen-ui (see "Block editor").
 | Layer | Choice |
 |---|---|
 | Server | Rust, axum + tokio, sqlx |
-| Server storage | PostgreSQL 16 (+ pgvector later); S3/MinIO for user files only |
+| Server storage | PostgreSQL 16 (+ pgvector later); user files in any object store (local folder in dev, S3 or S3-compatible in production) |
 | CRDT | Yjs in the clients, `yrs` on the server |
 | Realtime | One WebSocket per workspace, binary protobuf frames (prost / protobuf-es) |
 | Web UI | SolidJS + Vite + `@algorisys/zen-ui-solid` |
@@ -207,8 +207,26 @@ One protocol, with no Redis dependency. Schema:
   - `POST /api/workspaces/{id}/docs/delete`: deleting for good leaves a tombstone
     with the content wiped, so a device holding a stale copy cannot bring the
     page back.
-  - `GET /api/workspaces/{id}/sync` (WebSocket). Later: `/files` (S3 presigned
-  upload and download), `/search`, `/publish/*`, `/ai/*`.
+  - `GET /api/workspaces/{id}/sync` (WebSocket).
+  - `POST /api/workspaces/{id}/files` and `GET /api/workspaces/{id}/files/{file}`:
+    see Files below.
+  - Later: `/search`, `/publish/*`, `/ai/*`.
+- **Files:**
+  - Bytes go through the server into an `object_store` backend: `DOCTREE_FILES_DIR`
+    by default, S3 when `DOCTREE_S3_BUCKET` is set. Only members of the owning
+    workspace can read a file.
+  - Uploads are images only (PNG, JPEG, GIF, WebP, AVIF). The type is judged from
+    the bytes, never from the client. SVG is refused because it can carry scripts.
+  - Limits: 20 MB per file, 5 GB per workspace, 300 uploads per person per hour.
+  - Downloads are served with `nosniff`, a sandboxing CSP and immutable caching.
+  - Documents store `doctree-file:<workspace>/<id>`. The app keeps every file it
+    has seen in IndexedDB, so pictures show offline. Device-only workspaces keep
+    images only there.
+  - The editor knows none of this. It takes a `files` handler
+    (`upload(file) → src`, `resolve(src) → url`), shows a placeholder while an
+    upload runs, and inserts the image block only once the upload succeeds.
+  - Still to do: removing files no page uses any more, uploads queued while
+    offline, and non-image attachments.
 - **Static app:** with `DOCTREE_WEB_DIR`, the server also serves the web build,
   so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
@@ -227,7 +245,7 @@ One protocol, with no Redis dependency. Schema:
    blocks, IndexedDB and SQLite storage. Web and desktop.
 2. **Server + sync.** Done: accounts, magic links, email invitations, workspaces
    and members, the WebSocket sync with compaction, offline edits, remote
-   cursors, server-side deletion, rate limits. Still to do: file uploads, guests,
+   cursors, server-side deletion, rate limits, profiles, image uploads. Still to do: guests,
    password reset (magic links cover it for now), and one socket shared by all tabs.
 3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
    editors, filters, sorts and groups, then board, calendar, row pages, and
