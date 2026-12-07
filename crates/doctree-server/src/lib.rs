@@ -73,7 +73,8 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/auth/magic", post(auth::request_magic_link))
         .route("/auth/link", post(auth::follow_link))
         .route("/invites/accept", post(workspaces::accept_invite))
-        .route("/me", get(auth::me))
+        .route("/me", get(auth::me).patch(auth::update_me))
+        .route("/me/password", post(auth::change_password))
         .route("/workspaces", post(workspaces::create))
         .route("/workspaces/{id}/members", get(workspaces::members))
         .route(

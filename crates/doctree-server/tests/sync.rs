@@ -234,6 +234,21 @@ async fn accounts_and_refresh_tokens() {
     let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": renewed_token})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // Renaming, and changing the password (which ends every other session).
+    let token = login["access_token"].as_str().unwrap();
+    let (status, user) = server.call("PATCH", "/api/me", Some(token), json!({"name": "  Ann Lee  "})).await;
+    assert_eq!((status, user["name"].as_str()), (StatusCode::OK, Some("Ann Lee")));
+    let (status, _) = server.call("POST", "/api/me/password", Some(token), json!({"current_password": "nope nope", "new_password": "brand new pass"})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, changed) = server.call("POST", "/api/me/password", Some(token), json!({"current_password": "long enough", "new_password": "brand new pass"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": session["refresh_token"]})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "other sessions end");
+    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": changed["refresh_token"]})).await;
+    assert_eq!(status, StatusCode::OK, "this one carries on");
+    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "brand new pass"})).await;
+    assert_eq!(status, StatusCode::OK);
+
     // Wrong passwords are limited per address.
     let mut limited = false;
     for _ in 0..12 {

@@ -101,6 +101,25 @@ pub async fn mark_email_verified(tx: &mut Transaction<'_, Postgres>, user: Uuid,
     Ok(())
 }
 
+pub async fn rename_user(pool: &PgPool, user: Uuid, name: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE app_user SET name = $2, updated_at = now() WHERE id = $1")
+        .bind(user)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Set a new password and end every session: whoever else held one is out.
+pub async fn set_password(tx: &mut Transaction<'_, Postgres>, user: Uuid, password_hash: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE app_user SET password_hash = $2, updated_at = now() WHERE id = $1")
+        .bind(user)
+        .bind(password_hash)
+        .execute(&mut **tx)
+        .await?;
+    revoke_all_refresh_tokens(tx, user).await
+}
+
 async fn revoke_all_refresh_tokens(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE refresh_token SET revoked_at = now() - make_interval(secs => $2)

@@ -380,6 +380,8 @@ pub async fn sign_out(State(state): State<AppState>, Json(body): Json<Refresh>) 
 #[derive(Serialize)]
 pub struct Me {
     user: UserView,
+    /// False for accounts made by email link: they can set one without a current password.
+    has_password: bool,
     workspaces: Vec<WorkspaceView>,
 }
 
@@ -387,7 +389,61 @@ pub async fn me(State(state): State<AppState>, AuthUser(id): AuthUser) -> ApiRes
     let db = state.db()?;
     let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
     let workspaces = doctree_db::workspaces_of(db, id).await?.into_iter().map(WorkspaceView::from).collect();
-    Ok(Json(Me { user: UserView { id: user.id, email: user.email, name: user.name }, workspaces }))
+    Ok(Json(Me {
+        has_password: user.password_hash.is_some(),
+        user: UserView { id: user.id, email: user.email, name: user.name },
+        workspaces,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct Profile {
+    name: String,
+}
+
+pub async fn update_me(State(state): State<AppState>, AuthUser(id): AuthUser, Json(body): Json<Profile>) -> ApiResult<Json<UserView>> {
+    let name: String = body.name.trim().chars().take(100).collect();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("invalid_name", "Enter a name."));
+    }
+    let db = state.db()?;
+    doctree_db::rename_user(db, id, &name).await?;
+    let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(UserView { id: user.id, email: user.email, name: user.name }))
+}
+
+#[derive(Deserialize)]
+pub struct NewPassword {
+    #[serde(default)]
+    current_password: Option<String>,
+    new_password: String,
+}
+
+/// Set or change the password. Every session ends; this one gets new tokens.
+pub async fn change_password(
+    State(state): State<AppState>,
+    AuthUser(id): AuthUser,
+    Json(body): Json<NewPassword>,
+) -> ApiResult<Json<Session>> {
+    let db = state.db()?;
+    if body.new_password.chars().count() < MIN_PASSWORD {
+        return Err(ApiError::bad_request("weak_password", format!("Use at least {MIN_PASSWORD} characters.")));
+    }
+    let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
+    if let Some(hash) = user.password_hash.clone() {
+        if !state.limits.allow(&format!("login:{}", user.email), LOGIN_LIMIT.0, LOGIN_LIMIT.1) {
+            return Err(too_many());
+        }
+        let current = body.current_password.unwrap_or_default();
+        if !verify_password(current, Some(hash)).await {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "The current password is wrong."));
+        }
+    }
+    let hash = hash_password(body.new_password).await?;
+    let mut tx = db.begin().await?;
+    doctree_db::set_password(&mut tx, id, &hash).await?;
+    tx.commit().await?;
+    Ok(Json(issue(&state, user, None, None).await?))
 }
 
 #[cfg(test)]

@@ -105,7 +105,7 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
             </Show>
             <Show when={mode() === "signin"}>
               <button type="button" class="dt-link" onClick={() => setByLink(!byLink())}>
-                {byLink() ? "Use a password instead" : "Email me a sign-in link instead"}
+                {byLink() ? "Use a password instead" : "Forgot your password? Email me a sign-in link"}
               </button>
             </Show>
             <Show

@@ -44,6 +44,7 @@ interface Stored {
   refreshToken: string;
   workspaces: WorkspaceInfo[];
   current?: string;
+  hasPassword?: boolean;
 }
 
 const KEY = "doctree.session";
@@ -90,6 +91,9 @@ export class Session {
   }
   get workspaces() {
     return this.stored.workspaces;
+  }
+  get hasPassword() {
+    return this.stored.hasPassword ?? true;
   }
   get current(): WorkspaceInfo | undefined {
     return this.stored.workspaces.find((w) => w.id === this.stored.current) ?? this.stored.workspaces[0];
@@ -186,9 +190,29 @@ export class Session {
 
   /** Reload the user and their workspaces. Offline, the saved copy stays. */
   async refreshMe(): Promise<void> {
-    const me = await this.authed<{ user: User; workspaces: WorkspaceInfo[] }>("/api/me");
+    const me = await this.authed<{ user: User; has_password: boolean; workspaces: WorkspaceInfo[] }>("/api/me");
     this.stored.user = me.user;
+    this.stored.hasPassword = me.has_password;
     this.stored.workspaces = me.workspaces;
+    this.save();
+  }
+
+  async rename(name: string): Promise<User> {
+    const user = await this.authed<User>("/api/me", { method: "PATCH", body: JSON.stringify({ name }) });
+    this.stored.user = user;
+    this.save();
+    return user;
+  }
+
+  /** Set or change the password. Other sessions end; this one gets fresh tokens. */
+  async changePassword(currentPassword: string | null, newPassword: string): Promise<void> {
+    const res = await this.authed<SessionResponse>("/api/me/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    });
+    this.stored.refreshToken = res.refresh_token;
+    this.stored.hasPassword = true;
+    this.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
     this.save();
   }
 

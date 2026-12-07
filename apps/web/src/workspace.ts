@@ -27,6 +27,8 @@ export interface Workspace {
   openPage(pageId: string): PageHandle;
   /** Delete a page and its subtree for good, documents included. */
   deleteForever(pageId: string): Promise<void>;
+  /** Re-announce our name and colour to people on the pages we have open. */
+  refreshPresence?(): void;
   close(): Promise<void>;
 }
 
@@ -139,7 +141,8 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   if (folder.pages.size === 0) await attached.synced;
 
   const user = session.user;
-  const me = { name: user.name || user.email, color: colorFor(user.id) };
+  const me = () => ({ name: session.user.name || session.user.email, color: colorFor(user.id) });
+  const presences = new Set<Awareness>();
 
   // Docs synced in the background (offline edits from an earlier session, the
   // welcome page). Opening one for real first closes the background copy:
@@ -150,7 +153,8 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   const openSynced = (oid: string, withAwareness = false): PageHandle => {
     const doc = new Y.Doc({ guid: oid });
     const aw = withAwareness ? new Awareness(doc) : undefined;
-    aw?.setLocalStateField("user", me);
+    aw?.setLocalStateField("user", me());
+    if (aw) presences.add(aw);
     let persisted: ReturnType<typeof openDoc> | null = null;
     let detach = () => {};
     let destroyed = false;
@@ -173,6 +177,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       ready,
       async destroy() {
         destroyed = true;
+        if (aw) presences.delete(aw);
         aw?.destroy(); // tells the others we left
         detach();
         await ready.catch(() => {});
@@ -232,6 +237,9 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     status,
     session,
     openPage: (pageId) => openSynced(pageId, true),
+    refreshPresence() {
+      for (const aw of presences) aw.setLocalStateField("user", me());
+    },
     async deleteForever(pageId) {
       const ids = folder.removeForever(pageId);
       await Promise.all(ids.map((id) => store.remove(id)));

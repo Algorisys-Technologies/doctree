@@ -17,6 +17,7 @@ import {
 } from "@algorisys/zen-ui-solid";
 import type { TreeItem } from "@doctree/model";
 import { go, route } from "./route";
+import { ProfileDialog } from "./ProfileDialog";
 import { ShareDialog } from "./ShareDialog";
 import { useDocVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -90,6 +91,9 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
+  const [profile, setProfile] = createSignal(false);
+  // Re-read the name after a rename (the session object is not reactive).
+  const [nameVersion, setNameVersion] = createSignal(0);
 
   const spaces = createMemo(() => {
     version();
@@ -189,14 +193,28 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <Icon name="users" size={16} /> Share
             </button>
             <div class="dt-account">
-              <span class="dt-account-name" title={props.ws.session.user.email}>
-                {props.ws.session.user.name || props.ws.session.user.email}
-              </span>
+              <button
+                type="button"
+                class="dt-account-name dt-plain-btn"
+                title={`${props.ws.session.user.email}: profile and password`}
+                onClick={() => setProfile(true)}
+              >
+                {(nameVersion(), props.ws.session.user.name || props.ws.session.user.email)}
+              </button>
               <button type="button" class="dt-link" onClick={props.onSignOut}>
                 Sign out
               </button>
             </div>
             <ShareDialog session={props.ws.session} workspaceId={props.ws.id} open={sharing()} onOpenChange={setSharing} />
+            <ProfileDialog
+              session={props.ws.session}
+              open={profile()}
+              onOpenChange={setProfile}
+              onRenamed={() => {
+                setNameVersion((v) => v + 1);
+                props.ws.refreshPresence?.();
+              }}
+            />
           </>
         ) : (
           <button type="button" class="dt-footer-btn" onClick={props.onSignIn}>
