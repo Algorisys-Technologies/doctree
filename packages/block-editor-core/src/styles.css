@@ -174,3 +174,7 @@
 .zbe-image-link input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid var(--zbe-border); border-radius: 4px; background: transparent; color: inherit; }
 .zbe-image-empty button { font: inherit; padding: 4px 10px; border: 1px solid var(--zbe-border); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 .zbe-image-empty button:hover:not(:disabled) { background: var(--zbe-soft); }
+
+/* Embeds: the app draws the inside. */
+.zbe-embed { margin: 0.5rem 0; margin-left: calc(var(--zbe-indent, 0) * var(--zbe-step)); }
+.zbe-embed-unknown { padding: 0.75rem; border: 1px dashed currentColor; border-radius: 6px; opacity: 0.6; font-size: 0.875rem; }

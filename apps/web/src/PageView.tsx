@@ -6,6 +6,7 @@ import { BlockEditor, type BlockEditorHandle } from "@doctree/block-editor-solid
 import { yjsAdapter } from "@doctree/block-editor-core/yjs";
 import { useDocVersion } from "./reactive";
 import { contentOf, type Workspace } from "./workspace";
+import { databaseEmbeds, documentBlockItems } from "./database/InlineDatabase";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -66,6 +67,8 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               class="dt-editor"
               adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
               files={props.ws.files}
+              embeds={databaseEmbeds(props.ws)}
+              items={documentBlockItems(props.ws, props.pageId)}
               editable={canEdit()}
               onReady={(ed) => {
                 editor = ed;

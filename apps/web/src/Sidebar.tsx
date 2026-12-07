@@ -15,7 +15,8 @@ import {
   Tree,
   type TreeNode,
 } from "@algorisys/zen-ui-solid";
-import { CollabKind, Database, type TreeItem } from "@doctree/model";
+import { type TreeItem } from "@doctree/model";
+import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -117,13 +118,9 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   };
 
   const addDatabase = async (parentId: string) => {
-    const id = folder.addPage(parentId, { name: "", kind: "database" }, props.ws.userId);
+    const { id, ready } = createDatabasePage(props.ws, parentId);
     if (parentId !== folder.rootId) setExpanded((e) => (e.includes(parentId) ? e : [...e, parentId]));
-    const h = props.ws.openCollab(id, CollabKind.Database);
-    await h.ready;
-    const db = new Database(h.doc);
-    if (db.isEmpty) db.init(props.ws.userId);
-    await h.destroy();
+    await ready;
     go({ name: "page", id });
   };
 

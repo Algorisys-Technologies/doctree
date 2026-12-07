@@ -25,6 +25,7 @@ import {
   selectBlock,
   type BlockEditor as CoreEditor,
   type BlockItem,
+  type EmbedRenderer,
   type SlashState,
   type StorageAdapter,
   type FileHandler,
@@ -46,6 +47,8 @@ export interface BlockEditorProps {
   plugins?: PMPlugin[];
   /** Where uploads go and how stored files are shown. Read once at mount. */
   files?: FileHandler;
+  /** Draws embed blocks; see `EmbedRenderer` in the core. */
+  embeds?: EmbedRenderer;
   /** Called once the editor is mounted. */
   onReady?: (editor: CoreEditor) => void;
 }
@@ -203,6 +206,7 @@ export function BlockEditor(props: BlockEditorProps) {
       editable: props.editable ?? true,
       plugins: [dragPlugin, ...(props.plugins ?? [])],
       files: props.files,
+      embeds: props.embeds,
       slash: {
         onKeyDown: onSlashKey,
         onChange(state, v) {

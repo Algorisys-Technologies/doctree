@@ -20,7 +20,7 @@ export const TEXT_BLOCKS = [
   "quote",
   "callout",
 ] as const;
-export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image"] as const;
+export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed"] as const;
 export type BlockType = (typeof BLOCK_TYPES)[number];
 
 const baseAttrs = { id: { default: null }, indent: { default: 0 } };
@@ -193,6 +193,33 @@ const nodes: Record<string, NodeSpec> = {
       ["img", { src: n.attrs.src, alt: n.attrs.alt, ...(n.attrs.width ? { width: String(n.attrs.width) } : {}) }],
     ],
   },
+};
+
+// An embed: content drawn by the app (see embeds.ts); the editor keeps only these attributes.
+nodes.embed = {
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  attrs: { ...baseAttrs, kind: { default: "" }, ref: { default: "" } },
+  parseDOM: [
+    {
+      tag: "div[data-block-type=embed]",
+      getAttrs: (el: HTMLElement) => ({ kind: el.getAttribute("data-embed-kind") ?? "", ref: el.getAttribute("data-embed-ref") ?? "", indent: indentOf(el) }),
+    },
+  ],
+  toDOM: (n) => [
+    "div",
+    {
+      class: "zbe-block zbe-embed",
+      "data-block-type": "embed",
+      "data-embed-kind": n.attrs.kind,
+      "data-embed-ref": n.attrs.ref,
+      "data-id": n.attrs.id ?? "",
+      "data-indent": String(n.attrs.indent),
+      style: `--zbe-indent:${n.attrs.indent}`,
+    },
+  ],
 };
 
 const marks: Record<string, MarkSpec> = {

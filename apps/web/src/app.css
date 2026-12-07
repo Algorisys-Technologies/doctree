@@ -282,3 +282,10 @@ tr:hover .dt-open-row { display: inline-block; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .dt-cal-card[data-dragging] { opacity: 0.4; }
+.dt-inline-db { margin: 4px 0 8px; }
+.dt-inline-db-head { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.dt-inline-db-name {
+  font: inherit; font-size: 1.125rem; font-weight: 600; margin: 0; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: inherit; min-width: 0; flex: 1;
+}
+input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var(--zen-color-border); outline: none; }

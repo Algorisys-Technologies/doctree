@@ -10,10 +10,11 @@ import { blockInputRules } from "./inputrules";
 import { blockKeymap } from "./keymap";
 import { ImageView, filesPlugin, type FileHandler, type FileMessages } from "./files";
 import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
+import { EmbedView, type EmbedMessages, type EmbedRenderer } from "./embeds";
 import { schema } from "./schema";
 import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
 
-export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages {}
+export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages {}
 
 export const defaultMessages: EditorMessages = {
   empty: "Type '/' for commands",
@@ -29,6 +30,7 @@ export const defaultMessages: EditorMessages = {
   imageUploading: "Uploading…",
   imageFailed: "This image could not be loaded.",
   imageEmpty: "No image",
+  embedUnknown: "This block cannot be shown here.",
 };
 
 export interface BlockEditorOptions {
@@ -41,6 +43,8 @@ export interface BlockEditorOptions {
   generateId?: IdGenerator;
   /** Where uploaded files go and how stored ones are shown. Without it, images are links only. */
   files?: FileHandler;
+  /** Draws embed blocks (inline databases and the like). Without it, embeds show a placeholder. */
+  embeds?: EmbedRenderer;
   /** Called after every transaction is applied. */
   onUpdate?: (view: EditorView) => void;
 }
@@ -72,12 +76,23 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     gapCursor(),
   ];
 
+  const embedViews = new Set<EmbedView>();
   const doc = adapter.initialDoc(schema) ?? schema.node("doc", null, [schema.nodes.paragraph!.create()]);
   const view = new EditorView(mount, {
     state: EditorState.create({ schema, doc, plugins }),
     nodeViews: {
       ...blockNodeViews(messages),
       image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
+      embed: (node, view, getPos) => {
+        const v = new EmbedView(node, view, getPos, opts.embeds, messages);
+        embedViews.add(v);
+        const destroy = v.destroy.bind(v);
+        v.destroy = () => {
+          embedViews.delete(v);
+          destroy();
+        };
+        return v;
+      },
     },
     editable: () => editable,
     attributes: { class: "zbe-editor", spellcheck: "true" },
@@ -99,6 +114,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     setEditable(next) {
       editable = next;
       view.setProps({});
+      for (const v of embedViews) v.refresh();
     },
     destroy() {
       view.destroy();
