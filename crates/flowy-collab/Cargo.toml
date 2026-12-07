@@ -1,0 +1,13 @@
+[package]
+name = "flowy-collab"
+description = "Server-side Yjs (yrs) document store logic: merge, diff, compaction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+yrs.workspace = true
+
+[lints]
+workspace = true

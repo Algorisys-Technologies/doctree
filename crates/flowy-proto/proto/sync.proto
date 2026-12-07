@@ -1,0 +1,62 @@
+syntax = "proto3";
+package flowy.sync.v1;
+
+// One WebSocket frame. Every frame is exactly one Envelope.
+message Envelope {
+  oneof body {
+    SyncRequest sync_request = 1;
+    Update update = 2;
+    Awareness awareness = 3;
+    AccessChanged access_changed = 4;
+    Notice notice = 5;
+  }
+}
+
+enum CollabKind {
+  COLLAB_KIND_UNSPECIFIED = 0;
+  COLLAB_KIND_FOLDER = 1;
+  COLLAB_KIND_USER = 2;
+  COLLAB_KIND_DOCUMENT = 3;
+  COLLAB_KIND_DATABASE = 4;
+  COLLAB_KIND_ROW = 5;      // one doc per database row
+}
+
+// "This is what I have": the sender's Yjs state vector (v1 encoding) for a doc.
+// The receiver answers with an Update holding what the sender is missing.
+message SyncRequest {
+  bytes oid = 1;            // 16-byte UUID
+  CollabKind kind = 2;
+  bytes state_vector = 3;
+}
+
+// A Yjs update (v1 encoding). `seq` is set by the server: the workspace-wide,
+// monotonic position clients resume from. Clients send seq = 0.
+message Update {
+  bytes oid = 1;
+  CollabKind kind = 2;
+  uint64 seq = 3;
+  bytes update = 4;
+}
+
+// Ephemeral presence (cursors, selection). Never stored.
+message Awareness {
+  bytes oid = 1;
+  bytes state = 2;
+}
+
+message AccessChanged {
+  bytes oid = 1;
+  bool can_read = 2;
+  bool can_write = 3;
+}
+
+message Notice {
+  enum Level {
+    LEVEL_INFO = 0;
+    LEVEL_WARN = 1;
+    LEVEL_ERROR = 2;
+  }
+  Level level = 1;
+  string code = 2;
+  string message = 3;
+}

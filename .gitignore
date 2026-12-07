@@ -1,0 +1,11 @@
+/target
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+apps/desktop/src-tauri/gen/
+.playwright-mcp/
+dist-types/

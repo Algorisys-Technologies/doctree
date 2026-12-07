@@ -1,0 +1,10 @@
+{
+  "name": "@flowy/block-editor-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "description": "Framework-agnostic block editor engine (ProseMirror). Destined for zen-ui: no Flowy imports.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {}
+}

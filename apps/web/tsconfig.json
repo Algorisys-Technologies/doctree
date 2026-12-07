@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist-types", "types": ["vite/client"] },
+  "include": ["src"],
+  "references": [
+    { "path": "../../packages/flowy-model" },
+    { "path": "../../packages/flowy-sync" },
+    { "path": "../../packages/block-editor-solid" }
+  ]
+}

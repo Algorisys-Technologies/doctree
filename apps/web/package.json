@@ -1,0 +1,24 @@
+{
+  "name": "@flowy/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@algorisys/zen-ui-solid": "14.2.3",
+    "@flowy/block-editor-solid": "workspace:*",
+    "@flowy/model": "workspace:*",
+    "@flowy/sync": "workspace:*",
+    "solid-js": "1.9.20",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "vite": "8.4.1",
+    "vite-plugin-solid": "2.11.17"
+  }
+}
