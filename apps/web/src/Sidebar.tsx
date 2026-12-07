@@ -19,6 +19,7 @@ import { type TreeItem } from "@doctree/model";
 import { createDatabasePage } from "./database/create";
 import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
+import { QuickFind, useQuickFindShortcut } from "./QuickFind";
 import { ShareDialog } from "./ShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -102,6 +103,9 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
   const [profile, setProfile] = createSignal(false);
+  const [finding, setFinding] = createSignal(false);
+  useQuickFindShortcut(() => setFinding(true));
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   // Re-read the name after a rename (the session object is not reactive).
   const [nameVersion, setNameVersion] = createSignal(0);
 
@@ -219,7 +223,17 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
       <SidebarContent>
         <div class="dt-search">
           <Search size="sm" placeholder="Filter pages" aria-label="Filter pages" value={filter()} onValueChange={setFilter} />
+          <button
+            type="button"
+            class="dt-row-btn dt-find-btn"
+            aria-label="Find a page"
+            title={`Find a page (${mac ? "⌘" : "Ctrl+"}P)`}
+            onClick={() => setFinding(true)}
+          >
+            <Icon name="search" size={15} />
+          </button>
         </div>
+        <QuickFind ws={props.ws} open={finding()} onOpenChange={setFinding} />
         <For each={spaces()}>
           {(space) => (
             <section class="dt-space">

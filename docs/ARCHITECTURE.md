@@ -359,6 +359,8 @@ One protocol, with no Redis dependency. Schema:
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups and formulas. To do: media fields, and loading rows lazily for large databases.
-4. **Mobile + polish.** Tauri iOS/Android builds and a mobile layout, search
-   (Ctrl/Cmd+P), import/export (Markdown), publish, templates.
+4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
+   titles and where they are. To do: Tauri iOS/Android builds and a mobile
+   layout, full-text search (server `tsvector`), import/export (Markdown),
+   publish, templates.
 5. **AI.** Writer actions in the editor, chat over the workspace with pgvector.
