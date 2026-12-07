@@ -37,7 +37,8 @@ Needs Rust (stable), [bun](https://bun.sh), Docker, and the
 
 ```sh
 bun install
-docker compose up -d                 # Postgres on 127.0.0.1:54329
+docker compose up -d                 # Postgres on 127.0.0.1:54329, Mailpit (dev email) on :1025
+                                     # every email the server sends lands in http://localhost:8025
 cp .env.example .env
 
 set -a; . ./.env; set +a             # the server reads its settings from the environment

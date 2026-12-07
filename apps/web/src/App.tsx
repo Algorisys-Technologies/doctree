@@ -1,6 +1,6 @@
 import { Match, Show, Switch, createResource, createSignal, onCleanup } from "solid-js";
 import { Button, SidebarProvider } from "@algorisys/zen-ui-solid";
-import { ApiError, Session } from "./api";
+import { ApiError, Session, defaultServer } from "./api";
 import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
 import { route } from "./route";
@@ -9,11 +9,17 @@ import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
 import { openCloudWorkspace, openLocalWorkspace, type Workspace } from "./workspace";
 
-type Mode = { kind: "auth"; reason?: string } | { kind: "local" } | { kind: "cloud"; session: Session };
+type Mode =
+  | { kind: "auth"; reason?: string }
+  | { kind: "local" }
+  | { kind: "cloud"; session: Session }
+  | { kind: "link"; link: { kind: "link" | "invite"; token: string } };
 
 const MODE_KEY = "doctree.mode";
 
 function initialMode(): Mode {
+  const link = takeEmailLink();
+  if (link) return { kind: "link", link };
   const session = Session.restore();
   if (session) return { kind: "cloud", session };
   if (localStorage.getItem(MODE_KEY) === "local") return { kind: "local" };
@@ -21,6 +27,24 @@ function initialMode(): Mode {
 }
 
 const store = createStore();
+
+/** A link from an email (`#/auth/link/<token>` or `#/invite/<token>`), taken out of the address bar. */
+function takeEmailLink(): { kind: "link" | "invite"; token: string } | null {
+  const m = /^#\/(auth\/link|invite)\/([0-9a-f]{64})$/.exec(location.hash);
+  if (!m) return null;
+  // Keep the token out of history, bookmarks and screenshots.
+  history.replaceState(null, "", location.pathname + location.search);
+  return { kind: m[1] === "invite" ? "invite" : "link", token: m[2]! };
+}
+
+/** Follow an email link: it signs in (as its address) and replaces any session we had. */
+async function followEmailLink(link: { kind: "link" | "invite"; token: string }): Promise<Session> {
+  const previous = Session.restore();
+  const server = previous?.server ?? defaultServer();
+  const session = link.kind === "invite" ? await Session.acceptInvite(server, link.token) : await Session.followLink(server, link.token);
+  if (previous && previous.user.id !== session.user.id) await previous.signOut().catch(() => {});
+  return session;
+}
 
 async function open(mode: Mode): Promise<Workspace | null> {
   if (mode.kind === "local") return openLocalWorkspace(store);
@@ -40,6 +64,17 @@ async function open(mode: Mode): Promise<Workspace | null> {
 export function App() {
   const [mode, setMode] = createSignal<Mode>(initialMode());
   const [ws] = createResource(mode, async (m) => {
+    if (m.kind === "link") {
+      try {
+        const session = await followEmailLink(m.link);
+        // Session.signOut on the previous account cleared storage; save this one.
+        await session.refreshMe();
+        switchTo({ kind: "cloud", session });
+      } catch (err) {
+        switchTo({ kind: "auth", reason: err instanceof ApiError ? err.message : "Could not reach the server to follow the link." });
+      }
+      return null;
+    }
     try {
       return await open(m);
     } catch (err) {
@@ -64,6 +99,14 @@ export function App() {
     location.hash = "";
     setMode(next);
   };
+
+  // An email link pasted into (or opened in) a tab that is already running.
+  const onHash = () => {
+    const link = takeEmailLink();
+    if (link) switchTo({ kind: "link", link });
+  };
+  window.addEventListener("hashchange", onHash);
+  onCleanup(() => window.removeEventListener("hashchange", onHash));
 
   const signOut = async (session: Session) => {
     await session.signOut();
@@ -127,7 +170,9 @@ export function App() {
         }}
       </Match>
       <Match when={true}>
-        <p class="dt-empty">{mode().kind === "cloud" ? "Opening your workspace…" : "Opening…"}</p>
+        <p class="dt-empty">
+          {mode().kind === "link" ? "Signing you in…" : mode().kind === "cloud" ? "Opening your workspace…" : "Opening…"}
+        </p>
       </Match>
     </Switch>
   );

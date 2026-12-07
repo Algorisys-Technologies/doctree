@@ -178,19 +178,42 @@ One protocol, with no Redis dependency. Schema:
   - Sign-up creates the user and a workspace. The server writes that workspace's
     folder doc (General and Private spaces) itself, so two devices signing in
     at once never both create it.
-  - Later: magic links, OAuth (Google, GitHub), and rate limiting on sign-in.
-- **Permissions:** `workspace_member(role: owner|member|guest)`. Owners add members
-  who already have an account. Guests with per-page grants (`page_grant`) are not
-  enforced by the sync server yet, so they cannot be added.
-- **REST:** `POST /api/auth/{signup,login,refresh,logout}`, `GET /api/me`,
-  `POST /api/workspaces`, `GET|POST /api/workspaces/{id}/members`, and
-  `GET /api/workspaces/{id}/sync` (WebSocket). Later: `/files` (S3 presigned
+  - **Email links** are single-use random tokens stored as hashes (`email_token`):
+    - a magic sign-in link lasts 15 minutes and creates the account if needed;
+    - a sign-up confirmation link lasts 2 days;
+    - an invitation lasts 7 days.
+  - Links point at `DOCTREE_APP_URL` (server configuration, never the request) and
+    carry the token in the URL fragment. The app removes it from the address bar at once.
+  - **Pre-hijacking defence:** following a magic link or invitation proves the
+    address. The first time an address is proved that way, a password set before
+    verification is removed and its sessions end. Someone who registered an
+    address that isn't theirs loses the account to its real owner. The sign-up's
+    own confirmation link keeps the password.
+  - **Rate limits** (in memory, per process): 10 sign-in attempts per address
+    per 15 minutes, 5 emails per recipient per hour, 100 invitations per sender a day.
+  - **Mail:** any SMTP server (`DOCTREE_SMTP_URL`). In development that is Mailpit
+    from docker compose, with its inbox at http://localhost:8025. With no SMTP
+    configured, emails go to the server log. Mail is sent in the background.
+  - Later: OAuth (Google, GitHub).
+- **Permissions:** `workspace_member(role: owner|member|guest)`. Owners invite anyone
+  by email. Following the invitation signs the invitee in (creating the account
+  if needed) and makes them a member. Guests with per-page grants (`page_grant`)
+  are not enforced by the sync server yet, so they cannot be invited.
+- **REST:**
+  - Auth: `POST /api/auth/{signup,login,refresh,logout,magic,link}`.
+  - `POST /api/invites/accept`, `GET /api/me`, `POST /api/workspaces`.
+  - Members and invites: `GET /api/workspaces/{id}/members` and
+    `GET|POST|DELETE /api/workspaces/{id}/invites`.
+  - `POST /api/workspaces/{id}/docs/delete`: deleting for good leaves a tombstone
+    with the content wiped, so a device holding a stale copy cannot bring the
+    page back.
+  - `GET /api/workspaces/{id}/sync` (WebSocket). Later: `/files` (S3 presigned
   upload and download), `/search`, `/publish/*`, `/ai/*`.
 - **Static app:** with `DOCTREE_WEB_DIR`, the server also serves the web build,
   so the app and API share an origin. In development Vite proxies `/api`.
 - **Tables:** `app_user`, `refresh_token`, `workspace`, `workspace_member`,
   `page_grant`, `collab(oid, workspace_id, kind, state, state_vector, compacted_seq)`,
-  `collab_update`, `file_object`. Later: `invite`, `collab_index` (full-text search plus
+  `collab_update`, `email_token`, `file_object`. Later: `collab_index` (full-text search plus
   pgvector) and `published_page`.
 - **Search:** the compactor extracts plain text into a Postgres `tsvector`.
   Embeddings with pgvector come later.
@@ -202,10 +225,10 @@ One protocol, with no Redis dependency. Schema:
 1. **Local-first pages + editor (single user, offline).** Folder tree in the
    sidebar, create/rename/move/delete pages, trash, the block editor with core
    blocks, IndexedDB and SQLite storage. Web and desktop.
-2. **Server + sync.** Done: accounts, workspaces and members, the WebSocket
-   sync with compaction, offline edits, remote cursors. Still to do: email
-   invites and magic links, file uploads, guests, deleting docs on the server
-   when a page is deleted for good, and one socket shared by all tabs.
+2. **Server + sync.** Done: accounts, magic links, email invitations, workspaces
+   and members, the WebSocket sync with compaction, offline edits, remote
+   cursors, server-side deletion, rate limits. Still to do: file uploads, guests,
+   password reset (magic links cover it for now), and one socket shared by all tabs.
 3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
    editors, filters, sorts and groups, then board, calendar, row pages, and
    inline databases in documents. Then relation, rollup and formula.

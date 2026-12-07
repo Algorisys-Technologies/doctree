@@ -15,5 +15,12 @@ services:
       test: ["CMD-SHELL", "pg_isready -U doctree"]
       interval: 2s
       retries: 30
+  # Catches every email the server sends in development (the maintained
+  # successor of MailHog). Inbox: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports:
+      - "127.0.0.1:1025:1025"   # SMTP
+      - "127.0.0.1:8025:8025"   # web inbox and API
 volumes:
   postgres_data:

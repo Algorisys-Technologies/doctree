@@ -30,7 +30,8 @@ async fn main() -> anyhow::Result<()> {
     if let Some(db) = &db {
         doctree_server::compactor::spawn(db.clone());
     }
-    let app = doctree_server::router(doctree_server::AppState::new(db, keys), web_dir);
+    let mailer = doctree_server::mail::Mailer::from_env()?;
+    let app = doctree_server::router(doctree_server::AppState::new(db, keys, mailer), web_dir);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on http://{bind}");
     axum::serve(listener, app)

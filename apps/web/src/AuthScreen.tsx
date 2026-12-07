@@ -19,6 +19,9 @@ import { ApiError, Session, defaultServer } from "./api";
 /** Sign in, create an account, or keep working on this device only. */
 export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void; reason?: string }) {
   const [mode, setMode] = createSignal<"signin" | "signup">("signin");
+  // Sign in by an emailed link instead of a password.
+  const [byLink, setByLink] = createSignal(false);
+  const [linkSentTo, setLinkSentTo] = createSignal("");
   const [server, setServer] = createSignal(Session.restore()?.server ?? defaultServer());
   const [email, setEmail] = createSignal("");
   const [password, setPassword] = createSignal("");
@@ -33,6 +36,11 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
     setError("");
     try {
       const base = server().replace(/\/+$/, "");
+      if (byLink()) {
+        await Session.requestMagicLink(base, email());
+        setLinkSentTo(email().trim());
+        return;
+      }
       const session =
         mode() === "signin" ? await Session.signIn(base, email(), password()) : await Session.signUp(base, email(), password(), name());
       props.onSession(session);
@@ -51,7 +59,20 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
           <CardDescription>Your pages, synced across your devices and shared with your team.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Tabs value={mode()} onChange={(v) => setMode(v as "signin" | "signup")}>
+          <Show when={linkSentTo()}>
+            <Alert color="success" variant="soft">
+              <AlertDescription>
+                We sent a sign-in link to {linkSentTo()}. It works once, for 15 minutes. You can close this tab.
+              </AlertDescription>
+            </Alert>
+          </Show>
+          <Tabs
+            value={mode()}
+            onChange={(v) => {
+              setMode(v as "signin" | "signup");
+              setByLink(false);
+            }}
+          >
             <TabsList variant="pills">
               <TabsTrigger value="signin">Sign in</TabsTrigger>
               <TabsTrigger value="signup">Create account</TabsTrigger>
@@ -68,6 +89,7 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
               <Label for="dt-email">Email</Label>
               <Input id="dt-email" type="email" required autocomplete="email" value={email()} onInput={(e) => setEmail(e.currentTarget.value)} />
             </div>
+            <Show when={!byLink()}>
             <div class="dt-field">
               <Label for="dt-password">Password</Label>
               <Input
@@ -80,6 +102,12 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
                 onInput={(e) => setPassword(e.currentTarget.value)}
               />
             </div>
+            </Show>
+            <Show when={mode() === "signin"}>
+              <button type="button" class="dt-link" onClick={() => setByLink(!byLink())}>
+                {byLink() ? "Use a password instead" : "Email me a sign-in link instead"}
+              </button>
+            </Show>
             <Show
               when={showServer()}
               fallback={
@@ -99,7 +127,7 @@ export function AuthScreen(props: { onSession(s: Session): void; onLocal(): void
               </Alert>
             </Show>
             <Button type="submit" loading={busy()}>
-              {mode() === "signin" ? "Sign in" : "Create account"}
+              {byLink() ? "Email me a link" : mode() === "signin" ? "Sign in" : "Create account"}
             </Button>
           </form>
           <button type="button" class="dt-link dt-auth-local" onClick={props.onLocal}>

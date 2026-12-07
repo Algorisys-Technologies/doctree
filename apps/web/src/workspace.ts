@@ -89,16 +89,40 @@ const timeout = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
  */
 export async function openCloudWorkspace(store: DocStore, session: Session, workspaceId: string): Promise<Workspace> {
   const [status, setStatus] = createSignal<SyncStatus>("connecting");
+  // Server-side deletions wait here until they go through (we may be offline).
+  const deletesKey = `doctree.deletes.${workspaceId}`;
+  const pendingDeletes = (): string[] => JSON.parse(localStorage.getItem(deletesKey) ?? "[]") as string[];
+  const queueDeletes = (ids: string[]) => localStorage.setItem(deletesKey, JSON.stringify([...new Set([...pendingDeletes(), ...ids])]));
+  let deleting = false;
+  async function flushDeletes() {
+    const ids = pendingDeletes();
+    if (deleting || ids.length === 0) return;
+    deleting = true;
+    try {
+      await session.deleteDocs(workspaceId, ids);
+      const left = pendingDeletes().filter((id) => !ids.includes(id));
+      localStorage.setItem(deletesKey, JSON.stringify(left));
+    } catch {
+      /* offline or signed out: retried on the next reconnect */
+    } finally {
+      deleting = false;
+    }
+  }
+
   let ready = false; // flushPending needs the helpers below
   const flushPendingLater = () => ready && flushPending();
+  const dirty = new LocalDirtyStore(`doctree.dirty.${workspaceId}`);
   const sync = new SyncClient({
     url: session.syncUrl(workspaceId),
     token: () => session.accessToken(),
-    dirty: new LocalDirtyStore(`doctree.dirty.${workspaceId}`),
+    dirty,
     onStatus(s) {
       setStatus(s);
       // Pages edited offline and closed since: send their edits now.
-      if (s === "online") flushPendingLater();
+      if (s === "online") {
+        flushPendingLater();
+        void flushDeletes();
+      }
     },
     onNotice: (n) => console.warn(`sync: ${n.code}: ${n.message}`),
   });
@@ -211,6 +235,9 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     async deleteForever(pageId) {
       const ids = folder.removeForever(pageId);
       await Promise.all(ids.map((id) => store.remove(id)));
+      for (const id of ids) dirty.delete(id); // nothing left to send
+      queueDeletes(ids);
+      void flushDeletes();
     },
     async close() {
       window.removeEventListener("online", onOnline);

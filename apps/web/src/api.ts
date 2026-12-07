@@ -14,6 +14,12 @@ export interface WorkspaceInfo {
   role: "owner" | "member" | "guest";
 }
 
+export interface PendingInvite {
+  email: string;
+  created_at: string;
+  expires_at: string;
+}
+
 export interface Member {
   user_id: string;
   email: string;
@@ -63,6 +69,7 @@ interface SessionResponse {
   refresh_token: string;
   expires_in: number;
   new_workspace?: string;
+  open_workspace?: string;
 }
 
 /**
@@ -102,7 +109,13 @@ export class Session {
   }
 
   private static async start(server: string, res: SessionResponse): Promise<Session> {
-    const session = new Session({ server, user: res.user, refreshToken: res.refresh_token, workspaces: [], current: res.new_workspace });
+    const session = new Session({
+      server,
+      user: res.user,
+      refreshToken: res.refresh_token,
+      workspaces: [],
+      current: res.open_workspace ?? res.new_workspace,
+    });
     session.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
     if (res.new_workspace) localStorage.setItem(`doctree.welcome.${res.new_workspace}`, "1");
     await session.refreshMe();
@@ -116,6 +129,23 @@ export class Session {
 
   static async signIn(server: string, email: string, password: string): Promise<Session> {
     const res = await request<SessionResponse>(server, "/api/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+    return Session.start(server, res);
+  }
+
+  /** Email a sign-in link. Following it creates the account if there is none. */
+  static async requestMagicLink(server: string, email: string): Promise<void> {
+    await request(server, "/api/auth/magic", { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  /** A sign-in or confirmation link from an email. */
+  static async followLink(server: string, token: string): Promise<Session> {
+    const res = await request<SessionResponse>(server, "/api/auth/link", { method: "POST", body: JSON.stringify({ token }) });
+    return Session.start(server, res);
+  }
+
+  /** An invitation link: signs in as the invited address and joins the workspace. */
+  static async acceptInvite(server: string, token: string): Promise<Session> {
+    const res = await request<SessionResponse>(server, "/api/invites/accept", { method: "POST", body: JSON.stringify({ token }) });
     return Session.start(server, res);
   }
 
@@ -175,8 +205,21 @@ export class Session {
     return this.authed<Member[]>(`/api/workspaces/${workspaceId}/members`);
   }
 
-  addMember(workspaceId: string, email: string) {
-    return this.authed<void>(`/api/workspaces/${workspaceId}/members`, { method: "POST", body: JSON.stringify({ email }) });
+  invites(workspaceId: string) {
+    return this.authed<PendingInvite[]>(`/api/workspaces/${workspaceId}/invites`);
+  }
+
+  invite(workspaceId: string, email: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/invites`, { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  revokeInvite(workspaceId: string, email: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/invites?email=${encodeURIComponent(email)}`, { method: "DELETE" });
+  }
+
+  /** Delete docs on the server for good (pages emptied from the trash). */
+  deleteDocs(workspaceId: string, oids: string[]) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/docs/delete`, { method: "POST", body: JSON.stringify({ oids }) });
   }
 
   async signOut() {

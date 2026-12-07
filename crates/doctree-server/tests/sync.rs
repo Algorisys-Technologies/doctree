@@ -27,17 +27,19 @@ struct Server {
     app: axum::Router,
     addr: std::net::SocketAddr,
     db: doctree_db::PgPool,
+    outbox: std::sync::Arc<std::sync::Mutex<Vec<doctree_server::mail::Email>>>,
 }
 
 async fn start() -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = doctree_db::connect_and_migrate(&url).await.expect("database");
-    let app = router(AppState::new(Some(db.clone()), Keys::random()), None);
+    let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
+    let app = router(AppState::new(Some(db.clone()), Keys::random(), mailer), None);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
-    Some(Server { app, addr, db })
+    Some(Server { app, addr, db, outbox })
 }
 
 impl Server {
@@ -57,6 +59,24 @@ impl Server {
         let (status, body) = self.call("POST", "/api/auth/signup", None, json!({"email": email, "password": "long enough"})).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         body
+    }
+
+    /// How many emails have been sent so far; pass it to `token_from_email`.
+    fn sent(&self) -> usize {
+        self.outbox.lock().unwrap().len()
+    }
+
+    /// The token from the first email to `to` with `route` sent after `after` emails.
+    async fn token_from_email(&self, after: usize, to: &str, route: &str) -> String {
+        for _ in 0..100 {
+            let found = self.outbox.lock().unwrap().iter().skip(after).find(|e| e.to == to && e.body.contains(route)).cloned();
+            if let Some(email) = found {
+                let at = email.body.find(route).unwrap() + route.len();
+                return email.body[at..].chars().take_while(char::is_ascii_hexdigit).collect();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no email to {to} with {route}");
     }
 
     async fn socket(&self, workspace: &str, token: &str) -> Socket {
@@ -214,19 +234,13 @@ async fn accounts_and_refresh_tokens() {
     let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": renewed_token})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Owners add members; members then see the workspace.
-    let other = server.sign_up().await;
-    let workspace = session["new_workspace"].as_str().unwrap();
-    let path = format!("/api/workspaces/{workspace}/members");
-    let owner_token = session["access_token"].as_str().unwrap();
-    let (status, _) = server.call("POST", &path, Some(owner_token), json!({"email": other["user"]["email"]})).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, me) = server.call("GET", "/api/me", Some(other["access_token"].as_str().unwrap()), Value::Null).await;
-    let ids: Vec<&str> = me["workspaces"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
-    assert!(ids.contains(&workspace));
-    // ...but members cannot add people.
-    let (status, _) = server.call("POST", &path, Some(other["access_token"].as_str().unwrap()), json!({"email": email})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Wrong passwords are limited per address.
+    let mut limited = false;
+    for _ in 0..12 {
+        let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "nope nope"})).await;
+        limited |= status == StatusCode::TOO_MANY_REQUESTS;
+    }
+    assert!(limited);
 }
 
 /// Mark a refresh token as used a minute ago.
@@ -238,4 +252,150 @@ async fn sqlx_age_token(server: &Server, token: &str) {
         .execute(&server.db)
         .await
         .unwrap();
+}
+
+fn new_email(prefix: &str) -> String {
+    format!("{prefix}-{}@test.doctree", Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn magic_links_sign_in_and_create_accounts() {
+    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let email = new_email("magic");
+    let mark = server.sent();
+    let (status, _) = server.call("POST", "/api/auth/magic", None, json!({"email": email})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let token = server.token_from_email(mark, &email, "/#/auth/link/").await;
+    assert_eq!(token.len(), 64);
+
+    // Following the link creates the account and its workspace...
+    let (status, session) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    assert_eq!(session["user"]["email"], email.as_str());
+    assert!(session["new_workspace"].is_string());
+    // ...and works once.
+    let (status, body) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
+    assert_eq!((status, body["error"].as_str()), (StatusCode::GONE, Some("link_expired")));
+    // A second link signs in to the same account.
+    let mark = server.sent();
+    server.call("POST", "/api/auth/magic", None, json!({"email": email.to_uppercase()})).await;
+    let again = server.token_from_email(mark, &email, "/#/auth/link/").await;
+    assert_ne!(again, token);
+    let (_, second) = server.call("POST", "/api/auth/link", None, json!({"token": again})).await;
+    assert_eq!(second["user"]["id"], session["user"]["id"]);
+    assert!(second["new_workspace"].is_null());
+
+    // At most five emails an hour to one address.
+    let mut statuses = vec![];
+    for _ in 0..5 {
+        statuses.push(server.call("POST", "/api/auth/magic", None, json!({"email": email})).await.0);
+    }
+    assert!(statuses.contains(&StatusCode::TOO_MANY_REQUESTS));
+}
+
+#[tokio::test]
+async fn an_email_link_evicts_a_squatter_but_a_confirmation_does_not() {
+    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+
+    // Someone registers an address that is not theirs.
+    let victim = new_email("victim");
+    let (status, squat) = server.call("POST", "/api/auth/signup", None, json!({"email": victim, "password": "squatter pass"})).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // The real owner signs in by email: the squatter's password and session die.
+    let mark = server.sent();
+    server.call("POST", "/api/auth/magic", None, json!({"email": victim})).await;
+    let token = server.token_from_email(mark, &victim, "/#/auth/link/").await;
+    let (status, _) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": victim, "password": "squatter pass"})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": squat["refresh_token"]})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // An honest sign-up confirms its address with the link it was sent, keeping its password.
+    let honest = new_email("honest");
+    let mark = server.sent();
+    server.call("POST", "/api/auth/signup", None, json!({"email": honest, "password": "my own pass"})).await;
+    let confirm = server.token_from_email(mark, &honest, "/#/auth/link/").await;
+    let (status, _) = server.call("POST", "/api/auth/link", None, json!({"token": confirm})).await;
+    assert_eq!(status, StatusCode::OK);
+    // Verified once, later magic links change nothing.
+    let mark = server.sent();
+    server.call("POST", "/api/auth/magic", None, json!({"email": honest})).await;
+    let magic = server.token_from_email(mark, &honest, "/#/auth/link/").await;
+    server.call("POST", "/api/auth/link", None, json!({"token": magic})).await;
+    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": honest, "password": "my own pass"})).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn invitations_and_deleting_docs() {
+    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let invites = format!("/api/workspaces/{workspace}/invites");
+
+    // Invite someone with no account yet.
+    let guest = new_email("invitee");
+    let mark = server.sent();
+    let (status, _) = server.call("POST", &invites, Some(owner_token), json!({"email": guest})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, pending) = server.call("GET", &invites, Some(owner_token), Value::Null).await;
+    assert_eq!(pending[0]["email"], guest.as_str());
+    let token = server.token_from_email(mark, &guest, "/#/invite/").await;
+
+    // The link creates their account, signs them in and opens the workspace.
+    let (status, joined) = server.call("POST", "/api/invites/accept", None, json!({"token": token})).await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["open_workspace"], workspace);
+    let member_token = joined["access_token"].as_str().unwrap();
+    let (_, me) = server.call("GET", "/api/me", Some(member_token), Value::Null).await;
+    let roles: Vec<(&str, &str)> = me["workspaces"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap(), w["role"].as_str().unwrap())).collect();
+    assert!(roles.contains(&(workspace, "member")));
+    let (_, pending) = server.call("GET", &invites, Some(owner_token), Value::Null).await;
+    assert_eq!(pending.as_array().unwrap().len(), 0);
+    // Used invitations do not work twice; members cannot invite; members are not re-invited.
+    let (status, _) = server.call("POST", "/api/invites/accept", None, json!({"token": token})).await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _) = server.call("POST", &invites, Some(member_token), json!({"email": new_email("x")})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server.call("POST", &invites, Some(owner_token), json!({"email": guest})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A revoked invitation stops working.
+    let other = new_email("revoked");
+    let mark = server.sent();
+    server.call("POST", &invites, Some(owner_token), json!({"email": other})).await;
+    let revoked = server.token_from_email(mark, &other, "/#/invite/").await;
+    let (status, _) = server.call("DELETE", &format!("{invites}?email={other}"), Some(owner_token), Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = server.call("POST", "/api/invites/accept", None, json!({"token": revoked})).await;
+    assert_eq!(status, StatusCode::GONE);
+
+    // Deleting a page for good wipes it on the server, and a device with a
+    // copy cannot bring it back.
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    let page = Uuid::new_v4();
+    let mut a = server.socket(workspace, member_token).await;
+    ready(&mut a).await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    let text = doc.get_or_insert_text("t");
+    let update = {
+        let mut txn = doc.transact_mut();
+        text.insert(&mut txn, 0, "secret");
+        txn.encode_update_v1()
+    };
+    send(&mut a, Frame::Update(Update { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, seq: 0, update })).await;
+    let Ok(Frame::Ack(_)) = next(&mut a).await else { panic!("expected ack") };
+    let path = format!("/api/workspaces/{workspace}/docs/delete");
+    let (status, _) = server.call("POST", &path, Some(member_token), json!({"oids": [page, ws_id]})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let head = doctree_db::collab_head(&server.db, page).await.unwrap();
+    assert!(head.is_none(), "the page is gone");
+    assert!(doctree_db::collab_head(&server.db, ws_id).await.unwrap().is_some(), "the folder doc is never deleted");
+    send(&mut a, Frame::SyncRequest(SyncRequest { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, state_vector: vec![0] })).await;
+    let Ok(Frame::Notice(n)) = next(&mut a).await else { panic!() };
+    assert_eq!(n.code, "gone");
 }

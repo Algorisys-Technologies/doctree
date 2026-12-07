@@ -126,3 +126,4 @@ body {
 .dt-ws-switch:focus-visible { outline: 2px solid var(--zen-color-primary); outline-offset: 2px; }
 .dt-ws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-ws-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; }
+.dt-subheading { margin: 16px 0 0; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--zen-color-muted-fg); }

@@ -28,7 +28,12 @@ pub async fn run_once(db: &PgPool, max_pending: i64, idle_secs: f64) -> anyhow::
     let mut done = 0;
     for oid in doctree_db::compaction_candidates(db, max_pending, idle_secs).await? {
         let mut tx = db.begin().await?;
-        let Some((state, updates)) = doctree_db::lock_for_compaction(&mut tx, oid).await? else { continue };
+        let Some((state, updates)) = doctree_db::lock_for_compaction(&mut tx, oid).await? else {
+            // Deleted: late updates from a socket that was still attached go too.
+            doctree_db::drop_updates(&mut tx, oid).await?;
+            tx.commit().await?;
+            continue;
+        };
         if updates.is_empty() {
             continue;
         }

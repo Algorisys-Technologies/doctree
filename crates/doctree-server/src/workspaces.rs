@@ -1,15 +1,16 @@
 //! Workspaces and their members.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use doctree_collab::{SeedPage, folder_seed};
 use doctree_db::sqlx::{Postgres, Transaction};
 use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, LinkToken, Session, allow_mail, expired_link, hash_token, issue, new_token, normalize_email, sign_in_by_email, too_many};
+use crate::mail::Email;
 use crate::error::{ApiError, ApiResult};
 use crate::AppState;
 
@@ -79,35 +80,129 @@ pub async fn members(
     Ok(Json(doctree_db::members(state.db()?, workspace).await?))
 }
 
+const INVITE_TTL: Duration = Duration::days(7);
+/// Invitations one person may send per day.
+const INVITES_PER_DAY: usize = 100;
+
+fn require_owner(role: &str) -> ApiResult<()> {
+    if role == "owner" { Ok(()) } else { Err(ApiError::forbidden()) }
+}
+
 #[derive(Deserialize)]
-pub struct AddMember {
+pub struct Invite {
     email: String,
-    #[serde(default = "default_role")]
-    role: String,
 }
 
-fn default_role() -> String {
-    "member".into()
-}
-
-/// Owners add people who already have an account. (Email invitations come later.)
-pub async fn add_member(
+/// Owners invite anyone by email. The link signs the invitee in (creating
+/// their account if needed) and makes them a member.
+pub async fn invite(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path(workspace): Path<Uuid>,
-    Json(body): Json<AddMember>,
+    Json(body): Json<Invite>,
 ) -> ApiResult<StatusCode> {
-    if require_role(&state, workspace, user).await? != "owner" {
-        return Err(ApiError::forbidden());
-    }
-    if body.role != "member" {
-        // Guests need per-page grants, which the sync server does not enforce yet.
-        return Err(ApiError::bad_request("unsupported_role", "Only members can be added for now."));
-    }
+    require_owner(&require_role(&state, workspace, user).await?)?;
     let db = state.db()?;
-    let invitee = doctree_db::user_by_email(db, body.email.trim())
+    let email = normalize_email(&body.email)?;
+    let already = doctree_db::members(db, workspace).await?.into_iter().any(|m| m.email.eq_ignore_ascii_case(&email));
+    if already {
+        return Err(ApiError::new(StatusCode::CONFLICT, "already_member", "This person is already a member."));
+    }
+    if !state.limits.allow(&format!("invites:{user}"), INVITES_PER_DAY, std::time::Duration::from_secs(86_400)) {
+        return Err(too_many());
+    }
+    allow_mail(&state, &email)?;
+
+    let inviter = doctree_db::user_by_id(db, user).await?.ok_or_else(ApiError::unauthorized)?;
+    let ws_name = doctree_db::workspaces_of(db, user)
         .await?
-        .ok_or_else(|| ApiError::not_found("no_such_user", "Nobody has an account with that email yet."))?;
-    doctree_db::upsert_member(db, workspace, invitee.id, &body.role).await?;
+        .into_iter()
+        .find(|w| w.id == workspace)
+        .map(|w| w.name)
+        .unwrap_or_else(|| "a workspace".into());
+    let (token, token_hash) = new_token();
+    doctree_db::create_email_token(db, doctree_db::NewEmailToken {
+        token_hash: &token_hash,
+        purpose: doctree_db::EmailPurpose::Invite,
+        email: &email,
+        workspace: Some(workspace),
+        invited_by: Some(user),
+        expires_at: OffsetDateTime::now_utc() + INVITE_TTL,
+    })
+    .await?;
+    let who = if inviter.name.is_empty() { inviter.email.clone() } else { format!("{} ({})", inviter.name, inviter.email) };
+    state.mailer.send(Email {
+        to: email,
+        subject: format!("{} invited you to {ws_name} on Doctree", if inviter.name.is_empty() { &inviter.email } else { &inviter.name }),
+        body: format!(
+            "{who} invited you to edit \"{ws_name}\" with them on Doctree.\n\n\
+             Join here:\n\n{}\n\n\
+             The link works once, for {} days. If you were not expecting it, ignore this email.\n",
+            state.mailer.link(&format!("/invite/{token}")),
+            INVITE_TTL.whole_days(),
+        ),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn invites(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(workspace): Path<Uuid>,
+) -> ApiResult<Json<Vec<doctree_db::PendingInvite>>> {
+    require_role(&state, workspace, user).await?;
+    Ok(Json(doctree_db::pending_invites(state.db()?, workspace).await?))
+}
+
+#[derive(Deserialize)]
+pub struct RevokeInvite {
+    email: String,
+}
+
+pub async fn revoke_invite(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(workspace): Path<Uuid>,
+    Query(q): Query<RevokeInvite>,
+) -> ApiResult<StatusCode> {
+    require_owner(&require_role(&state, workspace, user).await?)?;
+    doctree_db::revoke_invites(state.db()?, workspace, q.email.trim()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Follow an invitation link: sign in as the invited address (creating the
+/// account if needed) and join the workspace.
+pub async fn accept_invite(State(state): State<AppState>, Json(body): Json<LinkToken>) -> ApiResult<Json<Session>> {
+    let db = state.db()?;
+    let mut tx = db.begin().await?;
+    let used = doctree_db::consume_email_token(&mut tx, &hash_token(&body.token), doctree_db::EmailPurpose::Invite)
+        .await?
+        .ok_or_else(expired_link)?;
+    let workspace = used.workspace_id.ok_or_else(expired_link)?;
+    let (user, new_workspace) = sign_in_by_email(&mut tx, &used.email, false).await?;
+    doctree_db::upsert_member(&mut *tx, workspace, user.id, "member").await?;
+    tx.commit().await?;
+    tracing::info!(user = %user.id, %workspace, "joined by invitation");
+    Ok(Json(issue(&state, user, new_workspace, Some(workspace)).await?))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteDocs {
+    oids: Vec<Uuid>,
+}
+
+/// Delete docs for good (pages emptied from the trash). Members can edit
+/// every page, so members can delete them too.
+pub async fn delete_docs(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(workspace): Path<Uuid>,
+    Json(body): Json<DeleteDocs>,
+) -> ApiResult<StatusCode> {
+    require_role(&state, workspace, user).await?;
+    if body.oids.len() > 10_000 {
+        return Err(ApiError::bad_request("too_many_docs", "Delete at most 10000 docs at once."));
+    }
+    doctree_db::delete_collabs(state.db()?, workspace, &body.oids).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -5,6 +5,9 @@
 //! - Refresh tokens: 32 random bytes, stored only as a SHA-256 hash, valid for
 //!   30 days. Each refresh returns a new one; the old one keeps working for a
 //!   few seconds only, so a client that lost the response can retry.
+//! - Email links (magic sign-in, confirmation, invitations): single-use random
+//!   tokens, stored hashed. Following one proves the address; see
+//!   `doctree_db::mark_email_verified` for why that can remove a password.
 
 use std::sync::LazyLock;
 
@@ -22,10 +25,13 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::mail::Email;
 use crate::workspaces::{self, WorkspaceView};
 use crate::AppState;
 
 const ACCESS_TTL: Duration = Duration::minutes(15);
+const MAGIC_LINK_TTL: Duration = Duration::minutes(15);
+const VERIFY_TTL: Duration = Duration::days(2);
 const REFRESH_TTL: Duration = Duration::days(30);
 const MIN_PASSWORD: usize = 8;
 
@@ -63,8 +69,28 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hash_token(token: &str) -> String {
+pub(crate) fn hash_token(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
+}
+
+/// A new random token for a link, and the hash to store.
+pub(crate) fn new_token() -> (String, String) {
+    let token = hex(&random_bytes::<32>());
+    let hash = hash_token(&token);
+    (token, hash)
+}
+
+/// Limits: sign-in attempts per address, and emails per recipient.
+const LOGIN_LIMIT: (usize, std::time::Duration) = (10, std::time::Duration::from_secs(15 * 60));
+pub(crate) const MAIL_LIMIT: (usize, std::time::Duration) = (5, std::time::Duration::from_secs(60 * 60));
+
+pub(crate) fn too_many() -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", "Too many attempts. Try again later.")
+}
+
+/// Count an email to `to`; refuse when that address got too many lately.
+pub(crate) fn allow_mail(state: &AppState, to: &str) -> ApiResult<()> {
+    if state.limits.allow(&format!("mail:{to}"), MAIL_LIMIT.0, MAIL_LIMIT.1) { Ok(()) } else { Err(too_many()) }
 }
 
 pub fn access_token(keys: &Keys, user: Uuid) -> ApiResult<String> {
@@ -132,9 +158,17 @@ pub struct Session {
     /// Set on sign-up: the workspace the server just created.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_workspace: Option<Uuid>,
+    /// Set when the client should open this workspace (an invitation was accepted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_workspace: Option<Uuid>,
 }
 
-async fn issue(state: &AppState, user: doctree_db::User, new_workspace: Option<Uuid>) -> ApiResult<Session> {
+pub(crate) async fn issue(
+    state: &AppState,
+    user: doctree_db::User,
+    new_workspace: Option<Uuid>,
+    open_workspace: Option<Uuid>,
+) -> ApiResult<Session> {
     let db = state.db()?;
     let refresh = hex(&random_bytes::<32>());
     doctree_db::store_refresh_token(db, &hash_token(&refresh), user.id, OffsetDateTime::now_utc() + REFRESH_TTL).await?;
@@ -144,10 +178,11 @@ async fn issue(state: &AppState, user: doctree_db::User, new_workspace: Option<U
         expires_in: ACCESS_TTL.whole_seconds(),
         user: UserView { id: user.id, email: user.email, name: user.name },
         new_workspace,
+        open_workspace,
     })
 }
 
-fn normalize_email(email: &str) -> ApiResult<String> {
+pub(crate) fn normalize_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
     let valid = email.len() <= 254
         && email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
@@ -168,21 +203,133 @@ pub async fn sign_up(State(state): State<AppState>, Json(body): Json<SignUp>) ->
     if body.password.chars().count() < MIN_PASSWORD {
         return Err(ApiError::bad_request("weak_password", format!("Use at least {MIN_PASSWORD} characters.")));
     }
-    let name = match body.name.trim() {
-        "" => email.split('@').next().unwrap_or_default().to_owned(),
-        name => name.chars().take(100).collect(),
-    };
+    let name = display_name(&body.name, &email);
     let hash = hash_password(body.password).await?;
 
     let mut tx = db.begin().await?;
-    let user = doctree_db::create_user(&mut tx, &email, &name, &hash)
+    let user = doctree_db::create_user(&mut tx, &email, &name, Some(&hash), false)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "email_taken", "An account with this email already exists."))?;
     let workspace = workspaces::create_in(&mut tx, user.id, &format!("{name}'s workspace")).await?;
     tx.commit().await?;
 
+    // Ask the owner of the address to confirm it. Someone else may have typed it.
+    if allow_mail(&state, &email).is_ok() {
+        let (token, token_hash) = new_token();
+        doctree_db::create_email_token(db, doctree_db::NewEmailToken {
+            token_hash: &token_hash,
+            purpose: doctree_db::EmailPurpose::VerifyEmail,
+            email: &email,
+            workspace: None,
+            invited_by: None,
+            expires_at: OffsetDateTime::now_utc() + VERIFY_TTL,
+        })
+        .await?;
+        state.mailer.send(Email {
+            to: email.clone(),
+            subject: "Confirm your email for Doctree".into(),
+            body: format!(
+                "Hi {name},\n\nConfirm that this is your email address:\n\n{}\n\n\
+                 If you did not create a Doctree account, ignore this email.\n",
+                state.mailer.link(&format!("/auth/link/{token}")),
+            ),
+        });
+    }
+
     tracing::info!(user = %user.id, "signed up");
-    Ok((StatusCode::CREATED, Json(issue(&state, user, Some(workspace.id)).await?)))
+    Ok((StatusCode::CREATED, Json(issue(&state, user, Some(workspace.id), None).await?)))
+}
+
+fn display_name(given: &str, email: &str) -> String {
+    match given.trim() {
+        "" => email.split('@').next().unwrap_or_default().to_owned(),
+        name => name.chars().take(100).collect(),
+    }
+}
+
+/// Sign in someone who proved they read `email` (they followed a link we sent),
+/// creating the account and its first workspace if there is none.
+/// Returns the user and, for a new account, its workspace.
+pub(crate) async fn sign_in_by_email(
+    tx: &mut doctree_db::sqlx::Transaction<'_, doctree_db::sqlx::Postgres>,
+    email: &str,
+    keep_password: bool,
+) -> ApiResult<(doctree_db::User, Option<Uuid>)> {
+    if let Some(user) = doctree_db::user_by_email_tx(tx, email).await? {
+        doctree_db::mark_email_verified(tx, user.id, keep_password).await?;
+        let user = doctree_db::user_by_email_tx(tx, email).await?.ok_or_else(ApiError::unauthorized)?;
+        return Ok((user, None));
+    }
+    let name = display_name("", email);
+    let user = doctree_db::create_user(tx, email, &name, None, true)
+        .await?
+        .ok_or_else(|| ApiError::internal("the account appeared while creating it"))?;
+    let workspace = workspaces::create_in(tx, user.id, &format!("{name}'s workspace")).await?;
+    tracing::info!(user = %user.id, "signed up by email link");
+    Ok((user, Some(workspace.id)))
+}
+
+#[derive(Deserialize)]
+pub struct MagicLinkRequest {
+    email: String,
+}
+
+/// Email a sign-in link. Answers the same whether or not the address has an
+/// account: following the link creates one.
+pub async fn request_magic_link(State(state): State<AppState>, Json(body): Json<MagicLinkRequest>) -> ApiResult<StatusCode> {
+    let db = state.db()?;
+    let email = normalize_email(&body.email)?;
+    allow_mail(&state, &email)?;
+    let (token, token_hash) = new_token();
+    doctree_db::create_email_token(db, doctree_db::NewEmailToken {
+        token_hash: &token_hash,
+        purpose: doctree_db::EmailPurpose::MagicLink,
+        email: &email,
+        workspace: None,
+        invited_by: None,
+        expires_at: OffsetDateTime::now_utc() + MAGIC_LINK_TTL,
+    })
+    .await?;
+    state.mailer.send(Email {
+        to: email,
+        subject: "Your Doctree sign-in link".into(),
+        body: format!(
+            "Follow this link to sign in to Doctree:\n\n{}\n\n\
+             It works once, for {} minutes. If you did not ask for it, ignore this email.\n",
+            state.mailer.link(&format!("/auth/link/{token}")),
+            MAGIC_LINK_TTL.whole_minutes(),
+        ),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct LinkToken {
+    pub(crate) token: String,
+}
+
+/// Follow a magic link or a confirmation link: sign in (creating the account if needed).
+pub async fn follow_link(State(state): State<AppState>, Json(body): Json<LinkToken>) -> ApiResult<Json<Session>> {
+    let db = state.db()?;
+    let token_hash = hash_token(&body.token);
+    let mut tx = db.begin().await?;
+    let (used, keep_password) =
+        match doctree_db::consume_email_token(&mut tx, &token_hash, doctree_db::EmailPurpose::MagicLink).await? {
+            Some(used) => (used, false),
+            None => {
+                let used = doctree_db::consume_email_token(&mut tx, &token_hash, doctree_db::EmailPurpose::VerifyEmail)
+                    .await?
+                    .ok_or_else(expired_link)?;
+                (used, true)
+            }
+        };
+    let (user, new_workspace) = sign_in_by_email(&mut tx, &used.email, keep_password).await?;
+    tx.commit().await?;
+    Ok(Json(issue(&state, user, new_workspace, None).await?))
+}
+
+pub(crate) fn expired_link() -> ApiError {
+    ApiError::new(StatusCode::GONE, "link_expired", "This link was used already or has expired. Ask for a new one.")
 }
 
 #[derive(Deserialize)]
@@ -195,10 +342,13 @@ pub async fn sign_in(State(state): State<AppState>, Json(body): Json<SignIn>) ->
     let db = state.db()?;
     let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "wrong_credentials", "The email or password is wrong.");
     let email = normalize_email(&body.email).map_err(|_| wrong())?;
+    if !state.limits.allow(&format!("login:{email}"), LOGIN_LIMIT.0, LOGIN_LIMIT.1) {
+        return Err(too_many());
+    }
     let user = doctree_db::user_by_email(db, &email).await?;
     let ok = verify_password(body.password, user.as_ref().and_then(|u| u.password_hash.clone())).await;
     match user {
-        Some(user) if ok && user.password_hash.is_some() => Ok(Json(issue(&state, user, None).await?)),
+        Some(user) if ok && user.password_hash.is_some() => Ok(Json(issue(&state, user, None, None).await?)),
         _ => Err(wrong()),
     }
 }
@@ -219,7 +369,7 @@ pub async fn refresh(State(state): State<AppState>, Json(body): Json<Refresh>) -
         .await?
         .ok_or_else(ApiError::unauthorized)?;
     let user = doctree_db::user_by_id(db, user_id).await?.ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(issue(&state, user, None).await?))
+    Ok(Json(issue(&state, user, None, None).await?))
 }
 
 pub async fn sign_out(State(state): State<AppState>, Json(body): Json<Refresh>) -> ApiResult<StatusCode> {

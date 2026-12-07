@@ -4,6 +4,8 @@ pub mod auth;
 pub mod compactor;
 pub mod error;
 pub mod hub;
+pub mod mail;
+pub mod ratelimit;
 pub mod sync;
 pub mod workspaces;
 
@@ -21,17 +23,21 @@ use tower_http::trace::TraceLayer;
 use crate::auth::Keys;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Hub;
+use crate::mail::Mailer;
+use crate::ratelimit::RateLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db: Option<doctree_db::PgPool>,
     pub keys: Arc<Keys>,
     pub hub: Arc<Hub>,
+    pub mailer: Arc<Mailer>,
+    pub limits: Arc<RateLimiter>,
 }
 
 impl AppState {
-    pub fn new(db: Option<doctree_db::PgPool>, keys: Keys) -> Self {
-        Self { db, keys: Arc::new(keys), hub: Arc::default() }
+    pub fn new(db: Option<doctree_db::PgPool>, keys: Keys, mailer: Mailer) -> Self {
+        Self { db, keys: Arc::new(keys), hub: Arc::default(), mailer: Arc::new(mailer), limits: Arc::default() }
     }
 
     pub fn db(&self) -> ApiResult<&doctree_db::PgPool> {
@@ -64,9 +70,17 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/auth/login", post(auth::sign_in))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/logout", post(auth::sign_out))
+        .route("/auth/magic", post(auth::request_magic_link))
+        .route("/auth/link", post(auth::follow_link))
+        .route("/invites/accept", post(workspaces::accept_invite))
         .route("/me", get(auth::me))
         .route("/workspaces", post(workspaces::create))
-        .route("/workspaces/{id}/members", get(workspaces::members).post(workspaces::add_member))
+        .route("/workspaces/{id}/members", get(workspaces::members))
+        .route(
+            "/workspaces/{id}/invites",
+            get(workspaces::invites).post(workspaces::invite).delete(workspaces::revoke_invite),
+        )
+        .route("/workspaces/{id}/docs/delete", post(workspaces::delete_docs))
         .route("/workspaces/{id}/sync", get(sync::upgrade));
 
     // Tokens travel in headers, never cookies, so any origin may call the API
@@ -91,7 +105,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_answers_without_a_database() {
-        let res = router(AppState::new(None, Keys::random()), None)
+        let res = router(AppState::new(None, Keys::random(), Mailer::memory("http://app").0), None)
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -103,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn api_needs_a_token() {
-        let res = router(AppState::new(None, Keys::random()), None)
+        let res = router(AppState::new(None, Keys::random(), Mailer::memory("http://app").0), None)
             .oneshot(Request::get("/api/me").body(Body::empty()).unwrap())
             .await
             .unwrap();
