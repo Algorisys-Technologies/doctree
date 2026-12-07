@@ -132,3 +132,8 @@ body {
 .dt-plain-btn:focus-visible { outline: 2px solid var(--zen-color-primary); outline-offset: 2px; }
 .dt-small { font-size: 0.875rem; margin: 4px 0 0; }
 .dt-upload-error { position: sticky; top: 8px; z-index: 5; margin-bottom: 8px; }
+.dt-pad { padding: 4px 12px; }
+.dt-role-tag { font-size: 0.75rem; margin-left: auto; }
+.dt-page-head { display: flex; justify-content: flex-end; gap: 8px; min-height: 32px; margin-bottom: 4px; }
+.dt-readonly-tag { font-size: 0.8rem; color: var(--zen-color-muted-fg); align-self: center; }
+.dt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.875rem; }

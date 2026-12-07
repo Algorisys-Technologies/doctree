@@ -29,7 +29,10 @@ pub struct Hub {
 impl Hub {
     pub fn subscribe(&self, workspace: Uuid) -> broadcast::Receiver<Arc<Event>> {
         let mut channels = self.channels.lock().expect("hub lock");
-        channels.entry(workspace).or_insert_with(|| broadcast::channel(CAPACITY).0).subscribe()
+        channels
+            .entry(workspace)
+            .or_insert_with(|| broadcast::channel(CAPACITY).0)
+            .subscribe()
     }
 
     pub fn publish(&self, workspace: Uuid, event: Event) {
@@ -42,7 +45,10 @@ impl Hub {
     /// Call after dropping a receiver: forgets the channel once nobody listens.
     pub fn leave(&self, workspace: Uuid) {
         let mut channels = self.channels.lock().expect("hub lock");
-        if channels.get(&workspace).is_some_and(|tx| tx.receiver_count() == 0) {
+        if channels
+            .get(&workspace)
+            .is_some_and(|tx| tx.receiver_count() == 0)
+        {
             channels.remove(&workspace);
         }
     }

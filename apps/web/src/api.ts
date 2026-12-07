@@ -73,6 +73,22 @@ interface SessionResponse {
   expires_in: number;
   new_workspace?: string;
   open_workspace?: string;
+  open_page?: string;
+}
+
+/** A page shared with a guest, and what is under it. */
+export interface SharedPage {
+  id: string;
+  name: string;
+  kind: string;
+  icon: string;
+  can_write: boolean;
+  children: SharedPage[];
+}
+
+export interface PageAccess {
+  guests: Array<{ user_id: string; email: string; name: string; can_write: boolean }>;
+  invites: Array<{ email: string; can_write: boolean; expires_at: string }>;
 }
 
 /**
@@ -81,6 +97,8 @@ interface SessionResponse {
  */
 export class Session {
   private access: { token: string; expires: number } | null = null;
+  /** Set when signing in through a shared page's link: open it. Not saved. */
+  openPage?: string;
   private refreshing: Promise<string | null> | null = null;
 
   private constructor(private stored: Stored) {}
@@ -123,6 +141,7 @@ export class Session {
       current: res.open_workspace ?? res.new_workspace,
     });
     session.access = { token: res.access_token, expires: Date.now() + res.expires_in * 1000 };
+    session.openPage = res.open_page;
     if (res.new_workspace) localStorage.setItem(`doctree.welcome.${res.new_workspace}`, "1");
     await session.refreshMe();
     return session;
@@ -276,6 +295,28 @@ export class Session {
 
   revokeInvite(workspaceId: string, email: string) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/invites?email=${encodeURIComponent(email)}`, { method: "DELETE" });
+  }
+
+  /** For guests: the pages shared with them. */
+  sharedPages(workspaceId: string) {
+    return this.authed<SharedPage[]>(`/api/workspaces/${workspaceId}/shared`);
+  }
+
+  pageAccess(workspaceId: string, pageId: string) {
+    return this.authed<PageAccess>(`/api/workspaces/${workspaceId}/pages/${pageId}/access`);
+  }
+
+  inviteToPage(workspaceId: string, pageId: string, email: string, canWrite: boolean) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/invites`, {
+      method: "POST",
+      body: JSON.stringify({ email, can_write: canWrite }),
+    });
+  }
+
+  /** Stop sharing with a guest (`user`) or cancel an invitation (`email`). */
+  revokePageAccess(workspaceId: string, pageId: string, who: { user?: string; email?: string }) {
+    const q = who.user ? `user=${encodeURIComponent(who.user)}` : `email=${encodeURIComponent(who.email ?? "")}`;
+    return this.authed<void>(`/api/workspaces/${workspaceId}/pages/${pageId}/access?${q}`, { method: "DELETE" });
   }
 
   /** Delete docs on the server for good (pages emptied from the trash). */

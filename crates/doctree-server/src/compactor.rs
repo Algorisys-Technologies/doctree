@@ -39,15 +39,25 @@ pub async fn run_once(db: &PgPool, max_pending: i64, idle_secs: f64) -> anyhow::
         }
         let seqs: Vec<i64> = updates.iter().map(|(seq, _)| *seq).collect();
         let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
-        let compacted = match tokio::task::spawn_blocking(move || doctree_collab::compact(&state, &logs)).await? {
-            Ok(c) => c,
-            Err(err) => {
-                // Updates are validated on the way in, so this means a bug; keep the log.
-                tracing::error!(%oid, "cannot compact: {err}");
-                continue;
-            }
-        };
-        doctree_db::finish_compaction(&mut tx, oid, &compacted.state, &compacted.state_vector, &seqs).await?;
+        let compacted =
+            match tokio::task::spawn_blocking(move || doctree_collab::compact(&state, &logs))
+                .await?
+            {
+                Ok(c) => c,
+                Err(err) => {
+                    // Updates are validated on the way in, so this means a bug; keep the log.
+                    tracing::error!(%oid, "cannot compact: {err}");
+                    continue;
+                }
+            };
+        doctree_db::finish_compaction(
+            &mut tx,
+            oid,
+            &compacted.state,
+            &compacted.state_vector,
+            &seqs,
+        )
+        .await?;
         tx.commit().await?;
         done += 1;
     }

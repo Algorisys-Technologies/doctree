@@ -13,21 +13,21 @@ use std::sync::LazyLock;
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use axum::Json;
 use axum::extract::{FromRequestParts, State};
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use axum::Json;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::mail::Email;
 use crate::workspaces::{self, WorkspaceView};
-use crate::AppState;
 
 const ACCESS_TTL: Duration = Duration::minutes(15);
 const MAGIC_LINK_TTL: Duration = Duration::minutes(15);
@@ -43,7 +43,10 @@ pub struct Keys {
 
 impl Keys {
     pub fn from_secret(secret: &[u8]) -> Result<Self, jsonwebtoken::errors::Error> {
-        Ok(Self { encoding: EncodingKey::from_secret(secret)?, decoding: DecodingKey::from_secret(secret)? })
+        Ok(Self {
+            encoding: EncodingKey::from_secret(secret)?,
+            decoding: DecodingKey::from_secret(secret)?,
+        })
     }
 
     /// Random keys: fine for development, but every token dies with the process.
@@ -82,33 +85,54 @@ pub(crate) fn new_token() -> (String, String) {
 
 /// Limits: sign-in attempts per address, and emails per recipient.
 const LOGIN_LIMIT: (usize, std::time::Duration) = (10, std::time::Duration::from_secs(15 * 60));
-pub(crate) const MAIL_LIMIT: (usize, std::time::Duration) = (5, std::time::Duration::from_secs(60 * 60));
+pub(crate) const MAIL_LIMIT: (usize, std::time::Duration) =
+    (5, std::time::Duration::from_secs(60 * 60));
 
 pub(crate) fn too_many() -> ApiError {
-    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", "Too many attempts. Try again later.")
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_requests",
+        "Too many attempts. Try again later.",
+    )
 }
 
 /// Count an email to `to`; refuse when that address got too many lately.
 pub(crate) fn allow_mail(state: &AppState, to: &str) -> ApiResult<()> {
-    if state.limits.allow(&format!("mail:{to}"), MAIL_LIMIT.0, MAIL_LIMIT.1) { Ok(()) } else { Err(too_many()) }
+    if state
+        .limits
+        .allow(&format!("mail:{to}"), MAIL_LIMIT.0, MAIL_LIMIT.1)
+    {
+        Ok(())
+    } else {
+        Err(too_many())
+    }
 }
 
 pub fn access_token(keys: &Keys, user: Uuid) -> ApiResult<String> {
     let now = OffsetDateTime::now_utc();
-    let claims = Claims { sub: user, iat: now.unix_timestamp(), exp: (now + ACCESS_TTL).unix_timestamp() };
-    jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &keys.encoding).map_err(ApiError::internal)
+    let claims = Claims {
+        sub: user,
+        iat: now.unix_timestamp(),
+        exp: (now + ACCESS_TTL).unix_timestamp(),
+    };
+    jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &keys.encoding)
+        .map_err(ApiError::internal)
 }
 
 /// The user an access token belongs to, if it is valid and unexpired.
 pub fn verify_access(keys: &Keys, token: &str) -> Option<Uuid> {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.leeway = 30;
-    jsonwebtoken::decode::<Claims>(token, &keys.decoding, &validation).ok().map(|d| d.claims.sub)
+    jsonwebtoken::decode::<Claims>(token, &keys.decoding, &validation)
+        .ok()
+        .map(|d| d.claims.sub)
 }
 
 async fn hash_password(password: String) -> ApiResult<String> {
     tokio::task::spawn_blocking(move || {
-        Argon2::default().hash_password(password.as_bytes()).map(|h| h.to_string())
+        Argon2::default()
+            .hash_password(password.as_bytes())
+            .map(|h| h.to_string())
     })
     .await
     .map_err(ApiError::internal)?
@@ -121,7 +145,11 @@ async fn verify_password(password: String, hash: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || {
         let hash = hash.as_deref().unwrap_or(&DUMMY_HASH);
         PasswordHash::new(hash)
-            .map(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+            .map(|parsed| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &parsed)
+                    .is_ok()
+            })
             .unwrap_or(false)
     })
     .await
@@ -134,10 +162,21 @@ pub struct AuthUser(pub Uuid);
 impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
-        let header = parts.headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
-        let token = header.strip_prefix("Bearer ").ok_or_else(ApiError::unauthorized)?;
-        verify_access(&state.keys, token).map(AuthUser).ok_or_else(ApiError::unauthorized)
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let token = header
+            .strip_prefix("Bearer ")
+            .ok_or_else(ApiError::unauthorized)?;
+        verify_access(&state.keys, token)
+            .map(AuthUser)
+            .ok_or_else(ApiError::unauthorized)
     }
 }
 
@@ -161,6 +200,9 @@ pub struct Session {
     /// Set when the client should open this workspace (an invitation was accepted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_workspace: Option<Uuid>,
+    /// Set when a page was shared with the user: open it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_page: Option<Uuid>,
 }
 
 pub(crate) async fn issue(
@@ -171,22 +213,42 @@ pub(crate) async fn issue(
 ) -> ApiResult<Session> {
     let db = state.db()?;
     let refresh = hex(&random_bytes::<32>());
-    doctree_db::store_refresh_token(db, &hash_token(&refresh), user.id, OffsetDateTime::now_utc() + REFRESH_TTL).await?;
+    doctree_db::store_refresh_token(
+        db,
+        &hash_token(&refresh),
+        user.id,
+        OffsetDateTime::now_utc() + REFRESH_TTL,
+    )
+    .await?;
     Ok(Session {
         access_token: access_token(&state.keys, user.id)?,
         refresh_token: refresh,
         expires_in: ACCESS_TTL.whole_seconds(),
-        user: UserView { id: user.id, email: user.email, name: user.name },
+        user: UserView {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+        },
         new_workspace,
         open_workspace,
+        open_page: None,
     })
 }
 
 pub(crate) fn normalize_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
     let valid = email.len() <= 254
-        && email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
-    if valid { Ok(email) } else { Err(ApiError::bad_request("invalid_email", "Enter a valid email address.")) }
+        && email
+            .split_once('@')
+            .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+    if valid {
+        Ok(email)
+    } else {
+        Err(ApiError::bad_request(
+            "invalid_email",
+            "Enter a valid email address.",
+        ))
+    }
 }
 
 #[derive(Deserialize)]
@@ -197,11 +259,17 @@ pub struct SignUp {
     name: String,
 }
 
-pub async fn sign_up(State(state): State<AppState>, Json(body): Json<SignUp>) -> ApiResult<(StatusCode, Json<Session>)> {
+pub async fn sign_up(
+    State(state): State<AppState>,
+    Json(body): Json<SignUp>,
+) -> ApiResult<(StatusCode, Json<Session>)> {
     let db = state.db()?;
     let email = normalize_email(&body.email)?;
     if body.password.chars().count() < MIN_PASSWORD {
-        return Err(ApiError::bad_request("weak_password", format!("Use at least {MIN_PASSWORD} characters.")));
+        return Err(ApiError::bad_request(
+            "weak_password",
+            format!("Use at least {MIN_PASSWORD} characters."),
+        ));
     }
     let name = display_name(&body.name, &email);
     let hash = hash_password(body.password).await?;
@@ -209,21 +277,32 @@ pub async fn sign_up(State(state): State<AppState>, Json(body): Json<SignUp>) ->
     let mut tx = db.begin().await?;
     let user = doctree_db::create_user(&mut tx, &email, &name, Some(&hash), false)
         .await?
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "email_taken", "An account with this email already exists."))?;
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "email_taken",
+                "An account with this email already exists.",
+            )
+        })?;
     let workspace = workspaces::create_in(&mut tx, user.id, &format!("{name}'s workspace")).await?;
     tx.commit().await?;
 
     // Ask the owner of the address to confirm it. Someone else may have typed it.
     if allow_mail(&state, &email).is_ok() {
         let (token, token_hash) = new_token();
-        doctree_db::create_email_token(db, doctree_db::NewEmailToken {
-            token_hash: &token_hash,
-            purpose: doctree_db::EmailPurpose::VerifyEmail,
-            email: &email,
-            workspace: None,
-            invited_by: None,
-            expires_at: OffsetDateTime::now_utc() + VERIFY_TTL,
-        })
+        doctree_db::create_email_token(
+            db,
+            doctree_db::NewEmailToken {
+                token_hash: &token_hash,
+                purpose: doctree_db::EmailPurpose::VerifyEmail,
+                email: &email,
+                workspace: None,
+                invited_by: None,
+                page: None,
+                can_write: false,
+                expires_at: OffsetDateTime::now_utc() + VERIFY_TTL,
+            },
+        )
         .await?;
         state.mailer.send(Email {
             to: email.clone(),
@@ -237,7 +316,10 @@ pub async fn sign_up(State(state): State<AppState>, Json(body): Json<SignUp>) ->
     }
 
     tracing::info!(user = %user.id, "signed up");
-    Ok((StatusCode::CREATED, Json(issue(&state, user, Some(workspace.id), None).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(issue(&state, user, Some(workspace.id), None).await?),
+    ))
 }
 
 fn display_name(given: &str, email: &str) -> String {
@@ -257,7 +339,9 @@ pub(crate) async fn sign_in_by_email(
 ) -> ApiResult<(doctree_db::User, Option<Uuid>)> {
     if let Some(user) = doctree_db::user_by_email_tx(tx, email).await? {
         doctree_db::mark_email_verified(tx, user.id, keep_password).await?;
-        let user = doctree_db::user_by_email_tx(tx, email).await?.ok_or_else(ApiError::unauthorized)?;
+        let user = doctree_db::user_by_email_tx(tx, email)
+            .await?
+            .ok_or_else(ApiError::unauthorized)?;
         return Ok((user, None));
     }
     let name = display_name("", email);
@@ -276,19 +360,27 @@ pub struct MagicLinkRequest {
 
 /// Email a sign-in link. Answers the same whether or not the address has an
 /// account: following the link creates one.
-pub async fn request_magic_link(State(state): State<AppState>, Json(body): Json<MagicLinkRequest>) -> ApiResult<StatusCode> {
+pub async fn request_magic_link(
+    State(state): State<AppState>,
+    Json(body): Json<MagicLinkRequest>,
+) -> ApiResult<StatusCode> {
     let db = state.db()?;
     let email = normalize_email(&body.email)?;
     allow_mail(&state, &email)?;
     let (token, token_hash) = new_token();
-    doctree_db::create_email_token(db, doctree_db::NewEmailToken {
-        token_hash: &token_hash,
-        purpose: doctree_db::EmailPurpose::MagicLink,
-        email: &email,
-        workspace: None,
-        invited_by: None,
-        expires_at: OffsetDateTime::now_utc() + MAGIC_LINK_TTL,
-    })
+    doctree_db::create_email_token(
+        db,
+        doctree_db::NewEmailToken {
+            token_hash: &token_hash,
+            purpose: doctree_db::EmailPurpose::MagicLink,
+            email: &email,
+            workspace: None,
+            invited_by: None,
+            page: None,
+            can_write: false,
+            expires_at: OffsetDateTime::now_utc() + MAGIC_LINK_TTL,
+        },
+    )
     .await?;
     state.mailer.send(Email {
         to: email,
@@ -309,27 +401,43 @@ pub struct LinkToken {
 }
 
 /// Follow a magic link or a confirmation link: sign in (creating the account if needed).
-pub async fn follow_link(State(state): State<AppState>, Json(body): Json<LinkToken>) -> ApiResult<Json<Session>> {
+pub async fn follow_link(
+    State(state): State<AppState>,
+    Json(body): Json<LinkToken>,
+) -> ApiResult<Json<Session>> {
     let db = state.db()?;
     let token_hash = hash_token(&body.token);
     let mut tx = db.begin().await?;
-    let (used, keep_password) =
-        match doctree_db::consume_email_token(&mut tx, &token_hash, doctree_db::EmailPurpose::MagicLink).await? {
-            Some(used) => (used, false),
-            None => {
-                let used = doctree_db::consume_email_token(&mut tx, &token_hash, doctree_db::EmailPurpose::VerifyEmail)
-                    .await?
-                    .ok_or_else(expired_link)?;
-                (used, true)
-            }
-        };
+    let (used, keep_password) = match doctree_db::consume_email_token(
+        &mut tx,
+        &token_hash,
+        doctree_db::EmailPurpose::MagicLink,
+    )
+    .await?
+    {
+        Some(used) => (used, false),
+        None => {
+            let used = doctree_db::consume_email_token(
+                &mut tx,
+                &token_hash,
+                doctree_db::EmailPurpose::VerifyEmail,
+            )
+            .await?
+            .ok_or_else(expired_link)?;
+            (used, true)
+        }
+    };
     let (user, new_workspace) = sign_in_by_email(&mut tx, &used.email, keep_password).await?;
     tx.commit().await?;
     Ok(Json(issue(&state, user, new_workspace, None).await?))
 }
 
 pub(crate) fn expired_link() -> ApiError {
-    ApiError::new(StatusCode::GONE, "link_expired", "This link was used already or has expired. Ask for a new one.")
+    ApiError::new(
+        StatusCode::GONE,
+        "link_expired",
+        "This link was used already or has expired. Ask for a new one.",
+    )
 }
 
 #[derive(Deserialize)]
@@ -338,24 +446,45 @@ pub struct SignIn {
     password: String,
 }
 
-pub async fn sign_in(State(state): State<AppState>, Json(body): Json<SignIn>) -> ApiResult<Json<Session>> {
+pub async fn sign_in(
+    State(state): State<AppState>,
+    Json(body): Json<SignIn>,
+) -> ApiResult<Json<Session>> {
     let db = state.db()?;
-    let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, "wrong_credentials", "The email or password is wrong.");
+    let wrong = || {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong_credentials",
+            "The email or password is wrong.",
+        )
+    };
     let email = normalize_email(&body.email).map_err(|_| wrong())?;
-    if !state.limits.allow(&format!("login:{email}"), LOGIN_LIMIT.0, LOGIN_LIMIT.1) {
+    if !state
+        .limits
+        .allow(&format!("login:{email}"), LOGIN_LIMIT.0, LOGIN_LIMIT.1)
+    {
         return Err(too_many());
     }
     let user = doctree_db::user_by_email(db, &email).await?;
-    let ok = verify_password(body.password, user.as_ref().and_then(|u| u.password_hash.clone())).await;
+    let ok = verify_password(
+        body.password,
+        user.as_ref().and_then(|u| u.password_hash.clone()),
+    )
+    .await;
     match user {
-        Some(user) if ok && user.password_hash.is_some() => Ok(Json(issue(&state, user, None, None).await?)),
+        Some(user) if ok && user.password_hash.is_some() => {
+            Ok(Json(issue(&state, user, None, None).await?))
+        }
         _ => Err(wrong()),
     }
 }
 
 /// An argon2id hash of a random password nobody knows; only used to spend the same time.
 static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
-    Argon2::default().hash_password(&random_bytes::<32>()).expect("argon2 hashing").to_string()
+    Argon2::default()
+        .hash_password(&random_bytes::<32>())
+        .expect("argon2 hashing")
+        .to_string()
 });
 
 #[derive(Deserialize)]
@@ -363,16 +492,24 @@ pub struct Refresh {
     refresh_token: String,
 }
 
-pub async fn refresh(State(state): State<AppState>, Json(body): Json<Refresh>) -> ApiResult<Json<Session>> {
+pub async fn refresh(
+    State(state): State<AppState>,
+    Json(body): Json<Refresh>,
+) -> ApiResult<Json<Session>> {
     let db = state.db()?;
     let user_id = doctree_db::consume_refresh_token(db, &hash_token(&body.refresh_token))
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    let user = doctree_db::user_by_id(db, user_id).await?.ok_or_else(ApiError::unauthorized)?;
+    let user = doctree_db::user_by_id(db, user_id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
     Ok(Json(issue(&state, user, None, None).await?))
 }
 
-pub async fn sign_out(State(state): State<AppState>, Json(body): Json<Refresh>) -> ApiResult<StatusCode> {
+pub async fn sign_out(
+    State(state): State<AppState>,
+    Json(body): Json<Refresh>,
+) -> ApiResult<StatusCode> {
     doctree_db::revoke_refresh_token(state.db()?, &hash_token(&body.refresh_token)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -387,11 +524,21 @@ pub struct Me {
 
 pub async fn me(State(state): State<AppState>, AuthUser(id): AuthUser) -> ApiResult<Json<Me>> {
     let db = state.db()?;
-    let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
-    let workspaces = doctree_db::workspaces_of(db, id).await?.into_iter().map(WorkspaceView::from).collect();
+    let user = doctree_db::user_by_id(db, id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let workspaces = doctree_db::workspaces_of(db, id)
+        .await?
+        .into_iter()
+        .map(WorkspaceView::from)
+        .collect();
     Ok(Json(Me {
         has_password: user.password_hash.is_some(),
-        user: UserView { id: user.id, email: user.email, name: user.name },
+        user: UserView {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+        },
         workspaces,
     }))
 }
@@ -401,15 +548,25 @@ pub struct Profile {
     name: String,
 }
 
-pub async fn update_me(State(state): State<AppState>, AuthUser(id): AuthUser, Json(body): Json<Profile>) -> ApiResult<Json<UserView>> {
+pub async fn update_me(
+    State(state): State<AppState>,
+    AuthUser(id): AuthUser,
+    Json(body): Json<Profile>,
+) -> ApiResult<Json<UserView>> {
     let name: String = body.name.trim().chars().take(100).collect();
     if name.is_empty() {
         return Err(ApiError::bad_request("invalid_name", "Enter a name."));
     }
     let db = state.db()?;
     doctree_db::rename_user(db, id, &name).await?;
-    let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
-    Ok(Json(UserView { id: user.id, email: user.email, name: user.name }))
+    let user = doctree_db::user_by_id(db, id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    Ok(Json(UserView {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -427,16 +584,29 @@ pub async fn change_password(
 ) -> ApiResult<Json<Session>> {
     let db = state.db()?;
     if body.new_password.chars().count() < MIN_PASSWORD {
-        return Err(ApiError::bad_request("weak_password", format!("Use at least {MIN_PASSWORD} characters.")));
+        return Err(ApiError::bad_request(
+            "weak_password",
+            format!("Use at least {MIN_PASSWORD} characters."),
+        ));
     }
-    let user = doctree_db::user_by_id(db, id).await?.ok_or_else(ApiError::unauthorized)?;
+    let user = doctree_db::user_by_id(db, id)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
     if let Some(hash) = user.password_hash.clone() {
-        if !state.limits.allow(&format!("login:{}", user.email), LOGIN_LIMIT.0, LOGIN_LIMIT.1) {
+        if !state.limits.allow(
+            &format!("login:{}", user.email),
+            LOGIN_LIMIT.0,
+            LOGIN_LIMIT.1,
+        ) {
             return Err(too_many());
         }
         let current = body.current_password.unwrap_or_default();
         if !verify_password(current, Some(hash)).await {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "wrong_password", "The current password is wrong."));
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "wrong_password",
+                "The current password is wrong.",
+            ));
         }
     }
     let hash = hash_password(body.new_password).await?;
@@ -472,7 +642,10 @@ mod tests {
 
     #[test]
     fn emails_are_normalized() {
-        assert_eq!(normalize_email("  Ann@Example.COM ").unwrap(), "ann@example.com");
+        assert_eq!(
+            normalize_email("  Ann@Example.COM ").unwrap(),
+            "ann@example.com"
+        );
         assert!(normalize_email("ann").is_err());
         assert!(normalize_email("@example.com").is_err());
     }

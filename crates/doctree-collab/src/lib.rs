@@ -5,7 +5,9 @@
 //! log into the state and to answer sync requests.
 
 mod awareness;
+mod shared;
 pub use awareness::{AwarenessEntry, awareness_entries, awareness_removal};
+pub use shared::{SharedPage, SharedView, shared_view};
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -54,11 +56,7 @@ pub fn compact(state: &[u8], updates: &[Vec<u8>]) -> Result<Compacted, CollabErr
 }
 
 /// What a peer with `remote_sv` is missing, given our state and pending updates.
-pub fn diff(
-    state: &[u8],
-    updates: &[Vec<u8>],
-    remote_sv: &[u8],
-) -> Result<Vec<u8>, CollabError> {
+pub fn diff(state: &[u8], updates: &[Vec<u8>], remote_sv: &[u8]) -> Result<Vec<u8>, CollabError> {
     let sv = StateVector::decode_v1(remote_sv)
         .map_err(|e| CollabError::InvalidStateVector(e.to_string()))?;
     let doc = load(state, updates)?;
@@ -77,7 +75,10 @@ pub fn sync_reply(
         .map_err(|e| CollabError::InvalidStateVector(e.to_string()))?;
     let doc = load(state, updates)?;
     let txn = doc.transact();
-    Ok((txn.encode_state_as_update_v1(&sv), txn.state_vector().encode_v1()))
+    Ok((
+        txn.encode_state_as_update_v1(&sv),
+        txn.state_vector().encode_v1(),
+    ))
 }
 
 /// A top-level page to create in a new workspace's folder doc.
@@ -93,7 +94,12 @@ pub struct SeedPage<'a> {
 /// `pages: Map<id, Map<prop, value>>` and `children: Map<parentId, Array<id>>`.
 /// The server writes this once, when it creates the workspace, so two devices
 /// signing in at the same time never both create the starting spaces.
-pub fn folder_seed(root_id: &str, pages: &[SeedPage<'_>], created_by: &str, now_ms: f64) -> Compacted {
+pub fn folder_seed(
+    root_id: &str,
+    pages: &[SeedPage<'_>],
+    created_by: &str,
+    now_ms: f64,
+) -> Compacted {
     let doc = Doc::new();
     let page_map = doc.get_or_insert_map("pages");
     let children = doc.get_or_insert_map("children");
@@ -135,15 +141,32 @@ mod tests {
     fn folder_seed_has_the_typescript_layout() {
         let seed = folder_seed(
             "root",
-            &[SeedPage { id: "a", name: "General", kind: "space" }, SeedPage { id: "b", name: "Private", kind: "space" }],
+            &[
+                SeedPage {
+                    id: "a",
+                    name: "General",
+                    kind: "space",
+                },
+                SeedPage {
+                    id: "b",
+                    name: "Private",
+                    kind: "space",
+                },
+            ],
             "user",
             1.0,
         );
         let doc = load(&seed.state, &[]).unwrap();
-        let (pages, children) = (doc.get_or_insert_map("pages"), doc.get_or_insert_map("children"));
+        let (pages, children) = (
+            doc.get_or_insert_map("pages"),
+            doc.get_or_insert_map("children"),
+        );
         let txn = doc.transact();
         let json = pages.to_json(&txn).to_string();
-        assert!(json.contains("name: General") && json.contains("kind: space"), "{json}");
+        assert!(
+            json.contains("name: General") && json.contains("kind: space"),
+            "{json}"
+        );
         let children = children.to_json(&txn).to_string();
         assert_eq!(children, "{root: [a, b]}");
     }

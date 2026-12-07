@@ -1,7 +1,7 @@
 import { applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates, type Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { MemoryDirtyStore, type DirtyStore } from "./dirty";
-import { NoticeLevel, bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
+import { bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
 
 /** Transaction origin for changes that came from the server, so they are not sent back. */
 export const FROM_SERVER = Symbol("doctree-server");
@@ -26,7 +26,14 @@ export interface SyncClientOptions {
   token(): Promise<string | null>;
   dirty?: DirtyStore;
   onStatus?(status: SyncStatus): void;
+  /** Every notice but "ready"; info notices too (e.g. "tree_changed" for guests). */
   onNotice?(notice: { level: number; code: string; message: string }): void;
+  /**
+   * The server changed what we may do with a doc (guests). When reading is no
+   * longer allowed the server has already closed the doc; the client stops
+   * syncing it too.
+   */
+  onAccessChanged?(change: { oid: string; canRead: boolean; canWrite: boolean }): void;
   /** For tests. */
   WebSocket?: typeof WebSocket;
   /** Reconnect delay bounds in ms. */
@@ -316,9 +323,20 @@ export class SyncClient {
           this.sendSyncRequest(d);
         }
         this.armAckTimer();
-      } else if (frame.level !== NoticeLevel.Info) {
+      } else if (frame.code !== "ready") {
         this.opts.onNotice?.(frame);
       }
+      return;
+    }
+    if (frame.type === "accessChanged") {
+      const oid = bytesToUuid(frame.oid);
+      const d = this.docs.get(oid);
+      if (d && !frame.canRead) {
+        d.off();
+        this.docs.delete(oid);
+        this.clean(oid); // nothing more can be sent for it
+      }
+      this.opts.onAccessChanged?.({ oid, canRead: frame.canRead, canWrite: frame.canWrite });
       return;
     }
     if (!("oid" in frame)) return;

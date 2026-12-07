@@ -6,6 +6,11 @@
 //!    answers that with what the server is missing.
 //! 3. Each client `Update` is stored, acknowledged (`Ack`) and sent to every
 //!    other socket attached to the doc. `Awareness` is relayed, never stored.
+//!
+//! Guests never attach the folder doc. They attach only documents shared with
+//! them (see `guests`), and edit only those shared for editing. When what they
+//! may see changes, the server sends `AccessChanged` for each affected doc and
+//! a `tree_changed` notice, so the client reloads its list of shared pages.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,23 +20,31 @@ use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
-use doctree_proto::sync::{Ack, Awareness, CollabKind, Notice, SyncRequest, Update, notice::Level};
+use doctree_proto::sync::{
+    AccessChanged, Ack, Awareness, CollabKind, Notice, SyncRequest, Update, notice::Level,
+};
 use doctree_proto::{Body, Envelope};
 use prost::Message as _;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
+use crate::AppState;
 use crate::auth::verify_access;
 use crate::hub::Event;
-use crate::AppState;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(25);
 const MAX_FRAME: usize = 16 << 20;
+/// How often a guest connection may recheck what it can see.
+const GUEST_RECHECK: Duration = Duration::from_secs(1);
 
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
-pub async fn upgrade(State(state): State<AppState>, Path(workspace): Path<Uuid>, ws: WebSocketUpgrade) -> Response {
+pub async fn upgrade(
+    State(state): State<AppState>,
+    Path(workspace): Path<Uuid>,
+    ws: WebSocketUpgrade,
+) -> Response {
     ws.max_message_size(MAX_FRAME)
         .on_upgrade(move |socket| async move { serve(state, workspace, socket).await })
 }
@@ -41,7 +54,11 @@ fn frame(body: Body) -> Message {
 }
 
 fn notice(level: Level, code: &str, message: &str) -> Message {
-    frame(Body::Notice(Notice { level: level as i32, code: code.into(), message: message.into() }))
+    frame(Body::Notice(Notice {
+        level: level as i32,
+        code: code.into(),
+        message: message.into(),
+    }))
 }
 
 fn kind_name(kind: CollabKind) -> Option<&'static str> {
@@ -56,20 +73,34 @@ fn kind_name(kind: CollabKind) -> Option<&'static str> {
 }
 
 async fn close(mut socket: WebSocket, code: u16, reason: &str) {
-    let _ = socket.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })))
+        .await;
 }
 
 /// Wait for `Hello` and check the token and membership.
-async fn handshake(state: &AppState, workspace: Uuid, socket: &mut WebSocket) -> Result<Uuid, (u16, &'static str)> {
+async fn handshake(
+    state: &AppState,
+    workspace: Uuid,
+    socket: &mut WebSocket,
+) -> Result<(Uuid, String), (u16, &'static str)> {
     let first = tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await;
-    let Ok(Some(Ok(Message::Binary(bytes)))) = first else { return Err((4400, "expected hello")) };
-    let Ok(Envelope { body: Some(Body::Hello(hello)) }) = Envelope::decode(bytes) else {
+    let Ok(Some(Ok(Message::Binary(bytes)))) = first else {
+        return Err((4400, "expected hello"));
+    };
+    let Ok(Envelope {
+        body: Some(Body::Hello(hello)),
+    }) = Envelope::decode(bytes)
+    else {
         return Err((4400, "expected hello"));
     };
     let user = verify_access(&state.keys, &hello.access_token).ok_or((4401, "unauthorized"))?;
     let db = state.db().map_err(|_| (1011, "no database"))?;
     match doctree_db::member_role(db, workspace, user).await {
-        Ok(Some(role)) if role == "owner" || role == "member" => Ok(user),
+        Ok(Some(role)) => Ok((user, role)),
         Ok(_) => Err((4403, "forbidden")),
         Err(err) => {
             tracing::error!("membership check failed: {err}");
@@ -88,15 +119,39 @@ struct Conn<'a> {
     /// Cursors this connection has shown, per doc: awareness client → last clock.
     /// They are cleared for everyone when the doc detaches or the socket closes.
     presence: HashMap<Uuid, HashMap<u64, u64>>,
+    /// For guests: the pages they may open, and whether they may edit them.
+    guest: Option<GuestAccess>,
+}
+
+struct GuestAccess {
+    pages: HashMap<String, bool>,
+    /// The shared tree as last sent, to notice renames and moves.
+    tree: String,
+    /// The folder or the grants changed since `pages` was computed.
+    stale: bool,
 }
 
 async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
-    let user = match handshake(&state, workspace, &mut socket).await {
-        Ok(user) => user,
+    let (user, role) = match handshake(&state, workspace, &mut socket).await {
+        Ok(found) => found,
         Err((code, reason)) => return close(socket, code, reason).await,
     };
     let mut events = state.hub.subscribe(workspace);
-    let mut conn = Conn { state: &state, workspace, user, id: NEXT_CONN.fetch_add(1, Ordering::Relaxed), attached: HashMap::new(), presence: HashMap::new() };
+    let guest = (role == "guest").then(|| GuestAccess {
+        pages: HashMap::new(),
+        tree: String::new(),
+        stale: true,
+    });
+    let mut conn = Conn {
+        state: &state,
+        workspace,
+        user,
+        id: NEXT_CONN.fetch_add(1, Ordering::Relaxed),
+        attached: HashMap::new(),
+        presence: HashMap::new(),
+        guest,
+    };
+    let mut recheck = tokio::time::interval(GUEST_RECHECK);
     tracing::debug!(conn = conn.id, %user, %workspace, "socket open");
 
     if socket.send(notice(Level::Info, "ready", "")).await.is_err() {
@@ -125,6 +180,11 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
             }
             event = events.recv() => match event {
                 Ok(event) => {
+                    // The folder changed, or someone's access did: guests recheck soon.
+                    if event.oid == workspace && let Some(g) = conn.guest.as_mut() {
+                        g.stale = true;
+                    }
+                    if event.frame.is_empty() { continue; }
                     if event.origin != conn.id && conn.attached.contains_key(&event.oid)
                         && socket.send(Message::Binary(event.frame.clone())).await.is_err() {
                         break;
@@ -142,6 +202,13 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
             },
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() { break; }
+            }
+            _ = recheck.tick(), if conn.guest.as_ref().is_some_and(|g| g.stale) => {
+                let mut failed = false;
+                for reply in conn.recheck_guest().await {
+                    if socket.send(reply).await.is_err() { failed = true; break; }
+                }
+                if failed { break; }
             }
         }
     }
@@ -166,56 +233,132 @@ impl Conn<'_> {
                 }
                 Ok(vec![])
             }
-            _ => Err(("unexpected", "The server does not accept this frame.".to_owned())),
+            _ => Err((
+                "unexpected",
+                "The server does not accept this frame.".to_owned(),
+            )),
         };
         result.unwrap_or_else(|(code, message)| vec![notice(Level::Error, code, &message)])
     }
 
     async fn attach(&mut self, req: SyncRequest) -> Result<Vec<Message>, (&'static str, String)> {
-        let oid = Uuid::from_slice(&req.oid).map_err(|_| ("bad_oid", "Doc ids are 16-byte UUIDs.".to_owned()))?;
+        let oid = Uuid::from_slice(&req.oid)
+            .map_err(|_| ("bad_oid", "Doc ids are 16-byte UUIDs.".to_owned()))?;
         let kind = CollabKind::try_from(req.kind).unwrap_or(CollabKind::Unspecified);
-        let name = kind_name(kind).ok_or(("bad_kind", "Say what kind of doc this is.".to_owned()))?;
+        let name =
+            kind_name(kind).ok_or(("bad_kind", "Say what kind of doc this is.".to_owned()))?;
         // The folder doc's id is the workspace id, and nothing else may use it.
         if (kind == CollabKind::Folder) != (oid == self.workspace) {
-            return Err(("bad_kind", "Only the workspace's own folder doc is a folder.".into()));
+            return Err((
+                "bad_kind",
+                "Only the workspace's own folder doc is a folder.".into(),
+            ));
         }
-        let db = self.state.db().map_err(|_| ("no_database", String::new()))?;
-        let owner = doctree_db::ensure_collab(db, oid, self.workspace, name).await.map_err(internal)?;
+        if self.guest.is_some() {
+            if kind != CollabKind::Document {
+                return Err(("forbidden", "Guests open shared pages only.".into()));
+            }
+            self.refresh_guest().await?;
+            if !self
+                .guest
+                .as_ref()
+                .is_some_and(|g| g.pages.contains_key(&oid.to_string()))
+            {
+                return Err(("forbidden", "This page is not shared with you.".into()));
+            }
+        }
+        let db = self
+            .state
+            .db()
+            .map_err(|_| ("no_database", String::new()))?;
+        let owner = doctree_db::ensure_collab(db, oid, self.workspace, name)
+            .await
+            .map_err(internal)?;
         if owner != self.workspace {
             return Err(("forbidden", "This doc belongs to another workspace.".into()));
         }
 
         // Updates first, then the head: see `doctree_db::pending_updates`.
-        let updates = doctree_db::pending_updates(db, oid).await.map_err(internal)?;
-        let head = doctree_db::collab_head(db, oid).await.map_err(internal)?.ok_or(("gone", "This doc was deleted.".into()))?;
-        let seq = updates.last().map_or(head.compacted_seq, |(seq, _)| *seq.max(&head.compacted_seq));
-        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
-        let remote_sv = req.state_vector;
-        let (missing, our_sv) = tokio::task::spawn_blocking(move || doctree_collab::sync_reply(&head.state, &logs, &remote_sv))
+        let updates = doctree_db::pending_updates(db, oid)
+            .await
+            .map_err(internal)?;
+        let head = doctree_db::collab_head(db, oid)
             .await
             .map_err(internal)?
-            .map_err(|e| ("bad_state_vector", e.to_string()))?;
+            .ok_or(("gone", "This doc was deleted.".into()))?;
+        let seq = updates
+            .last()
+            .map_or(head.compacted_seq, |(seq, _)| *seq.max(&head.compacted_seq));
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let remote_sv = req.state_vector;
+        let (missing, our_sv) = tokio::task::spawn_blocking(move || {
+            doctree_collab::sync_reply(&head.state, &logs, &remote_sv)
+        })
+        .await
+        .map_err(internal)?
+        .map_err(|e| ("bad_state_vector", e.to_string()))?;
 
         self.attached.insert(oid, kind);
         let oid_bytes = oid.as_bytes().to_vec();
         Ok(vec![
-            frame(Body::Update(Update { oid: oid_bytes.clone(), kind: kind as i32, seq: seq as u64, update: missing })),
-            frame(Body::SyncRequest(SyncRequest { oid: oid_bytes, kind: kind as i32, state_vector: our_sv })),
+            frame(Body::Update(Update {
+                oid: oid_bytes.clone(),
+                kind: kind as i32,
+                seq: seq as u64,
+                update: missing,
+            })),
+            frame(Body::SyncRequest(SyncRequest {
+                oid: oid_bytes,
+                kind: kind as i32,
+                state_vector: our_sv,
+            })),
         ])
     }
 
     async fn update(&mut self, update: Update) -> Result<Vec<Message>, (&'static str, String)> {
         let oid = Uuid::from_slice(&update.oid).map_err(|_| ("bad_oid", String::new()))?;
-        let kind = *self.attached.get(&oid).ok_or(("not_attached", "Send a SyncRequest for this doc first.".into()))?;
-        doctree_collab::validate_update(&update.update).map_err(|e| ("bad_update", e.to_string()))?;
-        let db = self.state.db().map_err(|_| ("no_database", String::new()))?;
-        let seq = doctree_db::append_update(db, self.workspace, oid, &update.update, self.user).await.map_err(internal)?;
+        let kind = *self.attached.get(&oid).ok_or((
+            "not_attached",
+            "Send a SyncRequest for this doc first.".into(),
+        ))?;
+        if let Some(g) = &self.guest
+            && g.pages.get(&oid.to_string()) != Some(&true)
+        {
+            return Err((
+                "read_only",
+                "You can view this page but not edit it.".into(),
+            ));
+        }
+        doctree_collab::validate_update(&update.update)
+            .map_err(|e| ("bad_update", e.to_string()))?;
+        let db = self
+            .state
+            .db()
+            .map_err(|_| ("no_database", String::new()))?;
+        let seq = doctree_db::append_update(db, self.workspace, oid, &update.update, self.user)
+            .await
+            .map_err(internal)?;
 
         let relay = Envelope {
-            body: Some(Body::Update(Update { oid: update.oid.clone(), kind: kind as i32, seq: seq as u64, update: update.update })),
+            body: Some(Body::Update(Update {
+                oid: update.oid.clone(),
+                kind: kind as i32,
+                seq: seq as u64,
+                update: update.update,
+            })),
         };
-        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(relay.encode_to_vec()) });
-        Ok(vec![frame(Body::Ack(Ack { oid: update.oid, seq: seq as u64 }))])
+        self.state.hub.publish(
+            self.workspace,
+            Event {
+                origin: self.id,
+                oid,
+                frame: Bytes::from(relay.encode_to_vec()),
+            },
+        );
+        Ok(vec![frame(Body::Ack(Ack {
+            oid: update.oid,
+            seq: seq as u64,
+        }))])
     }
 
     fn awareness(&mut self, awareness: Awareness) -> Result<Vec<Message>, (&'static str, String)> {
@@ -223,7 +366,8 @@ impl Conn<'_> {
         if !self.attached.contains_key(&oid) {
             return Ok(vec![]);
         }
-        let entries = doctree_collab::awareness_entries(&awareness.state).ok_or(("bad_awareness", String::new()))?;
+        let entries = doctree_collab::awareness_entries(&awareness.state)
+            .ok_or(("bad_awareness", String::new()))?;
         let shown = self.presence.entry(oid).or_default();
         for e in entries {
             if e.removed {
@@ -232,21 +376,100 @@ impl Conn<'_> {
                 shown.insert(e.client, e.clock);
             }
         }
-        let frame = Envelope { body: Some(Body::Awareness(awareness)) }.encode_to_vec();
-        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
+        let frame = Envelope {
+            body: Some(Body::Awareness(awareness)),
+        }
+        .encode_to_vec();
+        self.state.hub.publish(
+            self.workspace,
+            Event {
+                origin: self.id,
+                oid,
+                frame: Bytes::from(frame),
+            },
+        );
         Ok(vec![])
+    }
+
+    /// Recompute what a guest may see. True when their tree looks different.
+    async fn refresh_guest(&mut self) -> Result<bool, (&'static str, String)> {
+        let view = crate::guests::guest_view(self.state, self.workspace, self.user)
+            .await
+            .map_err(|_| internal("guest view"))?;
+        let tree = serde_json::to_string(&view.roots).unwrap_or_default();
+        let Some(g) = self.guest.as_mut() else {
+            return Ok(false);
+        };
+        let changed = g.tree != tree;
+        g.pages = view.access;
+        g.tree = tree;
+        g.stale = false;
+        Ok(changed)
+    }
+
+    /// After a change to the folder or the grants: close what a guest may no
+    /// longer see, report changed edit rights, and have the client reload its tree.
+    async fn recheck_guest(&mut self) -> Vec<Message> {
+        let before = self
+            .guest
+            .as_ref()
+            .map(|g| g.pages.clone())
+            .unwrap_or_default();
+        let Ok(tree_changed) = self.refresh_guest().await else {
+            return vec![];
+        };
+        let after = self
+            .guest
+            .as_ref()
+            .map(|g| g.pages.clone())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for oid in self.attached.keys().copied().collect::<Vec<_>>() {
+            let now = after.get(&oid.to_string()).copied();
+            if now == before.get(&oid.to_string()).copied() {
+                continue;
+            }
+            if now.is_none() {
+                self.attached.remove(&oid);
+                self.clear_presence(oid);
+            }
+            out.push(frame(Body::AccessChanged(AccessChanged {
+                oid: oid.as_bytes().to_vec(),
+                can_read: now.is_some(),
+                can_write: now == Some(true),
+            })));
+        }
+        if tree_changed {
+            out.push(notice(Level::Info, "tree_changed", ""));
+        }
+        out
     }
 
     /// Tell everyone that this connection's cursors on `oid` are gone.
     fn clear_presence(&mut self, oid: Uuid) {
-        let Some(shown) = self.presence.remove(&oid) else { return };
+        let Some(shown) = self.presence.remove(&oid) else {
+            return;
+        };
         if shown.is_empty() {
             return;
         }
         let clients: Vec<(u64, u64)> = shown.into_iter().collect();
         let state = doctree_collab::awareness_removal(&clients);
-        let frame = Envelope { body: Some(Body::Awareness(Awareness { oid: oid.as_bytes().to_vec(), state })) }.encode_to_vec();
-        self.state.hub.publish(self.workspace, Event { origin: self.id, oid, frame: Bytes::from(frame) });
+        let frame = Envelope {
+            body: Some(Body::Awareness(Awareness {
+                oid: oid.as_bytes().to_vec(),
+                state,
+            })),
+        }
+        .encode_to_vec();
+        self.state.hub.publish(
+            self.workspace,
+            Event {
+                origin: self.id,
+                oid,
+                frame: Bytes::from(frame),
+            },
+        );
     }
 }
 

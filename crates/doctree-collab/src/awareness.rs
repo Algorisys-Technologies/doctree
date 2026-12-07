@@ -44,7 +44,11 @@ pub fn awareness_entries(update: &[u8]) -> Option<Vec<AwarenessEntry>> {
         let len = read_var(update, &mut at)? as usize;
         let state = update.get(at..at.checked_add(len)?)?;
         at += len;
-        out.push(AwarenessEntry { client, clock, removed: state == b"null" });
+        out.push(AwarenessEntry {
+            client,
+            clock,
+            removed: state == b"null",
+        });
     }
     Some(out)
 }
@@ -72,8 +76,16 @@ mod tests {
         assert_eq!(
             awareness_entries(&bytes).unwrap(),
             vec![
-                AwarenessEntry { client: 300, clock: 8, removed: true },
-                AwarenessEntry { client: 1, clock: 1, removed: true },
+                AwarenessEntry {
+                    client: 300,
+                    clock: 8,
+                    removed: true
+                },
+                AwarenessEntry {
+                    client: 1,
+                    clock: 1,
+                    removed: true
+                },
             ]
         );
     }
@@ -83,7 +95,17 @@ mod tests {
         // encodeAwarenessUpdate for client 5, clock 2, state {"a":1}
         let mut bytes = vec![1, 5, 2, 7];
         bytes.extend_from_slice(br#"{"a":1}"#);
-        assert_eq!(awareness_entries(&bytes).unwrap(), vec![AwarenessEntry { client: 5, clock: 2, removed: false }]);
-        assert!(awareness_entries(&bytes[..bytes.len() - 1]).is_none(), "truncated");
+        assert_eq!(
+            awareness_entries(&bytes).unwrap(),
+            vec![AwarenessEntry {
+                client: 5,
+                clock: 2,
+                removed: false
+            }]
+        );
+        assert!(
+            awareness_entries(&bytes[..bytes.len() - 1]).is_none(),
+            "truncated"
+        );
     }
 }

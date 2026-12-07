@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use doctree_proto::sync::{Awareness, CollabKind, Hello, SyncRequest, Update};
+use doctree_proto::sync::{AccessChanged, Awareness, CollabKind, Hello, SyncRequest, Update};
 use doctree_proto::{Body as Frame, Envelope};
 use doctree_server::auth::Keys;
 use doctree_server::{AppState, router};
@@ -21,7 +21,8 @@ use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{GetString, Map, ReadTxn, StateVector, Text, Transact};
 
-type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct Server {
     app: axum::Router,
@@ -32,30 +33,63 @@ struct Server {
 
 async fn start() -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
-    let db = doctree_db::connect_and_migrate(&url).await.expect("database");
+    let db = doctree_db::connect_and_migrate(&url)
+        .await
+        .expect("database");
     let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
-    let app = router(AppState::new(Some(db.clone()), Keys::random(), mailer), None);
+    let app = router(
+        AppState::new(Some(db.clone()), Keys::random(), mailer),
+        None,
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
-    Some(Server { app, addr, db, outbox })
+    Some(Server {
+        app,
+        addr,
+        db,
+        outbox,
+    })
 }
 
 impl Server {
-    async fn call(&self, method: &str, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
-        let mut req = Request::builder().method(method).uri(path).header("content-type", "application/json");
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json");
         if let Some(token) = token {
             req = req.header("authorization", format!("Bearer {token}"));
         }
-        let res = self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let res = self
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// A raw-bytes request; returns the status, content type and body.
-    async fn raw(&self, method: &str, path: &str, token: &str, body: Vec<u8>) -> (StatusCode, String, Vec<u8>) {
+    async fn raw(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, String, Vec<u8>) {
         let req = Request::builder()
             .method(method)
             .uri(path)
@@ -65,13 +99,28 @@ impl Server {
             .unwrap();
         let res = self.app.clone().oneshot(req).await.unwrap();
         let status = res.status();
-        let ct = res.headers().get("content-type").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
-        (status, ct, res.into_body().collect().await.unwrap().to_bytes().to_vec())
+        let ct = res
+            .headers()
+            .get("content-type")
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default();
+        (
+            status,
+            ct,
+            res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        )
     }
 
     async fn sign_up(&self) -> Value {
         let email = format!("{}@test.doctree", Uuid::new_v4());
-        let (status, body) = self.call("POST", "/api/auth/signup", None, json!({"email": email, "password": "long enough"})).await;
+        let (status, body) = self
+            .call(
+                "POST",
+                "/api/auth/signup",
+                None,
+                json!({"email": email, "password": "long enough"}),
+            )
+            .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         body
     }
@@ -84,10 +133,20 @@ impl Server {
     /// The token from the first email to `to` with `route` sent after `after` emails.
     async fn token_from_email(&self, after: usize, to: &str, route: &str) -> String {
         for _ in 0..100 {
-            let found = self.outbox.lock().unwrap().iter().skip(after).find(|e| e.to == to && e.body.contains(route)).cloned();
+            let found = self
+                .outbox
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(after)
+                .find(|e| e.to == to && e.body.contains(route))
+                .cloned();
             if let Some(email) = found {
                 let at = email.body.find(route).unwrap() + route.len();
-                return email.body[at..].chars().take_while(char::is_ascii_hexdigit).collect();
+                return email.body[at..]
+                    .chars()
+                    .take_while(char::is_ascii_hexdigit)
+                    .collect();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -97,19 +156,32 @@ impl Server {
     async fn socket(&self, workspace: &str, token: &str) -> Socket {
         let url = format!("ws://{}/api/workspaces/{workspace}/sync", self.addr);
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        send(&mut ws, Frame::Hello(Hello { access_token: token.into() })).await;
+        send(
+            &mut ws,
+            Frame::Hello(Hello {
+                access_token: token.into(),
+            }),
+        )
+        .await;
         ws
     }
 }
 
 async fn send(ws: &mut Socket, body: Frame) {
-    ws.send(Message::Binary(Envelope { body: Some(body) }.encode_to_vec().into())).await.unwrap();
+    ws.send(Message::Binary(
+        Envelope { body: Some(body) }.encode_to_vec().into(),
+    ))
+    .await
+    .unwrap();
 }
 
 /// The next protocol frame (skipping pings), or the close code.
 async fn next(ws: &mut Socket) -> Result<Frame, u16> {
     loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.expect("timed out").expect("socket ended");
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out")
+            .expect("socket ended");
         match msg.unwrap() {
             Message::Binary(bytes) => return Ok(Envelope::decode(bytes).unwrap().body.unwrap()),
             Message::Close(frame) => return Err(frame.map_or(0, |f| f.code.into())),
@@ -128,26 +200,44 @@ async fn ready(ws: &mut Socket) {
 /// Attach a doc with an empty state vector; returns the server's update.
 async fn attach(ws: &mut Socket, oid: Uuid, kind: CollabKind, doc: &yrs::Doc) -> Vec<u8> {
     let sv = doc.transact().state_vector().encode_v1();
-    send(ws, Frame::SyncRequest(SyncRequest { oid: oid.as_bytes().to_vec(), kind: kind as i32, state_vector: sv })).await;
-    let Ok(Frame::Update(update)) = next(ws).await else { panic!("expected update") };
-    let Ok(Frame::SyncRequest(_)) = next(ws).await else { panic!("expected the server's sync request") };
+    send(
+        ws,
+        Frame::SyncRequest(SyncRequest {
+            oid: oid.as_bytes().to_vec(),
+            kind: kind as i32,
+            state_vector: sv,
+        }),
+    )
+    .await;
+    let Ok(Frame::Update(update)) = next(ws).await else {
+        panic!("expected update")
+    };
+    let Ok(Frame::SyncRequest(_)) = next(ws).await else {
+        panic!("expected the server's sync request")
+    };
     update.update
 }
 
 fn apply(doc: &yrs::Doc, update: &[u8]) {
-    doc.transact_mut().apply_update(yrs::Update::decode_v1(update).unwrap()).unwrap();
+    doc.transact_mut()
+        .apply_update(yrs::Update::decode_v1(update).unwrap())
+        .unwrap();
 }
 
 #[tokio::test]
 async fn sign_up_sync_and_collaborate() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
 
     // Sign up: the server creates a workspace with two spaces in its folder doc.
     let session = server.sign_up().await;
     let token = session["access_token"].as_str().unwrap().to_owned();
     let workspace = session["new_workspace"].as_str().unwrap().to_owned();
     let ws_id = Uuid::parse_str(&workspace).unwrap();
-    let (status, me) = server.call("GET", "/api/me", Some(&token), Value::Null).await;
+    let (status, me) = server
+        .call("GET", "/api/me", Some(&token), Value::Null)
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(me["workspaces"][0]["id"], workspace);
     assert_eq!(me["workspaces"][0]["role"], "owner");
@@ -155,13 +245,26 @@ async fn sign_up_sync_and_collaborate() {
     let mut a = server.socket(&workspace, &token).await;
     ready(&mut a).await;
     let folder = yrs::Doc::new();
-    apply(&folder, &attach(&mut a, ws_id, CollabKind::Folder, &folder).await);
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
     let pages = folder.get_or_insert_map("pages");
     assert_eq!(pages.len(&folder.transact()), 2, "General and Private");
 
     // Only the workspace's own id may be a folder doc.
-    send(&mut a, Frame::SyncRequest(SyncRequest { oid: Uuid::new_v4().as_bytes().to_vec(), kind: CollabKind::Folder as i32, state_vector: vec![0] })).await;
-    let Ok(Frame::Notice(n)) = next(&mut a).await else { panic!() };
+    send(
+        &mut a,
+        Frame::SyncRequest(SyncRequest {
+            oid: Uuid::new_v4().as_bytes().to_vec(),
+            kind: CollabKind::Folder as i32,
+            state_vector: vec![0],
+        }),
+    )
+    .await;
+    let Ok(Frame::Notice(n)) = next(&mut a).await else {
+        panic!()
+    };
     assert_eq!(n.code, "bad_kind");
 
     // Two sockets on one page: an edit on A is stored, acknowledged and reaches B.
@@ -179,27 +282,47 @@ async fn sign_up_sync_and_collaborate() {
         text.insert(&mut txn, 0, "hello");
         txn.encode_update_v1()
     };
-    send(&mut a, Frame::Update(Update { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, seq: 0, update })).await;
-    let Ok(Frame::Ack(ack)) = next(&mut a).await else { panic!("expected ack") };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Ok(Frame::Ack(ack)) = next(&mut a).await else {
+        panic!("expected ack")
+    };
     assert!(ack.seq > 0);
-    let Ok(Frame::Update(relayed)) = next(&mut b).await else { panic!("expected relayed update") };
+    let Ok(Frame::Update(relayed)) = next(&mut b).await else {
+        panic!("expected relayed update")
+    };
     assert_eq!(relayed.seq, ack.seq);
     apply(&doc_b, &relayed.update);
     let text_b = doc_b.get_or_insert_text("t");
     assert_eq!(text_b.get_string(&doc_b.transact()), "hello");
 
     // After compaction a fresh device still gets everything.
-    let compacted = doctree_server::compactor::run_once(&server.db, 1, 0.0).await.unwrap();
+    let compacted = doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
     assert!(compacted >= 1);
     let mut c = server.socket(&workspace, &token).await;
     ready(&mut c).await;
     let doc_c = yrs::Doc::new();
-    apply(&doc_c, &attach(&mut c, page, CollabKind::Document, &doc_c).await);
+    apply(
+        &doc_c,
+        &attach(&mut c, page, CollabKind::Document, &doc_c).await,
+    );
     let text_c = doc_c.get_or_insert_text("t");
     assert_eq!(text_c.get_string(&doc_c.transact()), "hello");
     // ...and a device that already has it gets nothing new.
     let again = attach(&mut c, page, CollabKind::Document, &doc_c).await;
-    let empty = yrs::Doc::new().transact().encode_state_as_update_v1(&StateVector::default());
+    let empty = yrs::Doc::new()
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
     assert_eq!(again, empty);
 
     // Someone else cannot open this workspace, and a page id cannot be reused across workspaces.
@@ -207,10 +330,22 @@ async fn sign_up_sync_and_collaborate() {
     let other_token = other["access_token"].as_str().unwrap();
     let mut x = server.socket(&workspace, other_token).await;
     assert_eq!(next(&mut x).await.unwrap_err(), 4403);
-    let mut y = server.socket(other["new_workspace"].as_str().unwrap(), other_token).await;
+    let mut y = server
+        .socket(other["new_workspace"].as_str().unwrap(), other_token)
+        .await;
     ready(&mut y).await;
-    send(&mut y, Frame::SyncRequest(SyncRequest { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, state_vector: vec![0] })).await;
-    let Ok(Frame::Notice(n)) = next(&mut y).await else { panic!() };
+    send(
+        &mut y,
+        Frame::SyncRequest(SyncRequest {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            state_vector: vec![0],
+        }),
+    )
+    .await;
+    let Ok(Frame::Notice(n)) = next(&mut y).await else {
+        panic!()
+    };
     assert_eq!(n.code, "forbidden");
 
     // A bad token is refused.
@@ -220,54 +355,167 @@ async fn sign_up_sync_and_collaborate() {
 
 #[tokio::test]
 async fn accounts_and_refresh_tokens() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
     let session = server.sign_up().await;
     let email = session["user"]["email"].as_str().unwrap().to_owned();
 
-    let (status, body) = server.call("POST", "/api/auth/signup", None, json!({"email": email.to_uppercase(), "password": "long enough"})).await;
-    assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("email_taken")));
-    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "wrong one"})).await;
+    let (status, body) = server
+        .call(
+            "POST",
+            "/api/auth/signup",
+            None,
+            json!({"email": email.to_uppercase(), "password": "long enough"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::CONFLICT, Some("email_taken"))
+    );
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/login",
+            None,
+            json!({"email": email, "password": "wrong one"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, login) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "long enough"})).await;
+    let (status, login) = server
+        .call(
+            "POST",
+            "/api/auth/login",
+            None,
+            json!({"email": email, "password": "long enough"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
 
     // Refreshing rotates the token. The old one still works briefly, for a
     // client that lost the response; signing out ends a token at once.
     let refresh = login["refresh_token"].clone();
-    let (status, renewed) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": refresh})).await;
+    let (status, renewed) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": refresh}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_ne!(renewed["refresh_token"], refresh);
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": refresh})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": refresh}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "retry within the grace period");
-    let (status, _) = server.call("POST", "/api/auth/logout", None, json!({"refresh_token": refresh})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/logout",
+            None,
+            json!({"refresh_token": refresh}),
+        )
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": refresh})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": refresh}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // Long-used tokens are dead too.
     let renewed_token = renewed["refresh_token"].as_str().unwrap();
     sqlx_age_token(&server, renewed_token).await;
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": renewed_token})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": renewed_token}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // Renaming, and changing the password (which ends every other session).
     let token = login["access_token"].as_str().unwrap();
-    let (status, user) = server.call("PATCH", "/api/me", Some(token), json!({"name": "  Ann Lee  "})).await;
-    assert_eq!((status, user["name"].as_str()), (StatusCode::OK, Some("Ann Lee")));
-    let (status, _) = server.call("POST", "/api/me/password", Some(token), json!({"current_password": "nope nope", "new_password": "brand new pass"})).await;
+    let (status, user) = server
+        .call(
+            "PATCH",
+            "/api/me",
+            Some(token),
+            json!({"name": "  Ann Lee  "}),
+        )
+        .await;
+    assert_eq!(
+        (status, user["name"].as_str()),
+        (StatusCode::OK, Some("Ann Lee"))
+    );
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/me/password",
+            Some(token),
+            json!({"current_password": "nope nope", "new_password": "brand new pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, changed) = server.call("POST", "/api/me/password", Some(token), json!({"current_password": "long enough", "new_password": "brand new pass"})).await;
+    let (status, changed) = server
+        .call(
+            "POST",
+            "/api/me/password",
+            Some(token),
+            json!({"current_password": "long enough", "new_password": "brand new pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": session["refresh_token"]})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": session["refresh_token"]}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "other sessions end");
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": changed["refresh_token"]})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": changed["refresh_token"]}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "this one carries on");
-    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "brand new pass"})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/login",
+            None,
+            json!({"email": email, "password": "brand new pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
 
     // Wrong passwords are limited per address.
     let mut limited = false;
     for _ in 0..12 {
-        let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": email, "password": "nope nope"})).await;
+        let (status, _) = server
+            .call(
+                "POST",
+                "/api/auth/login",
+                None,
+                json!({"email": email, "password": "nope nope"}),
+            )
+            .await;
         limited |= status == StatusCode::TOO_MANY_REQUESTS;
     }
     assert!(limited);
@@ -276,12 +524,17 @@ async fn accounts_and_refresh_tokens() {
 /// Mark a refresh token as used a minute ago.
 async fn sqlx_age_token(server: &Server, token: &str) {
     use sha2::Digest;
-    let hash: String = sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-    doctree_db::sqlx::query("UPDATE refresh_token SET revoked_at = now() - interval '1 minute' WHERE token_hash = $1")
-        .bind(hash)
-        .execute(&server.db)
-        .await
-        .unwrap();
+    let hash: String = sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    doctree_db::sqlx::query(
+        "UPDATE refresh_token SET revoked_at = now() - interval '1 minute' WHERE token_hash = $1",
+    )
+    .bind(hash)
+    .execute(&server.db)
+    .await
+    .unwrap();
 }
 
 fn new_email(prefix: &str) -> String {
@@ -290,77 +543,157 @@ fn new_email(prefix: &str) -> String {
 
 #[tokio::test]
 async fn magic_links_sign_in_and_create_accounts() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
     let email = new_email("magic");
     let mark = server.sent();
-    let (status, _) = server.call("POST", "/api/auth/magic", None, json!({"email": email})).await;
+    let (status, _) = server
+        .call("POST", "/api/auth/magic", None, json!({"email": email}))
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let token = server.token_from_email(mark, &email, "/#/auth/link/").await;
     assert_eq!(token.len(), 64);
 
     // Following the link creates the account and its workspace...
-    let (status, session) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
+    let (status, session) = server
+        .call("POST", "/api/auth/link", None, json!({"token": token}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{session}");
     assert_eq!(session["user"]["email"], email.as_str());
     assert!(session["new_workspace"].is_string());
     // ...and works once.
-    let (status, body) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
-    assert_eq!((status, body["error"].as_str()), (StatusCode::GONE, Some("link_expired")));
+    let (status, body) = server
+        .call("POST", "/api/auth/link", None, json!({"token": token}))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::GONE, Some("link_expired"))
+    );
     // A second link signs in to the same account.
     let mark = server.sent();
-    server.call("POST", "/api/auth/magic", None, json!({"email": email.to_uppercase()})).await;
+    server
+        .call(
+            "POST",
+            "/api/auth/magic",
+            None,
+            json!({"email": email.to_uppercase()}),
+        )
+        .await;
     let again = server.token_from_email(mark, &email, "/#/auth/link/").await;
     assert_ne!(again, token);
-    let (_, second) = server.call("POST", "/api/auth/link", None, json!({"token": again})).await;
+    let (_, second) = server
+        .call("POST", "/api/auth/link", None, json!({"token": again}))
+        .await;
     assert_eq!(second["user"]["id"], session["user"]["id"]);
     assert!(second["new_workspace"].is_null());
 
     // At most five emails an hour to one address.
     let mut statuses = vec![];
     for _ in 0..5 {
-        statuses.push(server.call("POST", "/api/auth/magic", None, json!({"email": email})).await.0);
+        statuses.push(
+            server
+                .call("POST", "/api/auth/magic", None, json!({"email": email}))
+                .await
+                .0,
+        );
     }
     assert!(statuses.contains(&StatusCode::TOO_MANY_REQUESTS));
 }
 
 #[tokio::test]
 async fn an_email_link_evicts_a_squatter_but_a_confirmation_does_not() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
 
     // Someone registers an address that is not theirs.
     let victim = new_email("victim");
-    let (status, squat) = server.call("POST", "/api/auth/signup", None, json!({"email": victim, "password": "squatter pass"})).await;
+    let (status, squat) = server
+        .call(
+            "POST",
+            "/api/auth/signup",
+            None,
+            json!({"email": victim, "password": "squatter pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::CREATED);
     // The real owner signs in by email: the squatter's password and session die.
     let mark = server.sent();
-    server.call("POST", "/api/auth/magic", None, json!({"email": victim})).await;
-    let token = server.token_from_email(mark, &victim, "/#/auth/link/").await;
-    let (status, _) = server.call("POST", "/api/auth/link", None, json!({"token": token})).await;
+    server
+        .call("POST", "/api/auth/magic", None, json!({"email": victim}))
+        .await;
+    let token = server
+        .token_from_email(mark, &victim, "/#/auth/link/")
+        .await;
+    let (status, _) = server
+        .call("POST", "/api/auth/link", None, json!({"token": token}))
+        .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": victim, "password": "squatter pass"})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/login",
+            None,
+            json!({"email": victim, "password": "squatter pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = server.call("POST", "/api/auth/refresh", None, json!({"refresh_token": squat["refresh_token"]})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/refresh",
+            None,
+            json!({"refresh_token": squat["refresh_token"]}),
+        )
+        .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // An honest sign-up confirms its address with the link it was sent, keeping its password.
     let honest = new_email("honest");
     let mark = server.sent();
-    server.call("POST", "/api/auth/signup", None, json!({"email": honest, "password": "my own pass"})).await;
-    let confirm = server.token_from_email(mark, &honest, "/#/auth/link/").await;
-    let (status, _) = server.call("POST", "/api/auth/link", None, json!({"token": confirm})).await;
+    server
+        .call(
+            "POST",
+            "/api/auth/signup",
+            None,
+            json!({"email": honest, "password": "my own pass"}),
+        )
+        .await;
+    let confirm = server
+        .token_from_email(mark, &honest, "/#/auth/link/")
+        .await;
+    let (status, _) = server
+        .call("POST", "/api/auth/link", None, json!({"token": confirm}))
+        .await;
     assert_eq!(status, StatusCode::OK);
     // Verified once, later magic links change nothing.
     let mark = server.sent();
-    server.call("POST", "/api/auth/magic", None, json!({"email": honest})).await;
-    let magic = server.token_from_email(mark, &honest, "/#/auth/link/").await;
-    server.call("POST", "/api/auth/link", None, json!({"token": magic})).await;
-    let (status, _) = server.call("POST", "/api/auth/login", None, json!({"email": honest, "password": "my own pass"})).await;
+    server
+        .call("POST", "/api/auth/magic", None, json!({"email": honest}))
+        .await;
+    let magic = server
+        .token_from_email(mark, &honest, "/#/auth/link/")
+        .await;
+    server
+        .call("POST", "/api/auth/link", None, json!({"token": magic}))
+        .await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/auth/login",
+            None,
+            json!({"email": honest, "password": "my own pass"}),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn invitations_and_deleting_docs() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
     let owner = server.sign_up().await;
     let owner_token = owner["access_token"].as_str().unwrap();
     let workspace = owner["new_workspace"].as_str().unwrap();
@@ -369,38 +702,80 @@ async fn invitations_and_deleting_docs() {
     // Invite someone with no account yet.
     let guest = new_email("invitee");
     let mark = server.sent();
-    let (status, _) = server.call("POST", &invites, Some(owner_token), json!({"email": guest})).await;
+    let (status, _) = server
+        .call("POST", &invites, Some(owner_token), json!({"email": guest}))
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (_, pending) = server.call("GET", &invites, Some(owner_token), Value::Null).await;
+    let (_, pending) = server
+        .call("GET", &invites, Some(owner_token), Value::Null)
+        .await;
     assert_eq!(pending[0]["email"], guest.as_str());
     let token = server.token_from_email(mark, &guest, "/#/invite/").await;
 
     // The link creates their account, signs them in and opens the workspace.
-    let (status, joined) = server.call("POST", "/api/invites/accept", None, json!({"token": token})).await;
+    let (status, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
     assert_eq!(status, StatusCode::OK, "{joined}");
     assert_eq!(joined["open_workspace"], workspace);
     let member_token = joined["access_token"].as_str().unwrap();
-    let (_, me) = server.call("GET", "/api/me", Some(member_token), Value::Null).await;
-    let roles: Vec<(&str, &str)> = me["workspaces"].as_array().unwrap().iter().map(|w| (w["id"].as_str().unwrap(), w["role"].as_str().unwrap())).collect();
+    let (_, me) = server
+        .call("GET", "/api/me", Some(member_token), Value::Null)
+        .await;
+    let roles: Vec<(&str, &str)> = me["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["id"].as_str().unwrap(), w["role"].as_str().unwrap()))
+        .collect();
     assert!(roles.contains(&(workspace, "member")));
-    let (_, pending) = server.call("GET", &invites, Some(owner_token), Value::Null).await;
+    let (_, pending) = server
+        .call("GET", &invites, Some(owner_token), Value::Null)
+        .await;
     assert_eq!(pending.as_array().unwrap().len(), 0);
     // Used invitations do not work twice; members cannot invite; members are not re-invited.
-    let (status, _) = server.call("POST", "/api/invites/accept", None, json!({"token": token})).await;
+    let (status, _) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
     assert_eq!(status, StatusCode::GONE);
-    let (status, _) = server.call("POST", &invites, Some(member_token), json!({"email": new_email("x")})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            &invites,
+            Some(member_token),
+            json!({"email": new_email("x")}),
+        )
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = server.call("POST", &invites, Some(owner_token), json!({"email": guest})).await;
+    let (status, _) = server
+        .call("POST", &invites, Some(owner_token), json!({"email": guest}))
+        .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
     // A revoked invitation stops working.
     let other = new_email("revoked");
     let mark = server.sent();
-    server.call("POST", &invites, Some(owner_token), json!({"email": other})).await;
+    server
+        .call("POST", &invites, Some(owner_token), json!({"email": other}))
+        .await;
     let revoked = server.token_from_email(mark, &other, "/#/invite/").await;
-    let (status, _) = server.call("DELETE", &format!("{invites}?email={other}"), Some(owner_token), Value::Null).await;
+    let (status, _) = server
+        .call(
+            "DELETE",
+            &format!("{invites}?email={other}"),
+            Some(owner_token),
+            Value::Null,
+        )
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = server.call("POST", "/api/invites/accept", None, json!({"token": revoked})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            "/api/invites/accept",
+            None,
+            json!({"token": revoked}),
+        )
+        .await;
     assert_eq!(status, StatusCode::GONE);
 
     // Deleting a page for good wipes it on the server, and a device with a
@@ -417,22 +792,58 @@ async fn invitations_and_deleting_docs() {
         text.insert(&mut txn, 0, "secret");
         txn.encode_update_v1()
     };
-    send(&mut a, Frame::Update(Update { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, seq: 0, update })).await;
-    let Ok(Frame::Ack(_)) = next(&mut a).await else { panic!("expected ack") };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Ok(Frame::Ack(_)) = next(&mut a).await else {
+        panic!("expected ack")
+    };
     let path = format!("/api/workspaces/{workspace}/docs/delete");
-    let (status, _) = server.call("POST", &path, Some(member_token), json!({"oids": [page, ws_id]})).await;
+    let (status, _) = server
+        .call(
+            "POST",
+            &path,
+            Some(member_token),
+            json!({"oids": [page, ws_id]}),
+        )
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let head = doctree_db::collab_head(&server.db, page).await.unwrap();
     assert!(head.is_none(), "the page is gone");
-    assert!(doctree_db::collab_head(&server.db, ws_id).await.unwrap().is_some(), "the folder doc is never deleted");
-    send(&mut a, Frame::SyncRequest(SyncRequest { oid: page.as_bytes().to_vec(), kind: CollabKind::Document as i32, state_vector: vec![0] })).await;
-    let Ok(Frame::Notice(n)) = next(&mut a).await else { panic!() };
+    assert!(
+        doctree_db::collab_head(&server.db, ws_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the folder doc is never deleted"
+    );
+    send(
+        &mut a,
+        Frame::SyncRequest(SyncRequest {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            state_vector: vec![0],
+        }),
+    )
+    .await;
+    let Ok(Frame::Notice(n)) = next(&mut a).await else {
+        panic!()
+    };
     assert_eq!(n.code, "gone");
 }
 
 #[tokio::test]
 async fn members_upload_and_read_images() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
     let owner = server.sign_up().await;
     let token = owner["access_token"].as_str().unwrap();
     let workspace = owner["new_workspace"].as_str().unwrap();
@@ -445,31 +856,47 @@ async fn members_upload_and_read_images() {
     assert_eq!(up["content_type"], "image/png");
     let url = format!("{files}/{}", up["id"].as_str().unwrap());
     let (status, ct, bytes) = server.raw("GET", &url, token, vec![]).await;
-    assert_eq!((status, ct.as_str(), bytes), (StatusCode::OK, "image/png", png));
+    assert_eq!(
+        (status, ct.as_str(), bytes),
+        (StatusCode::OK, "image/png", png)
+    );
 
     // Scripts dressed up as images are refused.
-    let (status, _, _) = server.raw("POST", &files, token, b"<svg onload=alert(1)>".to_vec()).await;
+    let (status, _, _) = server
+        .raw("POST", &files, token, b"<svg onload=alert(1)>".to_vec())
+        .await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     // Outsiders can neither read nor upload; a file is not reachable through another workspace.
     let outsider = server.sign_up().await;
     let other_token = outsider["access_token"].as_str().unwrap();
     let (status, _, _) = server.raw("GET", &url, other_token, vec![]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _, _) = server.raw("POST", &files, other_token, b"\xff\xd8\xff".to_vec()).await;
+    let (status, _, _) = server
+        .raw("POST", &files, other_token, b"\xff\xd8\xff".to_vec())
+        .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let elsewhere = format!("/api/workspaces/{}/files/{}", outsider["new_workspace"].as_str().unwrap(), up["id"].as_str().unwrap());
+    let elsewhere = format!(
+        "/api/workspaces/{}/files/{}",
+        outsider["new_workspace"].as_str().unwrap(),
+        up["id"].as_str().unwrap()
+    );
     let (status, _, _) = server.raw("GET", &elsewhere, other_token, vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn cursors_vanish_when_their_connection_closes() {
-    let Some(server) = start().await else { return eprintln!("DATABASE_URL not set: skipped") };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
     let session = server.sign_up().await;
     let token = session["access_token"].as_str().unwrap();
     let workspace = session["new_workspace"].as_str().unwrap();
     let page = Uuid::new_v4();
-    let (mut a, mut b) = (server.socket(workspace, token).await, server.socket(workspace, token).await);
+    let (mut a, mut b) = (
+        server.socket(workspace, token).await,
+        server.socket(workspace, token).await,
+    );
     ready(&mut a).await;
     ready(&mut b).await;
     attach(&mut a, page, CollabKind::Document, &yrs::Doc::new()).await;
@@ -477,24 +904,350 @@ async fn cursors_vanish_when_their_connection_closes() {
 
     // Connection A shows two cursors (two tabs behind one leader), clocks 3 and 1.
     let mut state = vec![2];
-    for (client, clock, json) in [(9u8, 3u8, &br#"{"user":"ann"}"#[..]), (12, 1, &br#"{"user":"ann2"}"#[..])] {
+    for (client, clock, json) in [
+        (9u8, 3u8, &br#"{"user":"ann"}"#[..]),
+        (12, 1, &br#"{"user":"ann2"}"#[..]),
+    ] {
         state.extend([client, clock, json.len() as u8]);
         state.extend_from_slice(json);
     }
-    send(&mut a, Frame::Awareness(Awareness { oid: page.as_bytes().to_vec(), state: state.clone() })).await;
-    let Ok(Frame::Awareness(seen)) = next(&mut b).await else { panic!("expected awareness") };
+    send(
+        &mut a,
+        Frame::Awareness(Awareness {
+            oid: page.as_bytes().to_vec(),
+            state: state.clone(),
+        }),
+    )
+    .await;
+    let Ok(Frame::Awareness(seen)) = next(&mut b).await else {
+        panic!("expected awareness")
+    };
     assert_eq!(seen.state, state);
 
     // A goes away without a word: B is told both cursors left.
     drop(a);
-    let Ok(Frame::Awareness(gone)) = next(&mut b).await else { panic!("expected the removal") };
+    let Ok(Frame::Awareness(gone)) = next(&mut b).await else {
+        panic!("expected the removal")
+    };
     let mut entries = doctree_collab::awareness_entries(&gone.state).unwrap();
     entries.sort_by_key(|e| e.client);
     assert_eq!(
         entries,
         vec![
-            doctree_collab::AwarenessEntry { client: 9, clock: 4, removed: true },
-            doctree_collab::AwarenessEntry { client: 12, clock: 2, removed: true },
+            doctree_collab::AwarenessEntry {
+                client: 9,
+                clock: 4,
+                removed: true
+            },
+            doctree_collab::AwarenessEntry {
+                client: 12,
+                clock: 2,
+                removed: true
+            },
         ]
     );
+}
+
+/// The next frame that is not an informational notice.
+async fn next_real(ws: &mut Socket) -> Frame {
+    loop {
+        match next(ws).await {
+            Ok(Frame::Notice(n)) if n.code == "tree_changed" || n.code == "ready" => continue,
+            Ok(frame) => return frame,
+            Err(code) => panic!("closed with {code}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn guests_see_and_edit_only_what_is_shared_with_them() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+
+    // The owner adds pages: root ─ shared ─ child, and root ─ secret.
+    let (shared, child, secret) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    let initial = attach(&mut a, ws_id, CollabKind::Folder, &folder).await;
+    apply(&folder, &initial);
+    let update = {
+        use yrs::{Array, ArrayPrelim, MapPrelim, WriteTxn};
+        let mut txn = folder.transact_mut();
+        let pages = txn.get_or_insert_map("pages");
+        for (id, name) in [(shared, "Plans"), (child, "Details"), (secret, "Salaries")] {
+            pages.insert(
+                &mut txn,
+                id.to_string(),
+                MapPrelim::from([
+                    ("name", yrs::Any::from(name)),
+                    ("kind", yrs::Any::from("document")),
+                ]),
+            );
+        }
+        let children = txn.get_or_insert_map("children");
+        let yrs::Out::YArray(top) = children.get(&txn, workspace).unwrap() else {
+            panic!("root list")
+        };
+        top.push_back(&mut txn, shared.to_string());
+        top.push_back(&mut txn, secret.to_string());
+        children.insert(
+            &mut txn,
+            shared.to_string(),
+            ArrayPrelim::from([child.to_string()]),
+        );
+        txn.encode_update_v1()
+    };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: ws_id.as_bytes().to_vec(),
+            kind: CollabKind::Folder as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Ok(Frame::Ack(_)) = next(&mut a).await else {
+        panic!("expected ack")
+    };
+
+    // Members cannot be invited to a single page; anyone else can.
+    let invites = format!("/api/workspaces/{workspace}/pages/{shared}/invites");
+    let (status, _) = server
+        .call(
+            "POST",
+            &invites,
+            Some(owner_token),
+            json!({"email": owner["user"]["email"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!(
+                "/api/workspaces/{workspace}/pages/{}/invites",
+                Uuid::new_v4()
+            ),
+            Some(owner_token),
+            json!({"email": "x@test.doctree"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no such page");
+    let guest_email = new_email("guest");
+    let mark = server.sent();
+    let (status, _) = server
+        .call(
+            "POST",
+            &invites,
+            Some(owner_token),
+            json!({"email": guest_email, "can_write": false}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let token = server
+        .token_from_email(mark, &guest_email, "/#/invite/")
+        .await;
+    let (status, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    assert_eq!(joined["open_workspace"], workspace);
+    assert_eq!(joined["open_page"], shared.to_string());
+    let guest_token = joined["access_token"].as_str().unwrap();
+    let guest_id = joined["user"]["id"].as_str().unwrap();
+
+    // REST: the guest sees the shared tree only, and nothing member-only.
+    let (status, tree) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/shared"),
+            Some(guest_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tree.as_array().unwrap().len(), 1);
+    assert_eq!(tree[0]["name"], "Plans");
+    assert_eq!(tree[0]["can_write"], false);
+    assert_eq!(tree[0]["children"][0]["id"], child.to_string());
+    assert!(!tree.to_string().contains("Salaries"));
+    for path in [
+        format!("/api/workspaces/{workspace}/members"),
+        format!("/api/workspaces/{workspace}/invites"),
+    ] {
+        let (status, _) = server
+            .call("GET", &path, Some(guest_token), Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/delete"),
+            Some(guest_token),
+            json!({"oids": [child]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = server
+        .raw(
+            "POST",
+            &format!("/api/workspaces/{workspace}/files"),
+            guest_token,
+            b"\xff\xd8\xff".to_vec(),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "view-only guests cannot upload"
+    );
+    let (_, access) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/pages/{shared}/access"),
+            Some(owner_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(access["guests"][0]["email"], guest_email.as_str());
+
+    // Sync: no folder, no unshared pages; the shared subtree opens read-only.
+    let mut g = server.socket(workspace, guest_token).await;
+    ready(&mut g).await;
+    for (oid, kind) in [(ws_id, CollabKind::Folder), (secret, CollabKind::Document)] {
+        send(
+            &mut g,
+            Frame::SyncRequest(SyncRequest {
+                oid: oid.as_bytes().to_vec(),
+                kind: kind as i32,
+                state_vector: vec![0],
+            }),
+        )
+        .await;
+        let Frame::Notice(n) = next_real(&mut g).await else {
+            panic!("expected a refusal")
+        };
+        assert_eq!(n.code, "forbidden");
+    }
+    let doc = yrs::Doc::new();
+    attach(&mut g, child, CollabKind::Document, &doc).await;
+    let edit = {
+        let text = doc.get_or_insert_text("t");
+        let mut txn = doc.transact_mut();
+        text.insert(&mut txn, 0, "guest was here");
+        txn.encode_update_v1()
+    };
+    send(
+        &mut g,
+        Frame::Update(Update {
+            oid: child.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update: edit.clone(),
+        }),
+    )
+    .await;
+    let Frame::Notice(n) = next_real(&mut g).await else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(n.code, "read_only");
+
+    // Sharing again for editing upgrades the grant; the open socket notices.
+    let mark = server.sent();
+    server
+        .call(
+            "POST",
+            &invites,
+            Some(owner_token),
+            json!({"email": guest_email, "can_write": true}),
+        )
+        .await;
+    let token = server
+        .token_from_email(mark, &guest_email, "/#/invite/")
+        .await;
+    let (status, _) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let Frame::AccessChanged(AccessChanged {
+        can_read: true,
+        can_write: true,
+        ..
+    }) = next_real(&mut g).await
+    else {
+        panic!("expected write access")
+    };
+    send(
+        &mut g,
+        Frame::Update(Update {
+            oid: child.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update: edit,
+        }),
+    )
+    .await;
+    let Frame::Ack(_) = next_real(&mut g).await else {
+        panic!("expected ack")
+    };
+
+    // Revoking closes the page for the guest at once.
+    let path = format!("/api/workspaces/{workspace}/pages/{shared}/access?user={guest_id}");
+    let (status, _) = server
+        .call("DELETE", &path, Some(owner_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let Frame::AccessChanged(AccessChanged {
+        can_read: false,
+        oid,
+        ..
+    }) = next_real(&mut g).await
+    else {
+        panic!("expected the page to close")
+    };
+    assert_eq!(oid, child.as_bytes().to_vec());
+    let (_, tree) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/shared"),
+            Some(guest_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(tree, json!([]));
+
+    // Inviting the guest to the whole workspace makes them a member.
+    let mark = server.sent();
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(owner_token),
+            json!({"email": guest_email}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let token = server
+        .token_from_email(mark, &guest_email, "/#/invite/")
+        .await;
+    server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/members"),
+            Some(guest_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
 }

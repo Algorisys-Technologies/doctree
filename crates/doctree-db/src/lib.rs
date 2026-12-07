@@ -36,10 +36,12 @@ pub struct User {
 }
 
 pub async fn user_by_email(pool: &PgPool, email: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as("SELECT id, email, name, password_hash FROM app_user WHERE lower(email) = lower($1)")
-        .bind(email)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_as(
+        "SELECT id, email, name, password_hash FROM app_user WHERE lower(email) = lower($1)",
+    )
+    .bind(email)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn user_by_id(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<User>> {
@@ -80,7 +82,11 @@ pub async fn create_user(
 /// session is ended: someone else may have registered the address with their
 /// own password, waiting for the real owner to start using the account.
 /// A confirmation link from the sign-up itself keeps the password.
-pub async fn mark_email_verified(tx: &mut Transaction<'_, Postgres>, user: Uuid, keep_password: bool) -> sqlx::Result<()> {
+pub async fn mark_email_verified(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    keep_password: bool,
+) -> sqlx::Result<()> {
     let row: Option<(Option<OffsetDateTime>,)> =
         sqlx::query_as("SELECT email_verified_at FROM app_user WHERE id = $1 FOR UPDATE")
             .bind(user)
@@ -111,7 +117,11 @@ pub async fn rename_user(pool: &PgPool, user: Uuid, name: &str) -> sqlx::Result<
 }
 
 /// Set a new password and end every session: whoever else held one is out.
-pub async fn set_password(tx: &mut Transaction<'_, Postgres>, user: Uuid, password_hash: &str) -> sqlx::Result<()> {
+pub async fn set_password(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+    password_hash: &str,
+) -> sqlx::Result<()> {
     sqlx::query("UPDATE app_user SET password_hash = $2, updated_at = now() WHERE id = $1")
         .bind(user)
         .bind(password_hash)
@@ -120,7 +130,10 @@ pub async fn set_password(tx: &mut Transaction<'_, Postgres>, user: Uuid, passwo
     revoke_all_refresh_tokens(tx, user).await
 }
 
-async fn revoke_all_refresh_tokens(tx: &mut Transaction<'_, Postgres>, user: Uuid) -> sqlx::Result<()> {
+async fn revoke_all_refresh_tokens(
+    tx: &mut Transaction<'_, Postgres>,
+    user: Uuid,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE refresh_token SET revoked_at = now() - make_interval(secs => $2)
          WHERE user_id = $1 AND (revoked_at IS NULL OR revoked_at > now() - make_interval(secs => $2))",
@@ -132,11 +145,16 @@ async fn revoke_all_refresh_tokens(tx: &mut Transaction<'_, Postgres>, user: Uui
     Ok(())
 }
 
-pub async fn user_by_email_tx(tx: &mut Transaction<'_, Postgres>, email: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as("SELECT id, email, name, password_hash FROM app_user WHERE lower(email) = lower($1)")
-        .bind(email)
-        .fetch_optional(&mut **tx)
-        .await
+pub async fn user_by_email_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    email: &str,
+) -> sqlx::Result<Option<User>> {
+    sqlx::query_as(
+        "SELECT id, email, name, password_hash FROM app_user WHERE lower(email) = lower($1)",
+    )
+    .bind(email)
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 // ---- email tokens -------------------------------------------------------
@@ -164,19 +182,24 @@ pub struct NewEmailToken<'a> {
     pub email: &'a str,
     pub workspace: Option<Uuid>,
     pub invited_by: Option<Uuid>,
+    /// A page invitation shares this page (and what is under it) only.
+    pub page: Option<Uuid>,
+    pub can_write: bool,
     pub expires_at: OffsetDateTime,
 }
 
 pub async fn create_email_token(pool: &PgPool, t: NewEmailToken<'_>) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO email_token (token_hash, purpose, email, workspace_id, invited_by, expires_at)
-         VALUES ($1, $2::email_token_purpose, $3, $4, $5, $6)",
+        "INSERT INTO email_token (token_hash, purpose, email, workspace_id, invited_by, page_id, can_write, expires_at)
+         VALUES ($1, $2::email_token_purpose, $3, $4, $5, $6, $7, $8)",
     )
     .bind(t.token_hash)
     .bind(t.purpose.as_str())
     .bind(t.email)
     .bind(t.workspace)
     .bind(t.invited_by)
+    .bind(t.page)
+    .bind(t.can_write)
     .bind(t.expires_at)
     .execute(pool)
     .await?;
@@ -187,6 +210,8 @@ pub async fn create_email_token(pool: &PgPool, t: NewEmailToken<'_>) -> sqlx::Re
 pub struct UsedEmailToken {
     pub email: String,
     pub workspace_id: Option<Uuid>,
+    pub page_id: Option<Uuid>,
+    pub can_write: bool,
 }
 
 /// Use a live token of this purpose, once.
@@ -198,7 +223,7 @@ pub async fn consume_email_token(
     sqlx::query_as(
         "UPDATE email_token SET used_at = now()
          WHERE token_hash = $1 AND purpose = $2::email_token_purpose AND used_at IS NULL AND expires_at > now()
-         RETURNING email, workspace_id",
+         RETURNING email, workspace_id, page_id, can_write",
     )
     .bind(token_hash)
     .bind(purpose.as_str())
@@ -219,7 +244,7 @@ pub struct PendingInvite {
 pub async fn pending_invites(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<PendingInvite>> {
     sqlx::query_as(
         "SELECT DISTINCT ON (email) email, created_at, expires_at FROM email_token
-         WHERE workspace_id = $1 AND purpose = 'invite' AND used_at IS NULL AND expires_at > now()
+         WHERE workspace_id = $1 AND purpose = 'invite' AND page_id IS NULL AND used_at IS NULL AND expires_at > now()
          ORDER BY email, created_at DESC",
     )
     .bind(workspace)
@@ -231,10 +256,150 @@ pub async fn pending_invites(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec
 pub async fn revoke_invites(pool: &PgPool, workspace: Uuid, email: &str) -> sqlx::Result<u64> {
     let done = sqlx::query(
         "UPDATE email_token SET used_at = now()
-         WHERE workspace_id = $1 AND purpose = 'invite' AND lower(email) = lower($2) AND used_at IS NULL",
+         WHERE workspace_id = $1 AND purpose = 'invite' AND page_id IS NULL AND lower(email) = lower($2) AND used_at IS NULL",
     )
     .bind(workspace)
     .bind(email)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+// ---- guests and page grants -----------------------------------------------
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct PageInvite {
+    pub email: String,
+    pub can_write: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+}
+
+/// Open invitations to one page, one per address.
+pub async fn page_invites(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+) -> sqlx::Result<Vec<PageInvite>> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (email) email, can_write, expires_at FROM email_token
+         WHERE workspace_id = $1 AND page_id = $2 AND purpose = 'invite' AND used_at IS NULL AND expires_at > now()
+         ORDER BY email, created_at DESC",
+    )
+    .bind(workspace)
+    .bind(page)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn revoke_page_invites(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+    email: &str,
+) -> sqlx::Result<u64> {
+    let done = sqlx::query(
+        "UPDATE email_token SET used_at = now()
+         WHERE workspace_id = $1 AND page_id = $2 AND purpose = 'invite' AND lower(email) = lower($3) AND used_at IS NULL",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(email)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// Make `user` a guest, unless they already belong to the workspace in any role.
+pub async fn add_guest(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'guest')
+         ON CONFLICT (workspace_id, user_id) DO NOTHING",
+    )
+    .bind(workspace)
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Share a page with a user. Sharing again can add the right to edit, never take it away.
+pub async fn grant_page(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: Uuid,
+    page: Uuid,
+    user: Uuid,
+    can_write: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO page_grant (workspace_id, page_id, user_id, can_write) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (workspace_id, page_id, user_id) DO UPDATE SET can_write = page_grant.can_write OR EXCLUDED.can_write",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(user)
+    .bind(can_write)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// A guest's grants: page id → can write.
+pub async fn grants_of(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<std::collections::HashMap<String, bool>> {
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT page_id, can_write FROM page_grant WHERE workspace_id = $1 AND user_id = $2",
+    )
+    .bind(workspace)
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(p, w)| (p.to_string(), w)).collect())
+}
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct PageGuest {
+    pub user_id: Uuid,
+    pub email: String,
+    pub name: String,
+    pub can_write: bool,
+}
+
+/// Who a page is shared with directly.
+pub async fn page_guests(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+) -> sqlx::Result<Vec<PageGuest>> {
+    sqlx::query_as(
+        "SELECT u.id AS user_id, u.email, u.name, g.can_write FROM page_grant g JOIN app_user u ON u.id = g.user_id
+         WHERE g.workspace_id = $1 AND g.page_id = $2 ORDER BY u.email",
+    )
+    .bind(workspace)
+    .bind(page)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn revoke_grant(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+    user: Uuid,
+) -> sqlx::Result<u64> {
+    let done = sqlx::query(
+        "DELETE FROM page_grant WHERE workspace_id = $1 AND page_id = $2 AND user_id = $3",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(user)
     .execute(pool)
     .await?;
     Ok(done.rows_affected())
@@ -315,11 +480,13 @@ pub async fn create_workspace(
         .bind(owner)
         .execute(&mut **tx)
         .await?;
-    sqlx::query("INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')")
-        .bind(id)
-        .bind(owner)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(id)
+    .bind(owner)
+    .execute(&mut **tx)
+    .await?;
     sqlx::query(
         "INSERT INTO collab (oid, workspace_id, kind, state, state_vector) VALUES ($1, $1, 'folder', $2, $3)",
     )
@@ -350,7 +517,11 @@ pub async fn workspaces_of(pool: &PgPool, user: Uuid) -> sqlx::Result<Vec<Worksp
 }
 
 /// The user's role in a workspace, if a member.
-pub async fn member_role(pool: &PgPool, workspace: Uuid, user: Uuid) -> sqlx::Result<Option<String>> {
+pub async fn member_role(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<Option<String>> {
     let row: Option<(String,)> = sqlx::query_as(
         "SELECT role::text FROM workspace_member m JOIN workspace w ON w.id = m.workspace_id
          WHERE m.workspace_id = $1 AND m.user_id = $2 AND w.deleted_at IS NULL",
@@ -383,7 +554,12 @@ pub async fn members(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Member>
 
 /// Add (or change the role of) a member. `role` is "member" or "guest".
 /// An owner keeps their role.
-pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(db: E, workspace: Uuid, user: Uuid, role: &str) -> sqlx::Result<()> {
+pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(
+    db: E,
+    workspace: Uuid,
+    user: Uuid,
+    role: &str,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, $3::member_role)
          ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
@@ -417,7 +593,12 @@ pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<Collab
 }
 
 /// Make sure a doc row exists (empty state). Returns the workspace it belongs to.
-pub async fn ensure_collab(pool: &PgPool, oid: Uuid, workspace: Uuid, kind: &str) -> sqlx::Result<Uuid> {
+pub async fn ensure_collab(
+    pool: &PgPool,
+    oid: Uuid,
+    workspace: Uuid,
+    kind: &str,
+) -> sqlx::Result<Uuid> {
     let row: (Uuid,) = sqlx::query_as(
         "INSERT INTO collab (oid, workspace_id, kind, state, state_vector) VALUES ($1, $2, $3::collab_kind, '', '')
          ON CONFLICT (oid) DO UPDATE SET oid = EXCLUDED.oid
@@ -476,17 +657,23 @@ pub async fn delete_collabs(pool: &PgPool, workspace: Uuid, oids: &[Uuid]) -> sq
     .bind(oids)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM collab_update WHERE workspace_id = $1 AND oid = ANY($2) AND oid <> $1")
-        .bind(workspace)
-        .bind(oids)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM collab_update WHERE workspace_id = $1 AND oid = ANY($2) AND oid <> $1",
+    )
+    .bind(workspace)
+    .bind(oids)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(done.rows_affected())
 }
 
 /// Docs worth compacting: many pending updates, or quiet for `idle_secs`.
-pub async fn compaction_candidates(pool: &PgPool, min_updates: i64, idle_secs: f64) -> sqlx::Result<Vec<Uuid>> {
+pub async fn compaction_candidates(
+    pool: &PgPool,
+    min_updates: i64,
+    idle_secs: f64,
+) -> sqlx::Result<Vec<Uuid>> {
     let rows: Vec<(Uuid,)> = sqlx::query_as(
         "SELECT oid FROM collab_update GROUP BY oid
          HAVING count(*) >= $1 OR max(created_at) < now() - make_interval(secs => $2)
@@ -501,7 +688,10 @@ pub async fn compaction_candidates(pool: &PgPool, min_updates: i64, idle_secs: f
 
 /// Drop the update log of a doc that no longer exists (deleted, or never attached).
 pub async fn drop_updates(tx: &mut Transaction<'_, Postgres>, oid: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM collab_update WHERE oid = $1").bind(oid).execute(&mut **tx).await?;
+    sqlx::query("DELETE FROM collab_update WHERE oid = $1")
+        .bind(oid)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -511,15 +701,19 @@ pub async fn lock_for_compaction(
     tx: &mut Transaction<'_, Postgres>,
     oid: Uuid,
 ) -> sqlx::Result<Option<(Vec<u8>, Vec<(i64, Vec<u8>)>)>> {
-    let head: Option<(Vec<u8>,)> = sqlx::query_as("SELECT state FROM collab WHERE oid = $1 AND deleted_at IS NULL FOR UPDATE")
-        .bind(oid)
-        .fetch_optional(&mut **tx)
-        .await?;
-    let Some((state,)) = head else { return Ok(None) };
-    let updates = sqlx::query_as("SELECT seq, update FROM collab_update WHERE oid = $1 ORDER BY seq")
-        .bind(oid)
-        .fetch_all(&mut **tx)
-        .await?;
+    let head: Option<(Vec<u8>,)> =
+        sqlx::query_as("SELECT state FROM collab WHERE oid = $1 AND deleted_at IS NULL FOR UPDATE")
+            .bind(oid)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some((state,)) = head else {
+        return Ok(None);
+    };
+    let updates =
+        sqlx::query_as("SELECT seq, update FROM collab_update WHERE oid = $1 ORDER BY seq")
+            .bind(oid)
+            .fetch_all(&mut **tx)
+            .await?;
     Ok(Some((state, updates)))
 }
 
@@ -593,14 +787,19 @@ pub async fn file(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Opti
             .bind(workspace)
             .fetch_optional(pool)
             .await?;
-    Ok(row.map(|(object_key, content_type, size_bytes)| FileRow { object_key, content_type, size_bytes }))
+    Ok(row.map(|(object_key, content_type, size_bytes)| FileRow {
+        object_key,
+        content_type,
+        size_bytes,
+    }))
 }
 
 /// Bytes stored for a workspace, for its quota.
 pub async fn workspace_file_bytes(pool: &PgPool, workspace: Uuid) -> sqlx::Result<i64> {
-    let (n,): (Option<i64>,) = sqlx::query_as("SELECT sum(size_bytes)::bigint FROM file_object WHERE workspace_id = $1")
-        .bind(workspace)
-        .fetch_one(pool)
-        .await?;
+    let (n,): (Option<i64>,) =
+        sqlx::query_as("SELECT sum(size_bytes)::bigint FROM file_object WHERE workspace_id = $1")
+            .bind(workspace)
+            .fetch_one(pool)
+            .await?;
     Ok(n.unwrap_or(0))
 }

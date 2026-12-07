@@ -23,7 +23,9 @@ impl DocStore {
              );
              CREATE INDEX IF NOT EXISTS doc_update_oid ON doc_update(oid, id);",
         )?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -34,14 +36,17 @@ impl DocStore {
     /// The stored rows for a doc as `(key, update)`, oldest first.
     pub fn load(&self, oid: &str) -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached("SELECT id, data FROM doc_update WHERE oid = ?1 ORDER BY id")?;
-        stmt.query_map(params![oid], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+        let mut stmt =
+            conn.prepare_cached("SELECT id, data FROM doc_update WHERE oid = ?1 ORDER BY id")?;
+        stmt.query_map(params![oid], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
     }
 
     /// Append one update; returns its key.
     pub fn append(&self, oid: &str, data: &[u8]) -> rusqlite::Result<i64> {
         let conn = self.conn();
-        conn.prepare_cached("INSERT INTO doc_update (oid, data) VALUES (?1, ?2)")?.execute(params![oid, data])?;
+        conn.prepare_cached("INSERT INTO doc_update (oid, data) VALUES (?1, ?2)")?
+            .execute(params![oid, data])?;
         Ok(conn.last_insert_rowid())
     }
 
@@ -56,14 +61,18 @@ impl DocStore {
                 del.execute(params![oid, id])?;
             }
         }
-        tx.execute("INSERT INTO doc_update (oid, data) VALUES (?1, ?2)", params![oid, state])?;
+        tx.execute(
+            "INSERT INTO doc_update (oid, data) VALUES (?1, ?2)",
+            params![oid, state],
+        )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
         Ok(id)
     }
 
     pub fn remove(&self, oid: &str) -> rusqlite::Result<()> {
-        self.conn().execute("DELETE FROM doc_update WHERE oid = ?1", params![oid])?;
+        self.conn()
+            .execute("DELETE FROM doc_update WHERE oid = ?1", params![oid])?;
         Ok(())
     }
 }
@@ -103,6 +112,9 @@ mod tests {
 
     #[test]
     fn framing() {
-        assert_eq!(frame(&[(2, vec![5])]), vec![2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5]);
+        assert_eq!(
+            frame(&[(2, vec![5])]),
+            vec![2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5]
+        );
     }
 }

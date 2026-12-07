@@ -72,6 +72,9 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
               <DropdownMenuItem onSelect={() => w.id !== props.ws.id && props.onSwitch(w.id)}>
                 <span class="dt-ws-item">
                   <span>{w.name}</span>
+                  <Show when={w.role === "guest"}>
+                    <span class="dt-muted dt-role-tag">Guest</span>
+                  </Show>
                   <Show when={w.id === props.ws.id}>
                     <Icon name="check" size={14} />
                   </Show>
@@ -88,6 +91,8 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
 export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): void; onSwitch(id: string): void }) {
   const folder = props.ws.folder;
   const version = useDocVersion(folder.doc);
+  // Guests cannot change the page tree: no adding, moving or deleting pages.
+  const canArrange = props.ws.role !== "guest";
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
@@ -132,10 +137,12 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               {item.icon ? `${item.icon} ` : ""}
               {item.name || "Untitled"}
             </span>
-            <span class="dt-row-actions">
-              <RowButton label="Add a page inside" icon="plus" onClick={() => addPage(item.id)} />
-              <RowButton label="Move to trash" icon="trash" onClick={() => trash(item.id)} />
-            </span>
+            <Show when={canArrange}>
+              <span class="dt-row-actions">
+                <RowButton label="Add a page inside" icon="plus" onClick={() => addPage(item.id)} />
+                <RowButton label="Move to trash" icon="trash" onClick={() => trash(item.id)} />
+              </span>
+            </Show>
           </span>
         ) as JSX.Element,
         icon: (item.icon ? undefined : item.kind === "database" ? "chart" : "file") as TreeNode["icon"],
@@ -167,8 +174,13 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
             <section class="dt-space">
               <div class="dt-space-head">
                 <h2 class="dt-space-title">{space.name}</h2>
-                <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
+                <Show when={canArrange}>
+                  <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
+                </Show>
               </div>
+              <Show when={!canArrange && space.children.length === 0}>
+                <p class="dt-muted dt-small dt-pad">Nothing is shared with you here any more.</p>
+              </Show>
               <Tree
                 aria-label={space.name}
                 density="compact"
@@ -184,14 +196,18 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
       </SidebarContent>
       <SidebarFooter>
         <div class="dt-footer">
-        <button type="button" class="dt-footer-btn" aria-current={route().name === "trash" ? "page" : undefined} onClick={() => go({ name: "trash" })}>
-          <Icon name="trash" size={16} /> Trash
-        </button>
+        <Show when={canArrange}>
+          <button type="button" class="dt-footer-btn" aria-current={route().name === "trash" ? "page" : undefined} onClick={() => go({ name: "trash" })}>
+            <Icon name="trash" size={16} /> Trash
+          </button>
+        </Show>
         {props.ws.session ? (
           <>
-            <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
-              <Icon name="users" size={16} /> Share
-            </button>
+            <Show when={canArrange}>
+              <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
+                <Icon name="users" size={16} /> Share
+              </button>
+            </Show>
             <div class="dt-account">
               <button
                 type="button"

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,6 +39,7 @@ export interface BlockEditorProps {
   /** Slash-menu and "turn into" items. Defaults to the built-in blocks. */
   items?: BlockItem[];
   messages?: Partial<BlockEditorMessages>;
+  /** Whether the user can edit; may change while mounted. */
   editable?: boolean;
   class?: string;
   /** Extra ProseMirror plugins. */
@@ -223,6 +224,8 @@ export function BlockEditor(props: BlockEditorProps) {
     v.dom.addEventListener("focus", onFocus);
     v.dom.addEventListener("blur", onBlur);
     props.onReady?.(core);
+    // Editable can change later (e.g. someone's access to the page changed).
+    createEffect(on(() => props.editable ?? true, (editable) => core?.setEditable(editable), { defer: true }));
     onCleanup(() => {
       v.dom.removeEventListener("focus", onFocus);
       v.dom.removeEventListener("blur", onBlur);

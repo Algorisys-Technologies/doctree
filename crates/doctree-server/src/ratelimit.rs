@@ -16,10 +16,17 @@ impl RateLimiter {
         let now = Instant::now();
         let mut events = self.events.lock().expect("rate limiter lock");
         if events.len() > 50_000 {
-            events.retain(|_, times| times.back().is_some_and(|t| now.duration_since(*t) < window));
+            events.retain(|_, times| {
+                times
+                    .back()
+                    .is_some_and(|t| now.duration_since(*t) < window)
+            });
         }
         let times = events.entry(key.to_owned()).or_default();
-        while times.front().is_some_and(|t| now.duration_since(*t) >= window) {
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= window)
+        {
             times.pop_front();
         }
         if times.len() >= max {
@@ -42,7 +49,10 @@ mod tests {
         assert!(limiter.allow("a", 2, window));
         assert!(!limiter.allow("a", 2, window));
         assert!(limiter.allow("b", 2, window));
-        assert!(limiter.allow("c", 1, Duration::ZERO), "events outside the window do not count");
+        assert!(
+            limiter.allow("c", 1, Duration::ZERO),
+            "events outside the window do not count"
+        );
         assert!(limiter.allow("c", 1, Duration::ZERO));
     }
 }

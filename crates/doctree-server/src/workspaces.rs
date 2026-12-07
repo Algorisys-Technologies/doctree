@@ -1,18 +1,21 @@
 //! Workspaces and their members.
 
+use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::Json;
 use doctree_collab::{SeedPage, folder_seed};
 use doctree_db::sqlx::{Postgres, Transaction};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use crate::auth::{AuthUser, LinkToken, Session, allow_mail, expired_link, hash_token, issue, new_token, normalize_email, sign_in_by_email, too_many};
-use crate::mail::Email;
-use crate::error::{ApiError, ApiResult};
 use crate::AppState;
+use crate::auth::{
+    AuthUser, LinkToken, Session, allow_mail, expired_link, hash_token, issue, new_token,
+    normalize_email, sign_in_by_email, too_many,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::mail::Email;
 
 #[derive(Serialize)]
 pub struct WorkspaceView {
@@ -24,25 +27,43 @@ pub struct WorkspaceView {
 
 impl From<doctree_db::WorkspaceRow> for WorkspaceView {
     fn from(w: doctree_db::WorkspaceRow) -> Self {
-        Self { id: w.id, name: w.name, icon: w.icon, role: w.role }
+        Self {
+            id: w.id,
+            name: w.name,
+            icon: w.icon,
+            role: w.role,
+        }
     }
 }
 
 /// Create a workspace, with its folder doc holding the two starting spaces.
-pub async fn create_in(tx: &mut Transaction<'_, Postgres>, owner: Uuid, name: &str) -> ApiResult<WorkspaceView> {
+pub async fn create_in(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    name: &str,
+) -> ApiResult<WorkspaceView> {
     let id = Uuid::new_v4();
     let (general, private) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     let now_ms = (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as f64;
     let seed = folder_seed(
         &id.to_string(),
         &[
-            SeedPage { id: &general, name: "General", kind: "space" },
-            SeedPage { id: &private, name: "Private", kind: "space" },
+            SeedPage {
+                id: &general,
+                name: "General",
+                kind: "space",
+            },
+            SeedPage {
+                id: &private,
+                name: "Private",
+                kind: "space",
+            },
         ],
         &owner.to_string(),
         now_ms,
     );
-    let row = doctree_db::create_workspace(tx, id, name, owner, &seed.state, &seed.state_vector).await?;
+    let row =
+        doctree_db::create_workspace(tx, id, name, owner, &seed.state, &seed.state_vector).await?;
     Ok(row.into())
 }
 
@@ -58,7 +79,10 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<WorkspaceView>)> {
     let name: String = body.name.trim().chars().take(100).collect();
     if name.is_empty() {
-        return Err(ApiError::bad_request("invalid_name", "Give the workspace a name."));
+        return Err(ApiError::bad_request(
+            "invalid_name",
+            "Give the workspace a name.",
+        ));
     }
     let mut tx = state.db()?.begin().await?;
     let workspace = create_in(&mut tx, user, &name).await?;
@@ -68,7 +92,9 @@ pub async fn create(
 
 /// The caller's role in a workspace, or 403 when not a member.
 pub async fn require_role(state: &AppState, workspace: Uuid, user: Uuid) -> ApiResult<String> {
-    doctree_db::member_role(state.db()?, workspace, user).await?.ok_or_else(ApiError::forbidden)
+    doctree_db::member_role(state.db()?, workspace, user)
+        .await?
+        .ok_or_else(ApiError::forbidden)
 }
 
 pub async fn members(
@@ -76,7 +102,7 @@ pub async fn members(
     AuthUser(user): AuthUser,
     Path(workspace): Path<Uuid>,
 ) -> ApiResult<Json<Vec<doctree_db::Member>>> {
-    require_role(&state, workspace, user).await?;
+    crate::guests::require_member(&state, workspace, user).await?;
     Ok(Json(doctree_db::members(state.db()?, workspace).await?))
 }
 
@@ -85,7 +111,11 @@ const INVITE_TTL: Duration = Duration::days(7);
 const INVITES_PER_DAY: usize = 100;
 
 fn require_owner(role: &str) -> ApiResult<()> {
-    if role == "owner" { Ok(()) } else { Err(ApiError::forbidden()) }
+    if role == "owner" {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden())
+    }
 }
 
 #[derive(Deserialize)]
@@ -104,16 +134,30 @@ pub async fn invite(
     require_owner(&require_role(&state, workspace, user).await?)?;
     let db = state.db()?;
     let email = normalize_email(&body.email)?;
-    let already = doctree_db::members(db, workspace).await?.into_iter().any(|m| m.email.eq_ignore_ascii_case(&email));
+    // Guests can be invited: the invitation makes them members.
+    let already = doctree_db::members(db, workspace)
+        .await?
+        .into_iter()
+        .any(|m| m.email.eq_ignore_ascii_case(&email) && m.role != "guest");
     if already {
-        return Err(ApiError::new(StatusCode::CONFLICT, "already_member", "This person is already a member."));
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "already_member",
+            "This person is already a member.",
+        ));
     }
-    if !state.limits.allow(&format!("invites:{user}"), INVITES_PER_DAY, std::time::Duration::from_secs(86_400)) {
+    if !state.limits.allow(
+        &format!("invites:{user}"),
+        INVITES_PER_DAY,
+        std::time::Duration::from_secs(86_400),
+    ) {
         return Err(too_many());
     }
     allow_mail(&state, &email)?;
 
-    let inviter = doctree_db::user_by_id(db, user).await?.ok_or_else(ApiError::unauthorized)?;
+    let inviter = doctree_db::user_by_id(db, user)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
     let ws_name = doctree_db::workspaces_of(db, user)
         .await?
         .into_iter()
@@ -121,19 +165,35 @@ pub async fn invite(
         .map(|w| w.name)
         .unwrap_or_else(|| "a workspace".into());
     let (token, token_hash) = new_token();
-    doctree_db::create_email_token(db, doctree_db::NewEmailToken {
-        token_hash: &token_hash,
-        purpose: doctree_db::EmailPurpose::Invite,
-        email: &email,
-        workspace: Some(workspace),
-        invited_by: Some(user),
-        expires_at: OffsetDateTime::now_utc() + INVITE_TTL,
-    })
+    doctree_db::create_email_token(
+        db,
+        doctree_db::NewEmailToken {
+            token_hash: &token_hash,
+            purpose: doctree_db::EmailPurpose::Invite,
+            email: &email,
+            workspace: Some(workspace),
+            invited_by: Some(user),
+            page: None,
+            can_write: false,
+            expires_at: OffsetDateTime::now_utc() + INVITE_TTL,
+        },
+    )
     .await?;
-    let who = if inviter.name.is_empty() { inviter.email.clone() } else { format!("{} ({})", inviter.name, inviter.email) };
+    let who = if inviter.name.is_empty() {
+        inviter.email.clone()
+    } else {
+        format!("{} ({})", inviter.name, inviter.email)
+    };
     state.mailer.send(Email {
         to: email,
-        subject: format!("{} invited you to {ws_name} on Doctree", if inviter.name.is_empty() { &inviter.email } else { &inviter.name }),
+        subject: format!(
+            "{} invited you to {ws_name} on Doctree",
+            if inviter.name.is_empty() {
+                &inviter.email
+            } else {
+                &inviter.name
+            }
+        ),
         body: format!(
             "{who} invited you to edit \"{ws_name}\" with them on Doctree.\n\n\
              Join here:\n\n{}\n\n\
@@ -150,8 +210,10 @@ pub async fn invites(
     AuthUser(user): AuthUser,
     Path(workspace): Path<Uuid>,
 ) -> ApiResult<Json<Vec<doctree_db::PendingInvite>>> {
-    require_role(&state, workspace, user).await?;
-    Ok(Json(doctree_db::pending_invites(state.db()?, workspace).await?))
+    crate::guests::require_member(&state, workspace, user).await?;
+    Ok(Json(
+        doctree_db::pending_invites(state.db()?, workspace).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -172,18 +234,36 @@ pub async fn revoke_invite(
 
 /// Follow an invitation link: sign in as the invited address (creating the
 /// account if needed) and join the workspace.
-pub async fn accept_invite(State(state): State<AppState>, Json(body): Json<LinkToken>) -> ApiResult<Json<Session>> {
+pub async fn accept_invite(
+    State(state): State<AppState>,
+    Json(body): Json<LinkToken>,
+) -> ApiResult<Json<Session>> {
     let db = state.db()?;
     let mut tx = db.begin().await?;
-    let used = doctree_db::consume_email_token(&mut tx, &hash_token(&body.token), doctree_db::EmailPurpose::Invite)
-        .await?
-        .ok_or_else(expired_link)?;
+    let used = doctree_db::consume_email_token(
+        &mut tx,
+        &hash_token(&body.token),
+        doctree_db::EmailPurpose::Invite,
+    )
+    .await?
+    .ok_or_else(expired_link)?;
     let workspace = used.workspace_id.ok_or_else(expired_link)?;
     let (user, new_workspace) = sign_in_by_email(&mut tx, &used.email, false).await?;
-    doctree_db::upsert_member(&mut *tx, workspace, user.id, "member").await?;
+    if let Some(page) = used.page_id {
+        // One page: a guest, unless they are in the workspace already.
+        doctree_db::add_guest(&mut tx, workspace, user.id).await?;
+        doctree_db::grant_page(&mut tx, workspace, page, user.id, used.can_write).await?;
+    } else {
+        doctree_db::upsert_member(&mut *tx, workspace, user.id, "member").await?;
+    }
     tx.commit().await?;
-    tracing::info!(user = %user.id, %workspace, "joined by invitation");
-    Ok(Json(issue(&state, user, new_workspace, Some(workspace)).await?))
+    if used.page_id.is_some() {
+        crate::guests::access_changed(&state, workspace);
+    }
+    tracing::info!(user = %user.id, %workspace, page = ?used.page_id, "joined by invitation");
+    let mut session = issue(&state, user, new_workspace, Some(workspace)).await?;
+    session.open_page = used.page_id;
+    Ok(Json(session))
 }
 
 #[derive(Deserialize)]
@@ -199,9 +279,12 @@ pub async fn delete_docs(
     Path(workspace): Path<Uuid>,
     Json(body): Json<DeleteDocs>,
 ) -> ApiResult<StatusCode> {
-    require_role(&state, workspace, user).await?;
+    crate::guests::require_member(&state, workspace, user).await?;
     if body.oids.len() > 10_000 {
-        return Err(ApiError::bad_request("too_many_docs", "Delete at most 10000 docs at once."));
+        return Err(ApiError::bad_request(
+            "too_many_docs",
+            "Delete at most 10000 docs at once.",
+        ));
     }
     doctree_db::delete_collabs(state.db()?, workspace, &body.oids).await?;
     Ok(StatusCode::NO_CONTENT)

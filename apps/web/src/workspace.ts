@@ -4,7 +4,7 @@ import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { FileHandler } from "@doctree/block-editor-core";
-import { colorFor, type Session } from "./api";
+import { colorFor, type Session, type SharedPage } from "./api";
 import { fileHandler } from "./files";
 import { fillWelcome } from "./seed";
 
@@ -24,6 +24,10 @@ export interface Workspace {
   userId: string;
   /** "local" for the device-only workspace. */
   status: Accessor<SyncStatus | "local">;
+  /** Guests see only pages shared with them and cannot change the page tree. */
+  role: "owner" | "member" | "guest" | "local";
+  /** Whether we may edit this page's content (reactive). */
+  canEdit(pageId: string): boolean;
   session?: Session;
   /** Open a page's document. The caller destroys it when done. */
   openPage(pageId: string): PageHandle;
@@ -78,6 +82,8 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     folder,
     userId,
     status: () => "local",
+    role: "local",
+    canEdit: () => true,
     files: fileHandler(workspaceId),
     openPage(pageId) {
       const p = openDoc(store, pageId);
@@ -116,7 +122,9 @@ type AppMessage =
   /** The leader has had its first exchange with the server for `oid`. */
   | { synced: string }
   /** Pages deleted for good in another tab. */
-  | { deleted: string[] };
+  | { deleted: string[] }
+  /** Guests: the pages shared with us changed. */
+  | { treeChanged: true };
 
 interface OpenEntry {
   doc: Y.Doc;
@@ -152,6 +160,8 @@ interface OpenEntry {
  */
 export async function openCloudWorkspace(store: DocStore, session: Session, workspaceId: string): Promise<Workspace> {
   const [status, setStatus] = createSignal<SyncStatus>("connecting");
+  const role = session.workspaces.find((w) => w.id === workspaceId)?.role ?? "member";
+  const isGuest = role === "guest";
   const tabs = TabChannel.broadcast(`doctree.tabs.${workspaceId}`);
   const docs = new Map<string, OpenEntry>();
   let sync: SyncClient | null = null;
@@ -182,6 +192,13 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   }
 
   const tell = (msg: AppMessage, to?: string) => tabs?.app(msg, to);
+
+  // The page tree (set up below; declared here because leadership can start at once).
+  let folderEntry: OpenEntry | null = null;
+  let folder!: Folder;
+  const [writable, setWritable] = createSignal(new Map<string, boolean>());
+  const sharedKey = `doctree.shared.${workspaceId}`;
+  let refreshShared: () => Promise<void> = async () => {};
 
   /** Attach an open doc to the server connection (leader only, once it is loaded). */
   function connect(oid: string, e: OpenEntry) {
@@ -267,9 +284,18 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         if (s === "online") {
           flushPending();
           void flushDeletes();
+          if (isGuest) {
+            void refreshShared();
+            tell({ treeChanged: true });
+          }
         }
       },
-      onNotice: (n) => console.warn(`sync: ${n.code}: ${n.message}`),
+      onNotice(n) {
+        if (n.code === "tree_changed") {
+          void refreshShared();
+          tell({ treeChanged: true });
+        } else if (n.level !== 0) console.warn(`sync: ${n.code}: ${n.message}`);
+      },
     });
     for (const [oid, e] of docs) connect(oid, e);
     tabs?.hello(); // followers: tell me what you have open
@@ -315,6 +341,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       else if ("askStatus" in m && sync) tell({ status: sync.status }, from);
       else if ("synced" in m) docs.get(m.synced)?.markSynced();
       else if ("deleted" in m) for (const id of m.deleted) dirty?.delete(id);
+      else if ("treeChanged" in m) void refreshShared();
     },
   });
 
@@ -325,20 +352,64 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   window.addEventListener("offline", onOffline);
 
   // ---- the folder -------------------------------------------------------
-  const folderEntry = acquire(workspaceId, CollabKind.Folder);
-  await folderEntry.loaded;
-  const folder = new Folder(folderEntry.doc, workspaceId);
+  // Members sync the workspace's folder doc. Guests never get it: they see a
+  // local tree of the pages shared with them, rebuilt from the server.
+  if (isGuest) {
+    folder = new Folder(new Y.Doc({ guid: workspaceId }), workspaceId);
+    const apply = (roots: SharedPage[]) => {
+      const rights = new Map<string, boolean>();
+      const SHARED = `${workspaceId}:shared`;
+      folder.doc.transact(() => {
+        folder.pages.clear();
+        folder.children.clear();
+        const add = (id: string, name: string, kind: string, icon: string, under: SharedPage[]) => {
+          const props = new Y.Map<unknown>();
+          props.set("name", name);
+          props.set("kind", kind);
+          props.set("icon", icon);
+          folder.pages.set(id, props);
+          folder.children.set(id, Y.Array.from(under.map((c) => c.id)));
+          for (const c of under) {
+            rights.set(c.id, c.can_write);
+            add(c.id, c.name, c.kind, c.icon, c.children);
+          }
+        };
+        add(SHARED, "Shared with you", "space", "", roots);
+        folder.children.set(workspaceId, Y.Array.from([SHARED]));
+      });
+      setWritable(rights);
+    };
+    refreshShared = async () => {
+      try {
+        const roots = await session.sharedPages(workspaceId);
+        localStorage.setItem(sharedKey, JSON.stringify(roots));
+        apply(roots);
+      } catch {
+        /* offline: the saved tree stays */
+      }
+    };
+    const saved = localStorage.getItem(sharedKey);
+    if (saved) {
+      apply(JSON.parse(saved) as SharedPage[]);
+      void refreshShared();
+    } else await refreshShared();
+  } else {
+    folderEntry = acquire(workspaceId, CollabKind.Folder);
+    await folderEntry.loaded;
+    folder = new Folder(folderEntry.doc, workspaceId);
+  }
   if (!(await leadership.leadsNow)) tell({ askStatus: true });
   // First time on this device: there is nothing to show until the server (or the leader) answers.
-  if (folder.pages.size === 0) await folderEntry.synced;
+  if (folderEntry && folder.pages.size === 0) await folderEntry.synced;
 
   // A brand-new account: put the welcome page in its first space (the leader does it).
   async function addWelcome() {
     const welcomeKey = `doctree.welcome.${workspaceId}`;
-    if (!localStorage.getItem(welcomeKey) || docs.get(workspaceId) === undefined) return;
+    const entry = docs.get(workspaceId);
+    if (!localStorage.getItem(welcomeKey) || !entry || entry !== folderEntry) return;
     localStorage.removeItem(welcomeKey);
-    await folderEntry.loaded;
-    if (folder.pages.size === 0) await folderEntry.synced;
+    await entry.loaded;
+    if (folder.pages.size === 0) await entry.synced;
     const first = folder.tree()[0];
     if (!first || first.children.length > 0) return;
     await addWelcomePage(folder, first.id, user.id, async (id) => {
@@ -356,6 +427,8 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     folder,
     userId: user.id,
     status,
+    role,
+    canEdit: (pageId) => !isGuest || writable().get(pageId) === true,
     session,
     openPage(pageId) {
       const e = acquire(pageId, CollabKind.Document);

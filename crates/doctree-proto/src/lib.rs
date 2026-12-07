@@ -16,9 +16,18 @@ mod tests {
     #[test]
     fn wire_format_is_pinned() {
         let env = Envelope {
-            body: Some(Body::Update(Update { oid: vec![1; 16], kind: CollabKind::Document as i32, seq: 300, update: vec![9, 8, 7] })),
+            body: Some(Body::Update(Update {
+                oid: vec![1; 16],
+                kind: CollabKind::Document as i32,
+                seq: 300,
+                update: vec![9, 8, 7],
+            })),
         };
-        let hex: String = env.encode_to_vec().iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = env
+            .encode_to_vec()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hex, FIXTURE);
     }
 

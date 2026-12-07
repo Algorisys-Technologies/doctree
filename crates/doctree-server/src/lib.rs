@@ -4,6 +4,7 @@ pub mod auth;
 pub mod compactor;
 pub mod error;
 pub mod files;
+pub mod guests;
 pub mod hub;
 pub mod mail;
 pub mod ratelimit;
@@ -74,7 +75,11 @@ async fn health(State(state): State<AppState>) -> Json<Health> {
             false => "unreachable",
         },
     };
-    Json(Health { ok: true, version: env!("CARGO_PKG_VERSION"), database })
+    Json(Health {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION"),
+        database,
+    })
 }
 
 /// The API. With `web_dir`, the server also serves the web app's build from it.
@@ -93,26 +98,47 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/workspaces/{id}/members", get(workspaces::members))
         .route(
             "/workspaces/{id}/invites",
-            get(workspaces::invites).post(workspaces::invite).delete(workspaces::revoke_invite),
+            get(workspaces::invites)
+                .post(workspaces::invite)
+                .delete(workspaces::revoke_invite),
         )
-        .route("/workspaces/{id}/docs/delete", post(workspaces::delete_docs))
+        .route(
+            "/workspaces/{id}/docs/delete",
+            post(workspaces::delete_docs),
+        )
         .route(
             "/workspaces/{id}/files",
             post(files::upload).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE_BYTES)),
         )
         .route("/workspaces/{id}/files/{file}", get(files::download))
+        .route("/workspaces/{id}/shared", get(guests::shared))
+        .route(
+            "/workspaces/{id}/pages/{page}/access",
+            get(guests::page_access).delete(guests::revoke_page_access),
+        )
+        .route(
+            "/workspaces/{id}/pages/{page}/invites",
+            post(guests::invite_to_page),
+        )
         .route("/workspaces/{id}/sync", get(sync::upgrade));
 
     // Tokens travel in headers, never cookies, so any origin may call the API
     // (the desktop and mobile apps are their own origins).
-    let cors = CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers([AUTHORIZATION, CONTENT_TYPE]);
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE]);
 
-    let mut app = Router::new().route("/health", get(health)).nest("/api", api);
+    let mut app = Router::new()
+        .route("/health", get(health))
+        .nest("/api", api);
     if let Some(dir) = web_dir {
         let index = dir.join("index.html");
         app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
     }
-    app.layer(cors).layer(TraceLayer::new_for_http()).with_state(state)
+    app.layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -125,10 +151,13 @@ mod tests {
 
     #[tokio::test]
     async fn health_answers_without_a_database() {
-        let res = router(AppState::new(None, Keys::random(), Mailer::memory("http://app").0), None)
-            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let res = router(
+            AppState::new(None, Keys::random(), Mailer::memory("http://app").0),
+            None,
+        )
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -137,10 +166,13 @@ mod tests {
 
     #[tokio::test]
     async fn api_needs_a_token() {
-        let res = router(AppState::new(None, Keys::random(), Mailer::memory("http://app").0), None)
-            .oneshot(Request::get("/api/me").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let res = router(
+            AppState::new(None, Keys::random(), Mailer::memory("http://app").0),
+            None,
+        )
+        .oneshot(Request::get("/api/me").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 }

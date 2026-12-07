@@ -3,7 +3,7 @@
 A local-first workspace for pages, documents and databases. It runs on the web, the
 desktop and mobile.
 
-> **Status:** Phase 2 (accounts, sync across devices, real-time collaboration). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
+> **Status:** Phase 2 done (accounts, sync across devices, real-time collaboration, sharing). Phase 3 (databases) next. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the
 > design and the phases.
 
 ## Stack

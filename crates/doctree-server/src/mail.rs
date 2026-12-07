@@ -37,16 +37,24 @@ pub struct Mailer {
 
 impl Mailer {
     pub fn from_env() -> anyhow::Result<Self> {
-        let from = std::env::var("DOCTREE_MAIL_FROM").unwrap_or_else(|_| "Doctree <no-reply@doctree.localhost>".into());
-        let app_url = std::env::var("DOCTREE_APP_URL").unwrap_or_else(|_| "http://localhost:5173".into());
+        let from = std::env::var("DOCTREE_MAIL_FROM")
+            .unwrap_or_else(|_| "Doctree <no-reply@doctree.localhost>".into());
+        let app_url =
+            std::env::var("DOCTREE_APP_URL").unwrap_or_else(|_| "http://localhost:5173".into());
         let transport = match std::env::var("DOCTREE_SMTP_URL") {
-            Ok(url) => Transport::Smtp(AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?.build()),
+            Ok(url) => {
+                Transport::Smtp(AsyncSmtpTransport::<Tokio1Executor>::from_url(&url)?.build())
+            }
             Err(_) => {
                 tracing::warn!("DOCTREE_SMTP_URL is not set: emails go to the log");
                 Transport::Log
             }
         };
-        Ok(Self { transport, from: from.parse()?, app_url: app_url.trim_end_matches('/').to_owned() })
+        Ok(Self {
+            transport,
+            from: from.parse()?,
+            app_url: app_url.trim_end_matches('/').to_owned(),
+        })
     }
 
     /// An outbox in memory; read it back with the returned handle.
@@ -54,7 +62,9 @@ impl Mailer {
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let mailer = Self {
             transport: Transport::Memory(outbox.clone()),
-            from: "Doctree <no-reply@doctree.localhost>".parse().expect("valid mailbox"),
+            from: "Doctree <no-reply@doctree.localhost>"
+                .parse()
+                .expect("valid mailbox"),
             app_url: app_url.into(),
         };
         (mailer, outbox)
@@ -79,7 +89,9 @@ impl Mailer {
     async fn deliver(&self, email: &Email) -> anyhow::Result<()> {
         match &self.transport {
             Transport::Memory(outbox) => outbox.lock().expect("outbox lock").push(email.clone()),
-            Transport::Log => tracing::info!("email to {}: {}\n{}", email.to, email.subject, email.body),
+            Transport::Log => {
+                tracing::info!("email to {}: {}\n{}", email.to, email.subject, email.body)
+            }
             Transport::Smtp(smtp) => {
                 let message = Message::builder()
                     .from(self.from.clone())

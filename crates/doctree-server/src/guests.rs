@@ -1,0 +1,226 @@
+//! Guests see only the pages shared with them, and what is under those.
+//! Members and owners share a page by email; the link makes the person a
+//! guest (never demoting a member) and records the grant.
+
+use std::collections::HashMap;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::{AuthUser, allow_mail, new_token, normalize_email, too_many};
+use crate::error::{ApiError, ApiResult};
+use crate::hub::Event;
+use crate::mail::Email;
+use crate::workspaces::require_role;
+
+const PAGE_INVITE_TTL: Duration = Duration::days(7);
+const INVITES_PER_DAY: usize = 100;
+
+/// Owners and members: everyone who sees the whole workspace.
+pub async fn require_member(state: &AppState, workspace: Uuid, user: Uuid) -> ApiResult<String> {
+    let role = require_role(state, workspace, user).await?;
+    if role == "guest" {
+        Err(ApiError::forbidden())
+    } else {
+        Ok(role)
+    }
+}
+
+/// What `grants` give access to, computed from the workspace's folder doc.
+pub async fn view_for(
+    state: &AppState,
+    workspace: Uuid,
+    grants: HashMap<String, bool>,
+) -> ApiResult<doctree_collab::SharedView> {
+    if grants.is_empty() {
+        return Ok(doctree_collab::SharedView::default());
+    }
+    let db = state.db()?;
+    // Updates first, then the head: see `doctree_db::pending_updates`.
+    let updates = doctree_db::pending_updates(db, workspace).await?;
+    let Some(head) = doctree_db::collab_head(db, workspace).await? else {
+        return Ok(doctree_collab::SharedView::default());
+    };
+    let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+    tokio::task::spawn_blocking(move || doctree_collab::shared_view(&head.state, &logs, &grants))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)
+}
+
+/// A guest's view of the workspace.
+pub async fn guest_view(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+) -> ApiResult<doctree_collab::SharedView> {
+    let grants = doctree_db::grants_of(state.db()?, workspace, user).await?;
+    view_for(state, workspace, grants).await
+}
+
+/// Tell guest connections of `workspace` to check what they may still see.
+pub fn access_changed(state: &AppState, workspace: Uuid) {
+    // An empty frame on the folder's id: guests recheck, everyone else ignores it.
+    state.hub.publish(
+        workspace,
+        Event {
+            origin: 0,
+            oid: workspace,
+            frame: Bytes::new(),
+        },
+    );
+}
+
+/// For guests: the pages shared with them.
+pub async fn shared(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path(workspace): Path<Uuid>,
+) -> ApiResult<Json<Vec<doctree_collab::SharedPage>>> {
+    if require_role(&state, workspace, user).await? != "guest" {
+        return Err(ApiError::bad_request(
+            "not_a_guest",
+            "Members see the whole workspace.",
+        ));
+    }
+    Ok(Json(guest_view(&state, workspace, user).await?.roots))
+}
+
+#[derive(Serialize)]
+pub struct PageAccess {
+    guests: Vec<doctree_db::PageGuest>,
+    invites: Vec<doctree_db::PageInvite>,
+}
+
+pub async fn page_access(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((workspace, page)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<PageAccess>> {
+    require_member(&state, workspace, user).await?;
+    let db = state.db()?;
+    Ok(Json(PageAccess {
+        guests: doctree_db::page_guests(db, workspace, page).await?,
+        invites: doctree_db::page_invites(db, workspace, page).await?,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct PageInvite {
+    email: String,
+    #[serde(default)]
+    can_write: bool,
+}
+
+/// Share a page with someone by email.
+pub async fn invite_to_page(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((workspace, page)): Path<(Uuid, Uuid)>,
+    Json(body): Json<PageInvite>,
+) -> ApiResult<StatusCode> {
+    require_member(&state, workspace, user).await?;
+    let db = state.db()?;
+    let email = normalize_email(&body.email)?;
+    // The page must exist (and not be in the trash).
+    let view = view_for(&state, workspace, HashMap::from([(page.to_string(), true)])).await?;
+    let Some(shared) = view.roots.first() else {
+        return Err(ApiError::not_found(
+            "page_not_found",
+            "There is no such page.",
+        ));
+    };
+    let page_name = if shared.name.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        shared.name.clone()
+    };
+    let is_member = doctree_db::members(db, workspace)
+        .await?
+        .into_iter()
+        .any(|m| m.email.eq_ignore_ascii_case(&email) && m.role != "guest");
+    if is_member {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "already_member",
+            "This person is a member and sees every page.",
+        ));
+    }
+    if !state.limits.allow(
+        &format!("invites:{user}"),
+        INVITES_PER_DAY,
+        std::time::Duration::from_secs(86_400),
+    ) {
+        return Err(too_many());
+    }
+    allow_mail(&state, &email)?;
+
+    let inviter = doctree_db::user_by_id(db, user)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let (token, token_hash) = new_token();
+    doctree_db::create_email_token(
+        db,
+        doctree_db::NewEmailToken {
+            token_hash: &token_hash,
+            purpose: doctree_db::EmailPurpose::Invite,
+            email: &email,
+            workspace: Some(workspace),
+            invited_by: Some(user),
+            page: Some(page),
+            can_write: body.can_write,
+            expires_at: OffsetDateTime::now_utc() + PAGE_INVITE_TTL,
+        },
+    )
+    .await?;
+    let who = if inviter.name.is_empty() {
+        inviter.email.clone()
+    } else {
+        inviter.name.clone()
+    };
+    let what = if body.can_write { "edit" } else { "view" };
+    state.mailer.send(Email {
+        to: email,
+        subject: format!("{who} shared \"{page_name}\" with you on Doctree"),
+        body: format!(
+            "{who} ({}) invited you to {what} \"{page_name}\" on Doctree.\n\n\
+             Open it here:\n\n{}\n\n\
+             The link works once, for {} days. If you were not expecting it, ignore this email.\n",
+            inviter.email,
+            state.mailer.link(&format!("/invite/{token}")),
+            PAGE_INVITE_TTL.whole_days(),
+        ),
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct RevokeAccess {
+    user: Option<Uuid>,
+    email: Option<String>,
+}
+
+/// Stop sharing a page with a guest (`?user=`), or cancel an invitation (`?email=`).
+pub async fn revoke_page_access(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((workspace, page)): Path<(Uuid, Uuid)>,
+    Query(q): Query<RevokeAccess>,
+) -> ApiResult<StatusCode> {
+    require_member(&state, workspace, user).await?;
+    let db = state.db()?;
+    if let Some(guest) = q.user {
+        doctree_db::revoke_grant(db, workspace, page, guest).await?;
+        access_changed(&state, workspace);
+    }
+    if let Some(email) = q.email {
+        doctree_db::revoke_page_invites(db, workspace, page, email.trim()).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

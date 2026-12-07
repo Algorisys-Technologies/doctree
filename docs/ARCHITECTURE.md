@@ -197,13 +197,30 @@ One protocol, with no Redis dependency. Schema:
   - Later: OAuth (Google, GitHub).
 - **Permissions:** `workspace_member(role: owner|member|guest)`. Owners invite anyone
   by email. Following the invitation signs the invitee in (creating the account
-  if needed) and makes them a member. Guests with per-page grants (`page_grant`)
-  are not enforced by the sync server yet, so they cannot be invited.
+  if needed) and makes them a member.
+- **Guests:** any member can share one page with someone outside the workspace,
+  for viewing or for editing.
+  - The invitee joins as a `guest` with a `page_grant(page, user, can_write)`.
+    A grant covers the page and every page under it. Sharing again for editing
+    upgrades the grant; it never downgrades it.
+  - Guests never receive the folder doc, since it names every page.
+    `GET /api/workspaces/{id}/shared` returns the tree they may see
+    (`doctree_collab::shared_view`), and the client shows it as a local folder.
+  - The sync server lets a guest attach only shared documents, and accepts
+    updates only on pages shared for editing. When the folder or the grants
+    change, it recomputes the guest's access (at most once a second). It sends
+    `AccessChanged` for open docs whose access changed, closing those the guest
+    lost, and a `tree_changed` notice when the visible tree changed.
+  - Guests cannot list members, invite, delete docs, or upload to view-only pages.
+    Inviting a guest to the whole workspace makes them a member.
 - **REST:**
   - Auth: `POST /api/auth/{signup,login,refresh,logout,magic,link}`.
   - `POST /api/invites/accept`, `GET /api/me`, `POST /api/workspaces`.
   - Members and invites: `GET /api/workspaces/{id}/members` and
     `GET|POST|DELETE /api/workspaces/{id}/invites`.
+  - Guests: `GET /api/workspaces/{id}/shared`,
+    `GET|DELETE /api/workspaces/{id}/pages/{page}/access` and
+    `POST /api/workspaces/{id}/pages/{page}/invites`.
   - `POST /api/workspaces/{id}/docs/delete`: deleting for good leaves a tombstone
     with the content wiped, so a device holding a stale copy cannot bring the
     page back.
@@ -262,8 +279,9 @@ One protocol, with no Redis dependency. Schema:
    blocks, IndexedDB and SQLite storage. Web and desktop.
 2. **Server + sync.** Done: accounts, magic links, email invitations, workspaces
    and members, the WebSocket sync with compaction, offline edits, remote
-   cursors, server-side deletion, rate limits, profiles, image uploads. Still to do: guests,
-   password reset (magic links cover it for now). Tabs share one connection.
+   cursors, server-side deletion, rate limits, profiles, image uploads, guests
+   with per-page sharing. Tabs share one connection. Password reset is covered
+   by magic links. Known gap: the "Private" space is visible to all members.
 3. **Databases.** Grid (zen-ui data-table/spreadsheet-grid), fields and cell
    editors, filters, sorts and groups, then board, calendar, row pages, and
    inline databases in documents. Then relation, rollup and formula.

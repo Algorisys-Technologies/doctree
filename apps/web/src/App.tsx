@@ -70,6 +70,8 @@ export function App() {
         // Session.signOut on the previous account cleared storage; save this one.
         await session.refreshMe();
         switchTo({ kind: "cloud", session });
+        // A shared page's link opens that page.
+        if (session.openPage) location.hash = `#/p/${session.openPage}`;
       } catch (err) {
         switchTo({ kind: "auth", reason: err instanceof ApiError ? err.message : "Could not reach the server to follow the link." });
       }

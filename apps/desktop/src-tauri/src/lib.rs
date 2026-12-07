@@ -41,7 +41,9 @@ fn doc_load(store: State<'_, DocStore>, oid: String) -> CmdResult<Response> {
 #[tauri::command]
 fn doc_append(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<i64> {
     let oid = oid_header(&request)?;
-    store.append(&oid, raw_body(&request)?).map_err(|e| e.to_string())
+    store
+        .append(&oid, raw_body(&request)?)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -56,7 +58,9 @@ fn doc_compact(store: State<'_, DocStore>, request: Request<'_>) -> CmdResult<i6
         .filter(|s| !s.is_empty())
         .map(|s| s.parse::<i64>().map_err(|e| e.to_string()))
         .collect::<CmdResult<Vec<_>>>()?;
-    store.compact(&oid, raw_body(&request)?, &replaces).map_err(|e| e.to_string())
+    store
+        .compact(&oid, raw_body(&request)?, &replaces)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
