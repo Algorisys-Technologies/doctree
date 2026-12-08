@@ -19,6 +19,9 @@ import { createCommentStore, threadAnchor } from "./comments/store";
 import { Backlinks } from "./links/Backlinks";
 import { linkBlockItem, pageMentions } from "./links/links";
 import { renderMath } from "./math";
+import { pageEmbeds, subPageBlockItem } from "./links/SubPage";
+import { watchSubPages } from "./links/subpages";
+import type { EmbedRenderer } from "@doctree/block-editor-core";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -32,6 +35,20 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   const page = props.ws.openPage(props.pageId);
   onCleanup(() => void page.destroy());
   const [loaded] = createResource(() => page.ready.then(() => true));
+  // Sub-page blocks: deleting one trashes its page; undo brings it back.
+  let stopSubPages: (() => void) | undefined;
+  let closed = false;
+  onCleanup(() => {
+    closed = true;
+    stopSubPages?.();
+  });
+  void page.ready.then(() => {
+    if (closed) return;
+    stopSubPages = watchSubPages(contentOf(page.doc), props.ws.folder, () => props.ws.userId, () => props.ws.canEdit(props.pageId));
+  });
+  const databases = databaseEmbeds(props.ws);
+  const subPages = pageEmbeds(props.ws);
+  const embeds: EmbedRenderer = (host, attrs, ctx) => databases(host, attrs, ctx) ?? subPages(host, attrs, ctx);
 
 
   let editor: BlockEditorHandle | undefined;
@@ -166,9 +183,9 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               class="dt-editor"
               adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
               files={props.ws.files}
-              embeds={databaseEmbeds(props.ws)}
+              embeds={embeds}
               math={renderMath}
-              items={[...documentBlockItems(props.ws, props.pageId), linkBlockItem(), ...aiBlockItems(props.ws)]}
+              items={[...documentBlockItems(props.ws, props.pageId), subPageBlockItem(props.ws, props.pageId), linkBlockItem(), ...aiBlockItems(props.ws)]}
               mentions={pageMentions(props.ws, props.pageId)}
               plugins={marks ? [marks] : undefined}
               toolbarExtra={

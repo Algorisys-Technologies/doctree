@@ -26,6 +26,8 @@ web, the desktop and mobile.
 - Drag blocks by their handle to move them. Tab and Shift+Tab nest them.
 - A page tree in the sidebar: nest, move, rename and delete pages. Deleted
   pages go to the trash, and you can restore them.
+- Pages inside pages: "/Page" adds a child page as a block. Deleting the block
+  puts the page in the trash, and undo brings it back.
 - Links between pages: type `[[` or use "/Link to page". Each page lists its
   backlinks.
 - Version history for every page.

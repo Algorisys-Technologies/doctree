@@ -29,8 +29,8 @@ export function PublicPage(props: { slug: string }) {
     // Stored pictures are served through the published page.
     resolve: (src) => (src.startsWith(FILE_SCHEME) ? `${base}/files/${src.split("/").pop()}` : src),
   };
-  const embeds: EmbedRenderer = (host) => {
-    host.textContent = "A database that is not published.";
+  const embeds: EmbedRenderer = (host, attrs) => {
+    host.textContent = attrs.kind === "page" ? "📄 A page that is not published." : "A database that is not published.";
     host.classList.add("dt-pub-embed");
     return { destroy: () => {} };
   };

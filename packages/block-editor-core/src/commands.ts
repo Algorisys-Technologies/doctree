@@ -1,5 +1,5 @@
 import type { Attrs, Node as PMNode, NodeType } from "prosemirror-model";
-import { NodeSelection, TextSelection, type Command, type EditorState } from "prosemirror-state";
+import { NodeSelection, TextSelection, type Command, type EditorState, type Transaction } from "prosemirror-state";
 import { MAX_INDENT, schema } from "./schema";
 import { blockIndexAt, indentOf, maxIndentAt, posOfBlock, subtreeRange } from "./structure";
 
@@ -53,6 +53,27 @@ export function insertBlockAfter(type: NodeType, attrs: Attrs = {}): Command {
     dispatch?.(tr.scrollIntoView());
     return true;
   };
+}
+
+/**
+ * Put `node` (a whole block) where the selection is: in place of the block
+ * holding it when that is an empty text block (the line "/" was typed on),
+ * otherwise after it and its children. Returns the transaction and the new
+ * block's position. The node's indent is set to the block's.
+ */
+export function placeBlock(state: EditorState, node: PMNode): { tr: Transaction; pos: number } {
+  const index = blockIndexAt(state.doc, state.selection.from);
+  const block = state.doc.child(index);
+  const placed = node.type.create({ ...node.attrs, indent: indentOf(block) }, node.content, node.marks);
+  const tr = state.tr;
+  if (block.isTextblock && block.type !== schema.nodes.code && block.content.size === 0) {
+    const pos = posOfBlock(state.doc, index);
+    tr.replaceWith(pos, pos + block.nodeSize, placed);
+    return { tr, pos };
+  }
+  const pos = posOfBlock(state.doc, subtreeRange(state.doc, index)[1]);
+  tr.insert(pos, placed);
+  return { tr, pos };
 }
 
 /**

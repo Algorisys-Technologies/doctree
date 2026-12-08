@@ -3,7 +3,8 @@ import type { Node as PMNode } from "prosemirror-model";
 import { Plugin, PluginKey, TextSelection, type Command, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { schema } from "./schema";
-import { blockIndexAt, indentOf, posOfBlock, subtreeRange } from "./structure";
+import { placeBlock } from "./commands";
+import { indentOf } from "./structure";
 
 /**
  * Simple tables: a `table` block of `table_row`s of `table_cell`s, each cell
@@ -80,17 +81,7 @@ function selectCell(tr: Transaction, tablePos: number, row: number, col: number,
  * it when it is an empty text block, and put the cursor in the first cell.
  */
 export const insertTable: Command = (state, dispatch) => {
-  const index = blockIndexAt(state.doc, state.selection.from);
-  const block = state.doc.child(index);
-  const tr = state.tr;
-  let pos: number;
-  if (block.isTextblock && block.type !== n.code && block.content.size === 0) {
-    pos = posOfBlock(state.doc, index);
-    tr.replaceWith(pos, pos + block.nodeSize, createTable(3, 3, { indent: indentOf(block) }));
-  } else {
-    pos = posOfBlock(state.doc, subtreeRange(state.doc, index)[1]);
-    tr.insert(pos, createTable(3, 3, { indent: indentOf(block) }));
-  }
+  const { tr, pos } = placeBlock(state, createTable(3, 3));
   dispatch?.(selectCell(tr, pos, 0, 0).scrollIntoView());
   return true;
 };

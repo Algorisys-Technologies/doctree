@@ -7,6 +7,7 @@ import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import { databaseEmbeds } from "./database/InlineDatabase";
 import { contentOf, type Workspace } from "./workspace";
 import { renderMath } from "./math";
+import { pageEmbeds } from "./links/SubPage";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
@@ -104,7 +105,7 @@ export function VersionHistory(props: { ws: Workspace; pageId: string; open: boo
                       class="dt-editor dt-version-doc"
                       adapter={jsonAdapter({ content: doc })}
                       files={props.ws.files}
-                      embeds={databaseEmbeds(props.ws)}
+                      embeds={(host, attrs, ctx) => databaseEmbeds(props.ws)(host, attrs, ctx) ?? pageEmbeds(props.ws)(host, attrs, ctx)}
                       math={renderMath}
                       editable={false}
                     />

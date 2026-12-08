@@ -519,3 +519,24 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
 
 /* AI settings */
 .dt-ai-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+
+/* Sub-page blocks: a page inside a page, shown as a row that opens it. */
+.dt-subpage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+button.dt-subpage:hover { background: var(--zen-color-muted, #f3f4f6); }
+.dt-subpage-name { font-weight: 500; text-decoration: underline; text-decoration-color: var(--zen-color-border, #d1d5db); text-underline-offset: 3px; }
+.dt-subpage-gone { color: var(--zen-color-muted-fg, #6b7280); cursor: default; }
+.dt-subpage-gone .dt-subpage-name { text-decoration: line-through; }

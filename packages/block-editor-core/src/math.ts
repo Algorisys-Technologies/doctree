@@ -4,7 +4,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { NodeSelection, TextSelection, type Command, type Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { schema } from "./schema";
-import { blockIndexAt, indentOf, posOfBlock, subtreeRange } from "./structure";
+import { placeBlock } from "./commands";
 
 /**
  * Math: block and inline equations written in TeX. The editor stores the TeX
@@ -40,18 +40,7 @@ const views = new WeakMap<Node, MathView>();
  * of it when it is an empty text block, and open its editor.
  */
 export const insertMathBlock: Command = (state, dispatch) => {
-  const index = blockIndexAt(state.doc, state.selection.from);
-  const block = state.doc.child(index);
-  const node = n.math!.create({ indent: indentOf(block) });
-  const tr = state.tr;
-  let pos: number;
-  if (block.isTextblock && block.type !== n.code && block.content.size === 0) {
-    pos = posOfBlock(state.doc, index);
-    tr.replaceWith(pos, pos + block.nodeSize, node);
-  } else {
-    pos = posOfBlock(state.doc, subtreeRange(state.doc, index)[1]);
-    tr.insert(pos, node);
-  }
+  const { tr, pos } = placeBlock(state, n.math!.create());
   dispatch?.(tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView());
   return true;
 };

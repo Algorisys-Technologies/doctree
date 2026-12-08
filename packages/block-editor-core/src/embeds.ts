@@ -1,7 +1,7 @@
 import type { Node as PMNode } from "prosemirror-model";
-import type { Command } from "prosemirror-state";
+import { NodeSelection, type Command } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
-import { insertBlockAfter } from "./commands";
+import { placeBlock } from "./commands";
 import { schema } from "./schema";
 
 /**
@@ -37,9 +37,13 @@ export interface EmbedMessages {
   embedUnknown: string;
 }
 
-/** Insert an embed block after the selection. */
+/** Insert an embed block in place of the empty line the selection is on, or after the selection's block. */
 export function insertEmbed(kind: string, ref: string): Command {
-  return insertBlockAfter(schema.nodes.embed!, { kind, ref });
+  return (state, dispatch) => {
+    const { tr, pos } = placeBlock(state, schema.nodes.embed!.create({ kind, ref }));
+    dispatch?.(tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView());
+    return true;
+  };
 }
 
 export class EmbedView implements NodeView {

@@ -43,7 +43,13 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
     return (
       title +
       toMarkdown(doc, {
-        embed: ({ kind, ref }) => (kind === "database" ? (tables.get(ref) ?? "") : ""),
+        embed: ({ kind, ref }) =>
+          kind === "database"
+            ? (tables.get(ref) ?? "")
+            : kind === "page"
+              ? // A sub-page: its name, as a line of its own.
+                `📄 ${(ws.folder.meta(ref)?.name || "Untitled").replace(/([\\`*_[\]~<])/g, "\\$1")}`
+              : "",
         imageSrc: (src) => pictures.get(src) ?? src,
         // A link to a page means nothing outside the workspace: keep its name.
         mention: ({ kind, id, label }) =>
