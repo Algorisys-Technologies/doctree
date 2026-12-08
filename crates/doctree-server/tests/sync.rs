@@ -3049,3 +3049,77 @@ async fn a_sync_batch_answers_each_doc_and_refuses_private_ones() {
     };
     assert_eq!(n.code, "batch_too_large");
 }
+
+#[tokio::test]
+async fn comment_changes_reach_open_sockets_live() {
+    use doctree_proto::sync::changed::Topic;
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, owner_token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let member_id = member["user"]["id"].as_str().unwrap();
+
+    let (page, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    for p in [page, other] {
+        let doc = yrs::Doc::new();
+        attach(&mut a, p, CollabKind::Document, &doc).await;
+        write_paragraph(&mut a, p, &doc, "Text").await;
+    }
+    // The member has the other page open, not this one.
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    attach(&mut b, other, CollabKind::Document, &yrs::Doc::new()).await;
+
+    // The member comments on the page, mentioning nobody: the owner's socket,
+    // which has the page attached, hears of it.
+    let (status, created) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/{page}/comments"),
+            Some(member_token),
+            json!({"anchorStart": "0a", "anchorEnd": "0c", "quote": "Text", "body": "Hi"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let Frame::Changed(c) = next_real(&mut a).await else {
+        panic!("expected a change")
+    };
+    assert_eq!(
+        (c.oid.as_slice(), c.topic),
+        (page.as_bytes().as_slice(), Topic::Comments as i32)
+    );
+
+    // The owner replies, mentioning the member: the member's inbox changed (it
+    // does not have the page open, so it hears nothing about the comments).
+    let thread = created["thread"].as_str().unwrap();
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/comments/{thread}"),
+            Some(owner_token),
+            json!({"body": "Hello", "mentions": [member_id]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let Frame::Changed(c) = next_real(&mut b).await else {
+        panic!("expected a change")
+    };
+    assert_eq!((c.oid.len(), c.topic), (0, Topic::Inbox as i32));
+    // Its own reply reaches the owner's socket too (another tab of theirs may show the page).
+    let Frame::Changed(c) = next_real(&mut a).await else {
+        panic!("expected a change")
+    };
+    assert_eq!(c.topic, Topic::Comments as i32);
+    // Nothing else is waiting for the member.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), b.next())
+            .await
+            .is_err()
+    );
+}

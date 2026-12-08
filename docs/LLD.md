@@ -113,7 +113,8 @@ Every path is under `/api`. All routes except auth, `/ai` and `/public` need
 
 Frames are `Envelope { oneof body }` (`crates/doctree-proto/proto/sync.proto`):
 `Hello`, `SyncRequest`, `SyncBatch` (several SyncRequests), `Update`, `Ack`,
-`Awareness`, `AccessChanged`, `Notice`, `Detach`.
+`Awareness`, `AccessChanged`, `Notice`, `Detach`, and `Changed` (server to
+client: a page's comments, or the reader's inbox, changed; fetch them again).
 
 ```mermaid
 sequenceDiagram
@@ -261,8 +262,9 @@ flowchart LR
   (y-prosemirror's `isChangeOrigin`). Local edits map the set instead,
   because Yjs receives a local edit only after the view applies it. A click
   on a highlight activates its thread.
-- `store.ts` (`createCommentStore`): loads `GET comments` on open, every 15
-  seconds while the tab is visible, and after every action. It holds the
+- `store.ts` (`createCommentStore`): loads `GET comments` on open, when the
+  server says the page's comments changed, after every action, and every
+  minute while the tab is visible (a fallback). It holds the
   panel's state (`open`, `active`, `draft`). Activating a thread marks its
   inbox entries read.
 - `Composer.tsx` and `mentions.ts`: `mentionQuery` finds an `@word` before the
@@ -271,8 +273,11 @@ flowchart LR
 - `CommentsPanel.tsx`: open threads in text order, then threads whose text
   is gone, then resolved threads on demand. Editing and deleting are offered
   on one's own comments.
-- `Inbox.tsx`: `useUnread` polls `?count=true` every minute and on window
-  focus. `InboxPanel` lists the entries. Opening one goes to
+- `live.ts`: `workspace.ts` turns `Changed` frames (its own, or relayed by
+  the leader tab) into window events; `onCommentsChanged` and the
+  `dt-inbox-changed` event make the store and the badge fetch again.
+- `Inbox.tsx`: `useUnread` fetches `?count=true` when told the inbox changed,
+  on window focus, and every two minutes as a fallback. `InboxPanel` lists the entries. Opening one goes to
   `#/p/{page}?thread={id}`.
 - `FormatToolbar`: in a read-only editor the bubble shows only the app's
   `extra` buttons, and follows the document's selection (`selectionchange`).
@@ -323,7 +328,7 @@ sequenceDiagram
 | Access token, refresh token | 15 min, 30 days | `auth.rs` |
 | Compaction | 100 updates, or 60 s idle, checked every 30 s | `compactor.rs` |
 | Versions | 1 per 10 min while editing, latest 50 kept | `compactor.rs`, `doctree-db` |
-| Comment and inbox polling | 15 s on an open page, 60 s for the badge | `comments/store.ts`, `comments/Inbox.tsx` |
+| Comment and inbox polling (fallback to the pushes) | 60 s on an open page, 120 s for the badge | `comments/store.ts`, `comments/Inbox.tsx` |
 | Sync batches | 500 requests per frame (server takes 1000), 5 ms window | `doctree-sync/client.ts`, `sync.rs` |
 | Database re-render | at most every 100 ms while rows change | `database/useDatabase.ts` |
 
@@ -333,7 +338,7 @@ sequenceDiagram
   `crates/doctree-server/tests/sync.rs` against a real PostgreSQL (skipped
   without `DATABASE_URL`). They cover sign-up, sync, guests, private pages,
   search, publishing, AI with a fake Claude, versions, comments with
-  mentions and the inbox, backlinks, and sync batches. They share the
+  mentions and the inbox, comment pushes, backlinks, and sync batches. They share the
   database with a dev server if one is running; stop it first, or its
   compactor races the tests' own.
 - `bun run check && bun run test`: TypeScript types, and tests for the

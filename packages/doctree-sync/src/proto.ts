@@ -14,13 +14,16 @@ export type Frame =
   | { type: "hello"; accessToken: string }
   | { type: "ack"; oid: Uint8Array; seq: number }
   | { type: "detach"; oid: Uint8Array }
-  | { type: "syncBatch"; requests: Array<{ oid: Uint8Array; kind: number; stateVector: Uint8Array }> };
+  | { type: "syncBatch"; requests: Array<{ oid: Uint8Array; kind: number; stateVector: Uint8Array }> }
+  | { type: "changed"; oid: Uint8Array; topic: number };
 
 /** Envelope field number for each frame type. */
-const FIELD = { syncRequest: 1, update: 2, awareness: 3, accessChanged: 4, notice: 5, hello: 6, ack: 7, detach: 8, syncBatch: 9 } as const;
+const FIELD = { syncRequest: 1, update: 2, awareness: 3, accessChanged: 4, notice: 5, hello: 6, ack: 7, detach: 8, syncBatch: 9, changed: 10 } as const;
 const TYPE_OF = Object.fromEntries(Object.entries(FIELD).map(([k, v]) => [v, k])) as Record<number, Frame["type"]>;
 
 export const NoticeLevel = { Info: 0, Warn: 1, Error: 2 } as const;
+/** What a `changed` frame is about: a page's comments, or the reader's inbox. */
+export const ChangedTopic = { Comments: 1, Inbox: 2 } as const;
 
 const text = new TextEncoder();
 const untext = new TextDecoder();
@@ -119,6 +122,10 @@ function encodeBody(f: Frame): Uint8Array {
     case "syncBatch":
       for (const r of f.requests) w.bytes(1, encodeBody({ type: "syncRequest", ...r }), true);
       break;
+    case "changed":
+      w.bytes(1, f.oid);
+      w.uint(2, f.topic);
+      break;
   }
   return w.finish();
 }
@@ -208,6 +215,8 @@ function decodeBody(type: Frame["type"], buf: Uint8Array): Frame {
       return { type, oid: b(1), seq: u(2) };
     case "detach":
       return { type, oid: b(1) };
+    case "changed":
+      return { type, oid: b(1), topic: u(2) };
   }
   throw new Error(`unknown frame type ${type}`);
 }

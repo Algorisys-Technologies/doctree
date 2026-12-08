@@ -214,9 +214,9 @@ flowchart LR
 - **One server process.** Fan-out between sockets is an in-process broadcast.
   Running more than one process needs `LISTEN/NOTIFY` or Redis, and shared
   rate limits.
-- **Polling for comments.** Open pages check for new comments every 15 seconds
-  and the inbox badge every minute. A later step can push these over the
-  existing socket.
+- **Comment pushes carry no content.** The socket says what changed; the app
+  then fetches it over REST. Simple and safe (REST checks access), at the
+  cost of one extra request per change.
 - **Large databases** open every row doc, in batches: about 3 seconds for
   3,000 rows on a new device. Far bigger databases will need the server-side
   `row_cell` cache, so views can be filtered and paged on the server.

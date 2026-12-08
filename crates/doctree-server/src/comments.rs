@@ -22,6 +22,10 @@ use crate::AppState;
 use crate::auth::{AuthUser, too_many};
 use crate::error::{ApiError, ApiResult};
 use crate::mail::Email;
+use doctree_proto::sync::Changed;
+use doctree_proto::sync::changed::Topic;
+use doctree_proto::{Body, Envelope};
+use prost::Message as _;
 
 const MAX_BODY: usize = 10_000;
 const MAX_QUOTE: usize = 1_000;
@@ -32,6 +36,41 @@ const COMMENTS_PER_HOUR: usize = 300;
 /// Mention emails one person may get in an hour; past that, only the inbox.
 const MENTION_MAILS_PER_HOUR: usize = 20;
 const INBOX_SIZE: i64 = 100;
+
+// ---- live -----------------------------------------------------------------
+
+/// Tell open sockets that a page's comments changed: those that have the page
+/// attached (so they may open it) fetch them again.
+fn comments_changed(state: &AppState, workspace: Uuid, oid: Uuid) {
+    push_changed(state, workspace, oid, Topic::Comments, None);
+}
+
+/// Tell a person's open sockets that their inbox changed.
+fn inbox_changed(state: &AppState, workspace: Uuid, user: Uuid) {
+    push_changed(state, workspace, Uuid::nil(), Topic::Inbox, Some(user));
+}
+
+fn push_changed(state: &AppState, workspace: Uuid, oid: Uuid, topic: Topic, to: Option<Uuid>) {
+    let frame = Envelope {
+        body: Some(Body::Changed(Changed {
+            oid: if oid.is_nil() {
+                Vec::new()
+            } else {
+                oid.as_bytes().to_vec()
+            },
+            topic: topic as i32,
+        })),
+    };
+    state.hub.publish(
+        workspace,
+        crate::hub::Event {
+            origin: 0,
+            oid,
+            frame: frame.encode_to_vec().into(),
+            to,
+        },
+    );
+}
 
 // ---- access ---------------------------------------------------------------
 
@@ -290,6 +329,9 @@ async fn tell(
     let mut tx = db.begin().await?;
     doctree_db::notify(&mut tx, workspace, oid, thread, comment, actor, &to).await?;
     tx.commit().await?;
+    for n in &to {
+        inbox_changed(state, workspace, n.user);
+    }
 
     let mention_ids: Vec<Uuid> = to
         .iter()
@@ -415,6 +457,7 @@ pub async fn create(
         &[],
     )
     .await?;
+    comments_changed(&state, workspace, oid);
     Ok(Json(Created { thread, comment }))
 }
 
@@ -458,6 +501,7 @@ pub async fn reply(
         &participants,
     )
     .await?;
+    comments_changed(&state, workspace, t.oid);
     Ok(Json(Created { thread, comment }))
 }
 
@@ -473,8 +517,9 @@ pub async fn resolve(
     Path((workspace, thread)): Path<(Uuid, Uuid)>,
     Json(req): Json<Resolve>,
 ) -> ApiResult<StatusCode> {
-    require_thread(&state, workspace, user, thread).await?;
+    let t = require_thread(&state, workspace, user, thread).await?;
     doctree_db::set_resolved(state.db()?, thread, req.resolved.then_some(user)).await?;
+    comments_changed(&state, workspace, t.oid);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -531,6 +576,7 @@ pub async fn edit(
         &[],
     )
     .await?;
+    comments_changed(&state, workspace, t.oid);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -541,8 +587,9 @@ pub async fn delete(
     AuthUser(user): AuthUser,
     Path((workspace, thread, comment)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    own_comment(&state, workspace, user, thread, comment).await?;
+    let (t, _) = own_comment(&state, workspace, user, thread, comment).await?;
     doctree_db::delete_comment(state.db()?, comment, thread).await?;
+    comments_changed(&state, workspace, t.oid);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -616,6 +663,8 @@ pub async fn mark_read(
 ) -> ApiResult<StatusCode> {
     crate::workspaces::require_role(&state, workspace, user).await?;
     doctree_db::mark_read(state.db()?, user, workspace, req.ids.as_deref(), req.thread).await?;
+    // The person's other tabs and devices update their badge.
+    inbox_changed(&state, workspace, user);
     Ok(StatusCode::NO_CONTENT)
 }
 

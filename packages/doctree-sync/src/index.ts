@@ -5,5 +5,5 @@ export { openDoc, FROM_STORE, type PersistedDoc } from "./persist";
 export { SyncClient, FROM_SERVER, type SyncClientOptions, type SyncStatus } from "./client";
 export { TabChannel, electLeader, FROM_TAB, type TabMessage, type TabPort, type TabChannelEvents } from "./tabs";
 export { LocalDirtyStore, MemoryDirtyStore, type DirtyStore } from "./dirty";
-export { bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
+export { ChangedTopic, bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
 export { CollabKind } from "@doctree/model";

@@ -1,5 +1,6 @@
 import { CollabKind, Database, Folder, Pages, rowBodyId, uuidv5, type PrivacyChange } from "@doctree/model";
-import { LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
+import { ChangedTopic, LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
+import { COMMENTS_CHANGED } from "./comments/live";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -174,7 +175,9 @@ type AppMessage =
   /** Pages deleted for good in another tab. */
   | { deleted: string[] }
   /** Guests: the pages shared with us changed. */
-  | { treeChanged: true };
+  | { treeChanged: true }
+  /** The server said comments or the inbox changed (see `announce`). */
+  | { changed: { oid: string | null; topic: number } };
 
 interface OpenEntry {
   doc: Y.Doc;
@@ -292,6 +295,16 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   }
 
   const tell = (msg: AppMessage, to?: string) => tabs?.app(msg, to);
+  /**
+   * Comments and the inbox live outside the docs; the server pushes a note
+   * when they change, and the views that show them fetch again. `oid` null
+   * for comments means "every page" (after a reconnect).
+   */
+  const announce = (c: { oid: string | null; topic: number }) => {
+    if (c.topic === ChangedTopic.Comments) {
+      window.dispatchEvent(new CustomEvent(COMMENTS_CHANGED, { detail: { workspace: workspaceId, oid: c.oid } }));
+    } else if (c.topic === ChangedTopic.Inbox) window.dispatchEvent(new Event("dt-inbox-changed"));
+  };
 
   // The page tree (set up below; declared here because leadership can start at once).
   let folderEntry: OpenEntry | null = null;
@@ -394,6 +407,9 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         setStatus(s);
         tell({ status: s });
         if (s === "online") {
+          // Pushes were missed while offline: fetch comments and the inbox again.
+          announce({ oid: null, topic: ChangedTopic.Comments });
+          announce({ oid: null, topic: ChangedTopic.Inbox });
           flushPending();
           void flushDeletes();
           void flushPrivacy();
@@ -403,6 +419,10 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
             tell({ treeChanged: true });
           }
         }
+      },
+      onChanged(change) {
+        announce(change);
+        tell({ changed: change });
       },
       onNotice(n) {
         if (n.code === "tree_changed") {
@@ -451,11 +471,19 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     },
     onApp(data, from) {
       const m = data as AppMessage;
-      if ("status" in m && !sync) setStatus(m.status);
+      if ("status" in m && !sync) {
+        // The leader came back online: catch up as it does (see onStatus).
+        if (m.status === "online" && status() !== "online") {
+          announce({ oid: null, topic: ChangedTopic.Comments });
+          announce({ oid: null, topic: ChangedTopic.Inbox });
+        }
+        setStatus(m.status);
+      }
       else if ("askStatus" in m && sync) tell({ status: sync.status }, from);
       else if ("synced" in m) docs.get(m.synced)?.markSynced();
       else if ("deleted" in m) for (const id of m.deleted) dirty?.delete(id);
       else if ("treeChanged" in m) void refreshShared();
+      else if ("changed" in m) announce(m.changed);
     },
   });
 

@@ -6,7 +6,8 @@ import type { Workspace } from "../workspace";
 import { ago } from "./CommentsPanel";
 
 /** How often the sidebar checks for new inbox entries. */
-const POLL_MS = 60_000;
+/** A fallback: the server pushes a note when the inbox changes. */
+const POLL_MS = 120_000;
 
 const [inboxOpen, setInboxOpen] = createSignal(false);
 export { inboxOpen, setInboxOpen };

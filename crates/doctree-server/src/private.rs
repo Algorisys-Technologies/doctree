@@ -103,6 +103,7 @@ pub async fn set_privacy(
                 origin: 0,
                 oid: *oid,
                 frame: Bytes::new(),
+                to: None,
             },
         );
     }

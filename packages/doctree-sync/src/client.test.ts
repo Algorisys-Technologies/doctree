@@ -3,7 +3,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { SyncClient, type SyncStatus } from "./client";
 import { MemoryDirtyStore } from "./dirty";
-import { bytesToUuid, decodeFrame, encodeFrame, type Frame } from "./proto";
+import { bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
 
 /** An in-memory server that speaks the protocol, standing in for crates/doctree-server. */
 class FakeServer {
@@ -263,6 +263,27 @@ describe("SyncClient", () => {
     expect(server.received.filter((t) => t === "syncBatch").length).toBe(1);
     expect(server.received.filter((t) => t === "syncRequest").length).toBe(3); // the batch's, unpacked
     expect(docs.map((d) => d.getMap("m").get("from"))).toEqual(["server", "server", "server"]);
+    c.close();
+  });
+
+  test("changed frames reach onChanged, with the page or null", async () => {
+    server = new FakeServer();
+    const seen: Array<{ oid: string | null; topic: number }> = [];
+    const c = new SyncClient({
+      url: "ws://test",
+      token: async () => "good",
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+      onChanged: (change) => seen.push(change),
+    });
+    await until(() => c.status === "online");
+    const socket = [...server.sockets][0]!;
+    server.frame(socket, { type: "changed", oid: uuidToBytes(OID), topic: 1 });
+    server.frame(socket, { type: "changed", oid: new Uint8Array(0), topic: 2 });
+    await until(() => seen.length === 2);
+    expect(seen).toEqual([
+      { oid: OID, topic: 1 },
+      { oid: null, topic: 2 },
+    ]);
     c.close();
   });
 });

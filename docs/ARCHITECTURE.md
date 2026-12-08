@@ -503,8 +503,14 @@ One protocol, with no Redis dependency. Schema:
   to the inbox of everyone already in the thread (no email).
 - `GET /api/workspaces/{id}/inbox` (`?count=true` for the badge) and `POST
   /inbox/read` (ids, a thread, or everything). Opening a thread marks its
-  entries read. The app checks for new comments every 15 seconds on an open
-  page and the badge every minute; there is no push over the socket yet.
+  entries read.
+- Changes are pushed over the sync socket as a `Changed` frame: a page's
+  comments changed (sent to every socket that has the page attached, so only
+  to people who may open it), or a person's inbox changed (sent to that
+  person's sockets). The app fetches again; the leader tab relays the note to
+  the other tabs. After a reconnect it fetches everything again, since notes
+  may have been missed. Polling stays as a fallback: every minute on an open
+  page, every two minutes for the badge.
 - The side panel lists open threads in the order of the text, then those
   whose text is gone; resolved ones on demand. Below 960px it is a sheet at
   the bottom of the screen. In a read-only editor the selection bubble shows

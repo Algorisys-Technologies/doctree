@@ -1,11 +1,13 @@
 import { createSignal, onCleanup, type Accessor } from "solid-js";
+import { onCommentsChanged } from "./live";
 import { toast } from "@algorisys/zen-ui-solid";
 import type { PageComments, ThreadInfo } from "../api";
 import type { Workspace } from "../workspace";
 import type { Anchor } from "./anchors";
 
 /** How often an open page checks for new comments. */
-const POLL_MS = 15_000;
+/** A fallback: changes are pushed over the socket (see live.ts). */
+const POLL_MS = 60_000;
 
 /** A new thread being written: where it goes, and the text it is about. */
 export interface Draft {
@@ -62,8 +64,11 @@ export function createCommentStore(ws: Workspace, pageId: string, onChange: () =
   const timer = setInterval(() => document.visibilityState === "visible" && void reload(), POLL_MS);
   const onVisible = () => document.visibilityState === "visible" && void reload();
   document.addEventListener("visibilitychange", onVisible);
+  // The server pushes a note when this page's comments change.
+  const stopLive = onCommentsChanged(ws.id, pageId, () => void reload());
   onCleanup(() => {
     clearInterval(timer);
+    stopLive();
     document.removeEventListener("visibilitychange", onVisible);
   });
 

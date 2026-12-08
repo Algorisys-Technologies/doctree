@@ -120,6 +120,7 @@ pub fn access_changed(state: &AppState, workspace: Uuid) {
             origin: 0,
             oid: workspace,
             frame: Bytes::new(),
+            to: None,
         },
     );
 }

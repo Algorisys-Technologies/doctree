@@ -197,7 +197,11 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
                         }
                         continue;
                     }
-                    if event.origin != conn.id && conn.attached.contains_key(&event.oid)
+                    let wanted = match event.to {
+                        Some(to) => to == conn.user,
+                        None => conn.attached.contains_key(&event.oid),
+                    };
+                    if event.origin != conn.id && wanted
                         && socket.send(Message::Binary(event.frame.clone())).await.is_err() {
                         break;
                     }
@@ -542,6 +546,7 @@ impl Conn<'_> {
                 origin: self.id,
                 oid,
                 frame: Bytes::from(relay.encode_to_vec()),
+                to: None,
             },
         );
         Ok(vec![frame(Body::Ack(Ack {
@@ -591,6 +596,7 @@ impl Conn<'_> {
                     origin: 0,
                     oid,
                     frame: Bytes::new(),
+                    to: None,
                 },
             );
         }
@@ -622,6 +628,7 @@ impl Conn<'_> {
                 origin: self.id,
                 oid,
                 frame: Bytes::from(frame),
+                to: None,
             },
         );
         Ok(vec![])
@@ -727,6 +734,7 @@ impl Conn<'_> {
                 origin: self.id,
                 oid,
                 frame: Bytes::from(frame),
+                to: None,
             },
         );
     }

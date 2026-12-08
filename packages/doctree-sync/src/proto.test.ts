@@ -35,6 +35,13 @@ describe("sync wire format", () => {
     expect(decodeFrame(Uint8Array.of(0x7a, 0x00))).toBeNull(); // field 15: not known yet
   });
 
+  test("a changed frame carries a page (or nothing) and a topic", () => {
+    const oid = Uint8Array.from({ length: 16 }, (_, i) => i);
+    expect(decodeFrame(encodeFrame({ type: "changed", oid, topic: 1 }))).toEqual({ type: "changed", oid, topic: 1 });
+    // 0x52 = field 10; inside, only the topic (an empty oid is left out).
+    expect(Array.from(encodeFrame({ type: "changed", oid: new Uint8Array(0), topic: 2 }))).toEqual([0x52, 2, 0x10, 2]);
+  });
+
   test("a sync batch is repeated SyncRequests in field 9", () => {
     const req = { oid: Uint8Array.of(1, 2), kind: 5, stateVector: Uint8Array.of(0) };
     const bytes = encodeFrame({ type: "syncBatch", requests: [req, { ...req, oid: Uint8Array.of(3) }] });

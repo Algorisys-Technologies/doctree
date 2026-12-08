@@ -12,11 +12,13 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 /// One encoded Envelope for every socket attached to `oid`, except the sender's.
+/// With `to`, for that person's sockets only, attached to `oid` or not.
 #[derive(Debug)]
 pub struct Event {
     pub origin: u64,
     pub oid: Uuid,
     pub frame: Bytes,
+    pub to: Option<Uuid>,
 }
 
 const CAPACITY: usize = 1024;

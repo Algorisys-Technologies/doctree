@@ -13,6 +13,7 @@ message Envelope {
     Ack ack = 7;
     Detach detach = 8;
     SyncBatch sync_batch = 9;
+    Changed changed = 10;
   }
 }
 
@@ -75,6 +76,19 @@ message Update {
 message Awareness {
   bytes oid = 1;
   bytes state = 2;
+}
+
+// Server to client: something kept outside the docs changed, so the app should
+// fetch it again. For COMMENTS, `oid` is the page (sent to sockets that have
+// it attached); for INBOX, `oid` is empty (sent to the person's own sockets).
+message Changed {
+  enum Topic {
+    TOPIC_UNSPECIFIED = 0;
+    TOPIC_COMMENTS = 1;
+    TOPIC_INBOX = 2;
+  }
+  bytes oid = 1;
+  Topic topic = 2;
 }
 
 message AccessChanged {

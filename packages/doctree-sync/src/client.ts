@@ -35,6 +35,11 @@ export interface SyncClientOptions {
    * syncing it too.
    */
   onAccessChanged?(change: { oid: string; canRead: boolean; canWrite: boolean }): void;
+  /**
+   * Something kept outside the docs changed (`ChangedTopic`): a page's
+   * comments (`oid` is the page), or our inbox (`oid` is null). Fetch it again.
+   */
+  onChanged?(change: { oid: string | null; topic: number }): void;
   /** For tests. */
   WebSocket?: typeof WebSocket;
   /** Reconnect delay bounds in ms. */
@@ -387,6 +392,11 @@ export class SyncClient {
         this.clean(oid); // nothing more can be sent for it
       }
       this.opts.onAccessChanged?.({ oid, canRead: frame.canRead, canWrite: frame.canWrite });
+      return;
+    }
+    if (frame.type === "changed") {
+      const oid = frame.oid.length === 16 ? bytesToUuid(frame.oid) : null;
+      this.opts.onChanged?.({ oid, topic: frame.topic });
       return;
     }
     if (!("oid" in frame)) return;
