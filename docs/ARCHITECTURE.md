@@ -239,7 +239,8 @@ One protocol, with no Redis dependency. Schema:
   - A page whose local copy is empty waits briefly for the server before opening
     its editor. Otherwise the editor's starting paragraph would be merged into
     the shared doc.
-  - Later: one tab holds the socket and the others relay over BroadcastChannel.
+  - Only one tab per workspace holds the socket; the others relay through it
+    (see "Several tabs" below).
 
 ## Server
 
@@ -359,13 +360,12 @@ One protocol, with no Redis dependency. Schema:
     `Content-Disposition: attachment` and its name, so nothing uploaded runs in
     the app's origin.
   - Documents store `doctree-file:<workspace>/<id>`. The app keeps every file it
-    has seen in IndexedDB, so pictures show offline. Device-only workspaces keep
-    images only there.
+    has seen in IndexedDB, so pictures and files open offline. Device-only
+    workspaces keep them only there.
   - The editor knows none of this. It takes a `files` handler
-    (`upload(file) → src`, `resolve(src) → url`), shows a placeholder while an
-    upload runs, and inserts the image block only once the upload succeeds.
-  - Still to do: removing files no page uses any more, uploads queued while
-    offline, and non-image attachments.
+    (`upload(file) → src` for pictures, `uploadFile(file) → src` for any file,
+    `resolve(src) → url`), shows a placeholder while a pasted or dropped file
+    uploads, and inserts its block once the handler has stored it.
 - **Several tabs:**
   - Tabs of one workspace share a BroadcastChannel (`TabChannel` in
     `doctree-sync`). A tab opening a doc catches up from tabs that have it,
