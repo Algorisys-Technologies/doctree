@@ -476,12 +476,18 @@ One protocol, with no Redis dependency. Schema:
    owner can open.
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
-   times, people, checklists, relations, rollups, formulas and media. To do: loading rows lazily for large databases.
+   times, people, checklists, relations, rollups, formulas and media. Big
+   grids and boards draw only what is in view. To do: loading rows from the
+   server in batches (and the `row_cell` cache) once databases outgrow
+   opening every row doc.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
    publishing pages to the web; duplicating pages, and templates; a layout for
    narrow screens (below 720px the sidebar is an overlay opened from a top bar,
-   and touch screens show row actions on the selected row). To do: Tauri
-   iOS/Android builds.
-5. **AI.** Done: writer actions in the editor. To do: chat over the workspace
-   with pgvector.
+   and touch screens show row actions on the selected row); Android and iOS
+   builds in CI; version history for pages.
+5. **Collaboration.** To do: comments and @mentions with an inbox, links
+   between pages and backlinks, OAuth sign-in (Google, GitHub).
+6. **AI (last).** Done: writer actions in the editor, and "Ask your
+   workspace" over the full-text index. To do, after everything else: more AI
+   features, and pgvector if questions need it.
