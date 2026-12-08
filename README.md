@@ -19,7 +19,7 @@ web, the desktop and mobile.
 ### Pages and the editor
 
 - A block editor: text, three heading levels, bulleted and numbered lists,
-  to-dos, toggles, quotes, callouts, code blocks, dividers, tables, images, and
+  to-dos, toggles, quotes, callouts, code blocks, dividers, tables, columns, images, and
   equations (block and inline, written in TeX and drawn with KaTeX).
 - Type `/` for the block menu. Markdown shortcuts work as you type
   (`#`, `-`, `1.`, `[]`).

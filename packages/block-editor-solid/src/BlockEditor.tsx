@@ -11,10 +11,17 @@ import {
 import { Plugin, type Plugin as PMPlugin } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import {
-  blockIndexAt,
+  blockIndexIn,
+  blockListAt,
+  blockListFrom,
+  blockPos,
   createBlockEditor,
   defaultBlockItems,
   deleteBlock,
+  deleteColumnsAt,
+  insertColumnAt,
+  MAX_COLUMNS,
+  removeColumnAt,
   duplicateBlock,
   filterBlockItems,
   insertBlockAfter,
@@ -24,7 +31,6 @@ import {
   type MentionItem,
   type MentionOptions,
   type MentionState,
-  posOfBlock,
   schema,
   selectBlock,
   type BlockEditor as CoreEditor,
@@ -70,6 +76,8 @@ export interface BlockEditorProps {
 
 interface Hover {
   index: number;
+  /** Start of the list the block is in: 0 for the page, or a column's. */
+  list: number;
   /** Handle position relative to the editor wrapper. */
   top: number;
   left: number;
@@ -162,20 +170,22 @@ export function BlockEditor(props: BlockEditorProps) {
   };
 
   // ---- drag and drop of blocks ------------------------------------------
-  let dragIndex: number | null = null;
+  let dragging: { index: number; list: number } | null = null;
   const dragPlugin = new Plugin({
     props: {
       handleDrop(v, event) {
-        if (dragIndex === null) return false;
-        const from = dragIndex;
-        dragIndex = null;
+        if (dragging === null) return false;
+        const from = dragging;
+        dragging = null;
         const hit = v.posAtCoords({ left: event.clientX, top: event.clientY });
         if (!hit) return true;
-        const index = blockIndexAt(v.state.doc, hit.pos);
-        const dom = v.nodeDOM(posOfBlock(v.state.doc, index)) as HTMLElement | null;
+        // Drop into the list under the pointer: the page, or a column.
+        const list = blockListAt(v.state.doc.resolve(hit.pos));
+        const index = blockIndexIn(list, hit.pos);
+        const dom = v.nodeDOM(blockPos(list, index)) as HTMLElement | null;
         const rect = dom?.getBoundingClientRect();
         const after = rect ? event.clientY > rect.top + rect.height / 2 : false;
-        moveBlock(from, after ? index + 1 : index)(v.state, v.dispatch);
+        moveBlock(from.index, after ? index + 1 : index, from.list, list.start)(v.state, v.dispatch);
         event.preventDefault();
         return true;
       },
@@ -186,6 +196,9 @@ export function BlockEditor(props: BlockEditorProps) {
   const [hover, setHover] = createSignal<Hover | null>(null);
   const [menuOpen, setMenuOpen] = createSignal(false);
   let menuIndex = 0;
+  let menuList = 0;
+  /** Columns in the columns block around the menu's block, or 0 when it is not in a column. */
+  const [menuColumns, setMenuColumns] = createSignal(0);
 
   const blockElementAt = (x: number, y: number): HTMLElement | null => {
     const hostRect = host.getBoundingClientRect();
@@ -203,7 +216,7 @@ export function BlockEditor(props: BlockEditorProps) {
   onCleanup(() => window.removeEventListener("pointerup", release));
 
   const onMouseMove = (e: MouseEvent) => {
-    if (menuOpen() || dragIndex !== null || pressing) return;
+    if (menuOpen() || dragging !== null || pressing) return;
     if (handle.contains(e.target as Node)) return;
     const v = view();
     if (!v || !v.editable) return;
@@ -215,20 +228,21 @@ export function BlockEditor(props: BlockEditorProps) {
     } catch {
       return;
     }
-    const index = blockIndexAt(v.state.doc, pos);
+    const list = blockListAt(v.state.doc.resolve(pos));
+    const index = blockIndexIn(list, pos);
     const wrapRect = wrap.getBoundingClientRect();
     const first = (el.firstElementChild as HTMLElement | null) ?? el;
     const r = first.getBoundingClientRect();
     const lineHeight = Math.min(r.height, 28);
-    setHover({ index, el, top: r.top - wrapRect.top + lineHeight / 2, left: r.left - wrapRect.left });
+    setHover({ index, list: list.start, el, top: r.top - wrapRect.top + lineHeight / 2, left: r.left - wrapRect.left });
   };
 
   const addBelow = () => {
     const v = view();
     const h = hover();
     if (!v || !h) return;
-    const node = v.state.doc.child(h.index);
-    selectBlock(h.index)(v.state, v.dispatch);
+    const node = blockListFrom(v.state.doc, h.list).node.child(h.index);
+    selectBlock(h.index, h.list)(v.state, v.dispatch);
     if (!(node.type === schema.nodes.paragraph && node.content.size === 0)) {
       insertBlockAfter(schema.nodes.paragraph!)(v.state, v.dispatch);
     }
@@ -239,21 +253,26 @@ export function BlockEditor(props: BlockEditorProps) {
     const h = hover();
     const v = view();
     if (!h || !v || !e.dataTransfer) return;
-    dragIndex = h.index;
+    dragging = { index: h.index, list: h.list };
     e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", v.state.doc.child(h.index).textContent);
+    e.dataTransfer.setData("text/plain", blockListFrom(v.state.doc, h.list).node.child(h.index).textContent);
     e.dataTransfer.setDragImage(h.el, 0, 0);
   };
 
   const openMenu = () => {
     menuIndex = hover()?.index ?? 0;
+    menuList = hover()?.list ?? 0;
+    const v = view();
+    // A block in a column: its menu also manages the columns.
+    const $list = menuList > 0 && v ? v.state.doc.resolve(menuList) : null;
+    setMenuColumns($list && $list.depth >= 2 ? $list.node(-1).childCount : 0);
     setMenuOpen(true);
   };
 
-  const withBlock = (run: (v: EditorView, index: number) => void) => {
+  const withBlock = (run: (v: EditorView, index: number, list: number) => void) => {
     const v = view();
     if (!v) return;
-    run(v, menuIndex);
+    run(v, menuIndex, menuList);
     v.focus();
   };
 
@@ -350,7 +369,7 @@ export function BlockEditor(props: BlockEditorProps) {
           onPointerDown={() => (pressing = true)}
           onDragStart={onDragStart}
           onDragEnd={() => {
-            dragIndex = null;
+            dragging = null;
             pressing = false;
           }}
           onClick={openMenu}
@@ -379,8 +398,8 @@ export function BlockEditor(props: BlockEditorProps) {
                 {(item) => (
                   <DropdownMenuItem
                     onSelect={() =>
-                      withBlock((v, index) => {
-                        selectBlock(index)(v.state, v.dispatch);
+                      withBlock((v, index, list) => {
+                        selectBlock(index, list)(v.state, v.dispatch);
                         item.command(v.state, v.dispatch, v);
                       })
                     }
@@ -392,11 +411,25 @@ export function BlockEditor(props: BlockEditorProps) {
               </For>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
-          <DropdownMenuItem onSelect={() => withBlock((v, i) => duplicateBlock(i)(v.state, v.dispatch))}>
+          <DropdownMenuItem onSelect={() => withBlock((v, i, list) => duplicateBlock(i, list)(v.state, v.dispatch))}>
             {messages().duplicate}
           </DropdownMenuItem>
+          <Show when={menuColumns() > 0}>
+            <DropdownMenuSeparator />
+            <Show when={menuColumns() < MAX_COLUMNS}>
+              <DropdownMenuItem onSelect={() => withBlock((v, _i, list) => insertColumnAt(list)(v.state, v.dispatch))}>
+                {messages().addColumn}
+              </DropdownMenuItem>
+            </Show>
+            <DropdownMenuItem onSelect={() => withBlock((v, _i, list) => removeColumnAt(list)(v.state, v.dispatch))}>
+              {messages().removeColumn}
+            </DropdownMenuItem>
+            <DropdownMenuItem variant="destructive" onSelect={() => withBlock((v, _i, list) => deleteColumnsAt(list)(v.state, v.dispatch))}>
+              {messages().deleteColumns}
+            </DropdownMenuItem>
+          </Show>
           <DropdownMenuSeparator />
-          <DropdownMenuItem variant="destructive" onSelect={() => withBlock((v, i) => deleteBlock(i)(v.state, v.dispatch))}>
+          <DropdownMenuItem variant="destructive" onSelect={() => withBlock((v, i, list) => deleteBlock(i, list)(v.state, v.dispatch))}>
             {messages().delete}
           </DropdownMenuItem>
         </DropdownMenuContent>

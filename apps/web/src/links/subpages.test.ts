@@ -14,7 +14,7 @@ function folder(...ids: string[]): SubPageFolder & { trash: Set<string> } {
   };
 }
 
-function addBlock(content: Y.XmlFragment, kind: string, ref: string, at = content.length) {
+function addBlock(content: Y.XmlFragment | Y.XmlElement, kind: string, ref: string, at = content.length) {
   const el = new Y.XmlElement("embed");
   el.setAttribute("kind", kind);
   el.setAttribute("ref", ref);
@@ -22,6 +22,38 @@ function addBlock(content: Y.XmlFragment, kind: string, ref: string, at = conten
 }
 
 describe("sub-pages", () => {
+  test("refs are the page embeds of the page and its columns", () => {
+    const doc = new Y.Doc();
+    const content = doc.getXmlFragment("content");
+    const columns = new Y.XmlElement("columns");
+    const left = new Y.XmlElement("column");
+    content.insert(0, [columns]);
+    columns.insert(0, [left, new Y.XmlElement("column")]);
+    addBlock(left, "page", "c");
+    addBlock(content, "page", "a");
+    expect([...subPageRefs(content)].sort()).toEqual(["a", "c"]);
+  });
+
+  test("moving a block into a column leaves its page alone; deleting the column trashes it", () => {
+    const doc = new Y.Doc();
+    const content = doc.getXmlFragment("content");
+    const f = folder("p");
+    addBlock(content, "page", "p");
+    const columns = new Y.XmlElement("columns");
+    const left = new Y.XmlElement("column");
+    content.insert(1, [columns]);
+    columns.insert(0, [left, new Y.XmlElement("column")]);
+    const stop = watchSubPages(content, f, () => "me", () => true);
+    doc.transact(() => {
+      content.delete(0, 1);
+      addBlock(left, "page", "p");
+    });
+    expect(f.trash.has("p")).toBe(false);
+    columns.delete(0, 1);
+    expect(f.trash.has("p")).toBe(true);
+    stop();
+  });
+
   test("refs are the page embeds at the top level", () => {
     const doc = new Y.Doc();
     const content = doc.getXmlFragment("content");

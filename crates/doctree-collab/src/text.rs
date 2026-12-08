@@ -37,7 +37,21 @@ pub fn page_content(state: &[u8]) -> Result<PageContent, CollabError> {
         return Ok(PageContent::default());
     };
     let mut full = false;
+    // Blocks in reading order: the blocks of a columns block, column by column, stand in for it.
+    let mut blocks = Vec::new();
     for block in content.children(&txn) {
+        match &block {
+            XmlOut::Element(el) if el.tag().as_ref() == "columns" => {
+                for column in el.children(&txn) {
+                    if let XmlOut::Element(c) = column {
+                        blocks.extend(c.children(&txn));
+                    }
+                }
+            }
+            _ => blocks.push(block),
+        }
+    }
+    for block in blocks {
         let mut line = String::new();
         match block {
             XmlOut::Element(el) => {
@@ -204,6 +218,32 @@ mod tests {
             .encode_state_as_update_v1(&StateVector::default());
         assert_eq!(plain_text(&state).unwrap(), "Trip plans\nPack light.");
         assert_eq!(plain_text(&[]).unwrap(), "");
+    }
+
+    #[test]
+    fn reads_columns_block_by_block() {
+        let doc = Doc::new();
+        let frag = doc.get_or_insert_xml_fragment("content");
+        {
+            let mut txn = doc.transact_mut();
+            let cols = frag.push_back(&mut txn, XmlElementPrelim::empty("columns"));
+            for words in [["Left", "side"], ["Right", "side"]] {
+                let col = cols.push_back(&mut txn, XmlElementPrelim::empty("column"));
+                for w in words {
+                    let p = col.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+                    p.push_back(&mut txn, XmlTextPrelim::new(w));
+                }
+            }
+            let p = frag.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            p.push_back(&mut txn, XmlTextPrelim::new("After"));
+        }
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert_eq!(
+            plain_text(&state).unwrap(),
+            "Left\nside\nRight\nside\nAfter"
+        );
     }
 
     #[test]

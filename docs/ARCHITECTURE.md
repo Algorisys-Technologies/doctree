@@ -175,6 +175,12 @@ It is designed to be reusable and to move into zen-ui later. Rules:
   Rules: a block is at most one level deeper than the block above it; indent,
   outdent, move, delete and duplicate act on a block together with its children;
   a moved block takes the indent of the block it lands before.
+- **Columns are the one exception.** A columns block holds two to four
+  columns, and each column is a flat list of blocks like the page. The
+  commands work on "a list of blocks" (the page or a column), so lists,
+  indent, Enter, the slash menu and drag-and-drop work the same in a column.
+  Columns do not go inside columns. Markdown and search read the columns one
+  after the other.
 - **Storage adapters:** `yjs` (via y-prosemirror; this is what Doctree uses, and it
   gives collaborative editing and remote cursors) and `json` (for plain zen-ui use).
 - **Layers:** `block-editor-core` is plain TypeScript and DOM (schema, commands,

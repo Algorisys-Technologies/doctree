@@ -1,5 +1,6 @@
 import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import { inListBlock } from "./structure";
 
 /**
  * Tracks a "/" command being typed: where it started and the query after it.
@@ -52,8 +53,8 @@ export function slashPlugin(opts: SlashOptions = {}) {
       handleTextInput(view, from, _to, text) {
         if (text !== "/") return false;
         const $from = view.state.doc.resolve(from);
-        // Only in top-level blocks: not in table cells and the like.
-        if ($from.parent.type.spec.code || $from.depth !== 1) return false;
+        // Only in blocks of the page or a column: not in table cells and the like.
+        if ($from.parent.type.spec.code || !inListBlock($from)) return false;
         const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
         if (before !== "" && !/\s/.test(before)) return false;
         const tr = view.state.tr.insertText("/", from).setMeta(slashKey, { active: true, from, query: "" });

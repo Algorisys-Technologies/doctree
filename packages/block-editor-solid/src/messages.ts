@@ -9,6 +9,10 @@ export interface BlockEditorMessages extends EditorMessages {
   turnInto: string;
   duplicate: string;
   delete: string;
+  /** Block menu items for a block in a column. */
+  addColumn: string;
+  removeColumn: string;
+  deleteColumns: string;
   bold: string;
   italic: string;
   underline: string;
@@ -28,6 +32,9 @@ export const defaultSolidMessages: BlockEditorMessages = {
   turnInto: "Turn into",
   duplicate: "Duplicate",
   delete: "Delete",
+  addColumn: "Add a column",
+  removeColumn: "Remove this column",
+  deleteColumns: "Delete the columns",
   bold: "Bold",
   italic: "Italic",
   underline: "Underline",

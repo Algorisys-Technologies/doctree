@@ -23,7 +23,8 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
     const tables = new Map<string, string>();
     const pictures = new Map<string, string>();
     const work: Promise<void>[] = [];
-    doc.forEach((block) => {
+    // Blocks in columns count too: look below the page's own blocks.
+    doc.descendants((block) => {
       const { kind, ref, src } = block.attrs as { kind?: string; ref?: string; src?: string };
       if (block.type.name === "embed" && kind === "database" && ref && !tables.has(ref)) {
         tables.set(ref, "");

@@ -6,6 +6,9 @@ import { Schema, type DOMOutputSpec, type Node as PMNode, type NodeSpec, type Ma
  * This keeps editing, collaborative merging and drag-and-drop simple; the
  * tree is derived (see structure.ts) wherever it is needed.
  *
+ * The one place blocks nest is a columns block: each of its columns is a
+ * flat list of blocks of its own, like the document.
+ *
  * Every block carries `id` (stable, assigned by the ids plugin) and `indent`.
  */
 export const MAX_INDENT = 8;
@@ -20,7 +23,7 @@ export const TEXT_BLOCKS = [
   "quote",
   "callout",
 ] as const;
-export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table", "math"] as const;
+export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table", "math", "columns"] as const;
 export type BlockType = (typeof BLOCK_TYPES)[number];
 
 const baseAttrs = { id: { default: null }, indent: { default: 0 } };
@@ -330,6 +333,38 @@ nodes.mention = {
   ],
   leafText: (n) => String(n.attrs.label ?? ""),
 };
+
+// Columns: the one place blocks nest. A columns block holds two to four
+// columns side by side, and each column is a flat list of blocks, like the
+// document. Columns do not go inside columns.
+nodes.columns = {
+  group: "block",
+  content: "column{2,4}",
+  isolating: true,
+  attrs: baseAttrs,
+  parseDOM: [{ tag: "div[data-block-type=columns]", priority: 60, getAttrs: (el: HTMLElement) => ({ indent: indentOf(el) }) }],
+  toDOM: (n) => [
+    "div",
+    {
+      class: "zbe-block zbe-columns",
+      "data-block-type": "columns",
+      "data-id": n.attrs.id ?? "",
+      "data-indent": String(n.attrs.indent),
+      style: `--zbe-indent:${n.attrs.indent}`,
+    },
+    0,
+  ],
+};
+nodes.column = {
+  content: "inner+",
+  isolating: true,
+  parseDOM: [{ tag: "div[data-column]" }],
+  toDOM: () => ["div", { class: "zbe-column", "data-column": "" }, 0],
+};
+// Every other block may sit in a column.
+for (const [name, spec] of Object.entries(nodes)) {
+  if (spec.group === "block" && name !== "columns") spec.group = "block inner";
+}
 
 const marks: Record<string, MarkSpec> = {
   bold: {

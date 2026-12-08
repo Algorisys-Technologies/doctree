@@ -46,6 +46,17 @@ export {
   type MathRenderer,
   type MathMessages,
 } from "./math";
+export {
+  createColumns,
+  insertColumns,
+  insertColumn,
+  insertColumnAt,
+  removeColumnAt,
+  deleteColumnsAt,
+  backspaceColumn,
+  MIN_COLUMNS,
+  MAX_COLUMNS,
+} from "./columns";
 export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
 export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
 export { jsonAdapter, type JSONDoc } from "./adapters/json";

@@ -2,17 +2,18 @@ import { InputRule, inputRules, textblockTypeInputRule } from "prosemirror-input
 import type { Attrs, NodeType } from "prosemirror-model";
 import { mathInputRules } from "./math";
 import { schema } from "./schema";
+import { inListBlock } from "./structure";
 
 /** Turn the current block into `type` when its text starts with `pattern`, keeping id and indent. */
 function blockRule(pattern: RegExp, type: NodeType, attrs: Attrs | ((m: RegExpMatchArray) => Attrs) = {}) {
   return new InputRule(pattern, (state, match, start, end) => {
     const $start = state.doc.resolve(start);
-    if ($start.depth !== 1 || $start.parentOffset !== 0) return null;
+    if (!inListBlock($start) || $start.parentOffset !== 0) return null;
     const block = $start.parent;
     if (block.type === schema.nodes.code) return null;
     const extra = typeof attrs === "function" ? attrs(match) : attrs;
     const tr = state.tr.delete(start, end);
-    tr.setNodeMarkup($start.before(1), type, { ...block.attrs, ...extra });
+    tr.setNodeMarkup($start.before(), type, { ...block.attrs, ...extra });
     return tr;
   });
 }
@@ -32,16 +33,16 @@ export function blockInputRules() {
       ...mathInputRules(),
       new InputRule(/^```([a-z0-9+#-]*)\s$/i, (state, match, start, end) => {
         const $start = state.doc.resolve(start);
-        if ($start.depth !== 1) return null;
+        if (!inListBlock($start)) return null;
         const block = $start.parent;
         const tr = state.tr.delete(start, end);
-        tr.setNodeMarkup($start.before(1), n.code!, { id: block.attrs.id, indent: block.attrs.indent, language: match[1] ?? "" });
+        tr.setNodeMarkup($start.before(), n.code!, { id: block.attrs.id, indent: block.attrs.indent, language: match[1] ?? "" });
         return tr;
       }),
       new InputRule(/^(?:---|\*\*\*|___)$/, (state, _match, start, end) => {
         const $start = state.doc.resolve(start);
-        if ($start.depth !== 1 || $start.parent.type === n.code) return null;
-        const pos = $start.before(1);
+        if (!inListBlock($start) || $start.parent.type === n.code) return null;
+        const pos = $start.before();
         const block = $start.parent;
         const tr = state.tr.delete(start, end);
         tr.replaceWith(pos, pos + tr.doc.nodeAt(pos)!.nodeSize, [

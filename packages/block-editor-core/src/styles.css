@@ -300,3 +300,15 @@
 }
 .ProseMirror[contenteditable="false"] :is(.zbe-math, .zbe-math-inline) { cursor: default; }
 .ProseMirror[contenteditable="false"] :is(.zbe-math:hover .zbe-math-preview, .zbe-math-inline:hover) { background: none; }
+
+/* Columns: side by side, each a list of blocks. The gap leaves room for the
+   block handle of the column on the right. Narrow screens stack them. */
+.zbe-block.zbe-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 3rem;
+  margin: 0.25rem 0;
+  padding: 0 0 0 calc(var(--zbe-indent, 0) * var(--zbe-step));
+}
+.zbe-column { flex: 1 1 12rem; min-width: 0; }
+.zbe-column > .zbe-block:first-child { margin-top: 0; }

@@ -1,4 +1,57 @@
-import type { Node as PMNode } from "prosemirror-model";
+import type { Node as PMNode, ResolvedPos } from "prosemirror-model";
+
+/**
+ * A list of blocks: the document itself, or one column of a columns block.
+ * Blocks in a list are flat (nesting is `indent`), and every helper below
+ * that takes a `doc` works on any list: pass the list's node, and add its
+ * `start` to the positions it returns.
+ */
+export interface BlockList {
+  node: PMNode;
+  /** Document position where the list's content starts. */
+  start: number;
+  /** Depth of the list's blocks in a resolved position. */
+  depth: number;
+}
+
+/** Nodes whose content is a list of blocks. */
+export function isBlockList(node: PMNode): boolean {
+  return node.type.name === "doc" || node.type.name === "column";
+}
+
+/** The innermost list of blocks around `$pos`. */
+export function blockListAt($pos: ResolvedPos): BlockList {
+  for (let d = $pos.depth; d > 0; d--) {
+    if (isBlockList($pos.node(d))) return { node: $pos.node(d), start: $pos.start(d), depth: d + 1 };
+  }
+  return { node: $pos.doc, start: 0, depth: 1 };
+}
+
+/** The list whose content starts at `start`, in `doc` (after a change, say). */
+export function blockListFrom(doc: PMNode, start: number): BlockList {
+  return start === 0 ? { node: doc, start: 0, depth: 1 } : blockListAt(doc.resolve(start));
+}
+
+/** Whether `$pos` is in the text of a block that sits in a list of blocks (not in a table cell, say). */
+export function inListBlock($pos: ResolvedPos): boolean {
+  return $pos.depth >= 1 && isBlockList($pos.node($pos.depth - 1));
+}
+
+/** Index, in its list, of the block holding `$pos`. */
+export function indexInList($pos: ResolvedPos, list: BlockList): number {
+  return Math.min($pos.index(list.depth - 1), list.node.childCount - 1);
+}
+
+/** Every list of blocks in the document, the document first, with where each starts. */
+export function blockLists(doc: PMNode): BlockList[] {
+  const out: BlockList[] = [{ node: doc, start: 0, depth: 1 }];
+  doc.descendants((node, pos) => {
+    if (node.type.name === "column") out.push({ node, start: pos + 1, depth: doc.resolve(pos + 1).depth + 1 });
+    // Only columns blocks hold lists: no need to look inside anything else.
+    return node.type.name === "columns" || node.type.name === "column";
+  });
+  return out;
+}
 
 /** One top-level block with its position. */
 export interface BlockRef {

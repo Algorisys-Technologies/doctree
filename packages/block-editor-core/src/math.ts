@@ -5,6 +5,7 @@ import { NodeSelection, TextSelection, type Command, type Plugin } from "prosemi
 import type { EditorView, NodeView } from "prosemirror-view";
 import { schema } from "./schema";
 import { placeBlock } from "./commands";
+import { inListBlock } from "./structure";
 
 /**
  * Math: block and inline equations written in TeX. The editor stores the TeX
@@ -72,9 +73,9 @@ export function mathInputRules(): InputRule[] {
   return [
     new InputRule(/^\$\$\s$/, (state, _match, start, end) => {
       const $start = state.doc.resolve(start);
-      if ($start.depth !== 1 || $start.parent.type === n.code) return null;
+      if (!inListBlock($start) || $start.parent.type === n.code) return null;
       if ($start.parent.content.size !== end - start) return null; // only "$$" in the block
-      const pos = $start.before(1);
+      const pos = $start.before();
       const block = $start.parent;
       const tr = state.tr.replaceWith(pos, pos + block.nodeSize, n.math!.create({ id: block.attrs.id, indent: block.attrs.indent }));
       return tr.setSelection(NodeSelection.create(tr.doc, pos));

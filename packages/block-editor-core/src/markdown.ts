@@ -35,7 +35,7 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
   // Per indent level: the last block's type there, and the running number of a numbered list.
   let lastAt: string[] = [];
   const counters: number[] = [];
-  doc.forEach((block) => {
+  readingOrder(doc).forEach((block) => {
     const indent = Math.min(Number(block.attrs.indent ?? 0), MAX_INDENT);
     const pad = "  ".repeat(indent);
     const type = block.type.name;
@@ -112,6 +112,22 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
       .replace(/\n{3,}/g, "\n\n")
       .trim() + "\n"
   );
+}
+
+/**
+ * The document's blocks in reading order. Markdown has no columns: the blocks
+ * of each column follow one another, at the columns block's indent.
+ */
+function readingOrder(doc: PMNode): PMNode[] {
+  const out: PMNode[] = [];
+  doc.forEach((block) => {
+    if (block.type.name !== "columns") return void out.push(block);
+    const shift = Number(block.attrs.indent ?? 0);
+    block.forEach((column) =>
+      column.forEach((b) => out.push(shift ? b.type.create({ ...b.attrs, indent: Number(b.attrs.indent ?? 0) + shift }, b.content, b.marks) : b)),
+    );
+  });
+  return out;
 }
 
 /** A table as a GFM table. Markdown tables always have a header row: without one, the header cells are left empty. */

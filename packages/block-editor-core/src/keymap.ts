@@ -2,6 +2,7 @@ import { baseKeymap, chainCommands, toggleMark } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import type { Command, Plugin } from "prosemirror-state";
 import { backspaceBlock, codeNewline, enterBlock, exitCode, setBlockType, shiftIndent } from "./commands";
+import { backspaceColumn } from "./columns";
 import { schema } from "./schema";
 
 /** The editor's keys. `undo` and `redo` come from the storage adapter. */
@@ -20,7 +21,7 @@ export function blockKeymap(undo: Command, redo: Command): Plugin[] {
       "Mod-e": toggleMark(m.inlineCode!),
       Enter: chainCommands(codeNewline, enterBlock),
       "Mod-Enter": exitCode,
-      Backspace: backspaceBlock,
+      Backspace: chainCommands(backspaceBlock, backspaceColumn),
       // Tab never leaves the editor, even when the block cannot indent further.
       Tab: chainCommands(shiftIndent(1), () => true),
       "Shift-Tab": chainCommands(shiftIndent(-1), () => true),

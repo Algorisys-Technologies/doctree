@@ -2,6 +2,7 @@ import type { Node as PMNode } from "prosemirror-model";
 import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView, type NodeView } from "prosemirror-view";
 import { schema } from "./schema";
+import { blockListAt } from "./structure";
 
 /**
  * How the editor stores and shows files. The app decides where files live:
@@ -63,7 +64,8 @@ export function uploadImages(view: EditorView, handler: FileHandler, files: File
         if (at !== null) {
           const $at = tr.doc.resolve(at);
           // Insert between blocks: after the block the placeholder sits in.
-          const insertAt = $at.depth > 0 ? $at.after(1) : at;
+          const list = blockListAt($at);
+          const insertAt = $at.depth >= list.depth ? $at.after(list.depth) : at;
           tr.insert(insertAt, schema.nodes.image!.create({ src, alt: file.name, width: width ?? null }));
         }
         view.dispatch(tr);

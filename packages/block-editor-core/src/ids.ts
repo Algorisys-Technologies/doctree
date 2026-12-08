@@ -1,4 +1,5 @@
 import { Plugin, PluginKey, type EditorState, type Transaction } from "prosemirror-state";
+import { blockLists } from "./structure";
 
 export const idsKey = new PluginKey("zbe-ids");
 
@@ -19,16 +20,19 @@ export function assignIds(state: EditorState, generate: IdGenerator = defaultId)
     return tr.setMeta("addToHistory", false);
   }
   const seen = new Set<string>();
-  state.doc.forEach((node, offset) => {
-    const id = node.attrs.id as string | null;
-    if (!id || seen.has(id)) {
-      const fresh = generate();
-      seen.add(fresh);
-      tr.setNodeAttribute(offset, "id", fresh);
-    } else {
-      seen.add(id);
-    }
-  });
+  // Blocks in columns have ids too.
+  for (const list of blockLists(state.doc))
+    list.node.forEach((node, rel) => {
+      const offset = list.start + rel;
+      const id = node.attrs.id as string | null;
+      if (!id || seen.has(id)) {
+        const fresh = generate();
+        seen.add(fresh);
+        tr.setNodeAttribute(offset, "id", fresh);
+      } else {
+        seen.add(id);
+      }
+    });
   return tr.steps.length ? tr.setMeta("addToHistory", false) : null;
 }
 

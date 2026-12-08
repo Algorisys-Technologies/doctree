@@ -2,6 +2,7 @@ import type { Command } from "prosemirror-state";
 import { insertBlockAfter, setBlockType } from "./commands";
 import { schema } from "./schema";
 import { insertMathBlock, insertMathInline } from "./math";
+import { insertColumns } from "./columns";
 import { insertTable } from "./tables";
 
 /**
@@ -40,6 +41,8 @@ export function defaultBlockItems(): BlockItem[] {
     { id: "code", group: "Basic", title: "Code", icon: "</>", keywords: ["code", "snippet", "pre"], command: setBlockType(n.code!), turnInto: true },
     { id: "divider", group: "Basic", title: "Divider", icon: "—", keywords: ["divider", "hr", "line", "separator"], command: insertBlockAfter(n.divider!) },
     { id: "table", group: "Basic", title: "Table", description: "Rows and columns of text", icon: "▦", keywords: ["table", "grid", "rows", "columns", "cells"], command: insertTable },
+    { id: "columns2", group: "Basic", title: "2 columns", description: "Two columns of blocks side by side", icon: "◫", keywords: ["columns", "layout", "side", "split", "two"], command: insertColumns(2) },
+    { id: "columns3", group: "Basic", title: "3 columns", description: "Three columns of blocks side by side", icon: "⫼", keywords: ["columns", "layout", "side", "split", "three"], command: insertColumns(3) },
     { id: "math", group: "Basic", title: "Equation", description: "A block of math in TeX", icon: "∑", keywords: ["equation", "math", "tex", "latex", "formula", "katex"], command: insertMathBlock },
     { id: "math-inline", group: "Basic", title: "Inline equation", description: "Math inside the text", icon: "√", keywords: ["inline", "equation", "math", "tex", "latex"], command: insertMathInline },
     { id: "image", group: "Media", title: "Image", icon: "🖼", keywords: ["image", "picture", "photo", "upload", "img"], command: insertBlockAfter(n.image!) },
