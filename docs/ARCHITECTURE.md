@@ -341,6 +341,11 @@ One protocol, with no Redis dependency. Schema:
     from the client, and SVG is refused because it can carry scripts. With a name
     (`POST …/files?name=report.pdf`) any file is taken, for file blocks; the
     name is kept, without any path.
+  - Apps choose a file's id (`?id=<uuid>`), so a file goes into the page at
+    once, from the device's copy. Offline, the upload waits in a queue in
+    IndexedDB and goes when the device is back online (and every minute while
+    some wait). Sending an id again returns the stored file, so retries are
+    safe; an id another workspace has is refused.
   - Limits: `DOCTREE_MAX_UPLOAD_MB` per file (100 by default), 5 GB per
     workspace, 300 uploads per person per hour.
   - Downloads are served with `nosniff`, a sandboxing CSP and immutable caching.

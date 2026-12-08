@@ -74,7 +74,8 @@ web, the desktop and mobile.
 
 - Every edit is saved on the device first (IndexedDB on the web, SQLite on
   the desktop and mobile), then synced.
-- Doctree works offline. Edits sync when the connection comes back.
+- Doctree works offline. Edits sync when the connection comes back, and so do
+  pictures and files added meanwhile.
 - Browser tabs share one connection and stay in step with each other.
 - You can also use Doctree on one device only, without an account.
 

@@ -320,12 +320,16 @@ export class Session {
 
   /**
    * Upload a file to a workspace; returns its id. Without a name it must be a
-   * picture; with one, any file goes (for file blocks).
+   * picture; with one, any file goes (for file blocks). With an id (a fresh
+   * UUID), the file gets that one; sending it again is safe.
    */
-  async uploadFile(workspaceId: string, file: Blob, name?: string): Promise<string> {
+  async uploadFile(workspaceId: string, file: Blob, name?: string, id?: string): Promise<string> {
     const token = await this.accessToken();
     if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
-    const query = name === undefined ? "" : `?name=${encodeURIComponent(name)}`;
+    const params = new URLSearchParams();
+    if (name !== undefined) params.set("name", name);
+    if (id !== undefined) params.set("id", id);
+    const query = params.size ? `?${params}` : "";
     const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files${query}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },

@@ -169,7 +169,7 @@ fn sniff_other(bytes: &[u8]) -> &'static str {
 #[derive(Serialize)]
 pub struct Uploaded {
     id: Uuid,
-    content_type: &'static str,
+    content_type: String,
     size: u64,
     name: String,
 }
@@ -178,6 +178,33 @@ pub struct Uploaded {
 pub struct UploadQuery {
     /// The file's name. Without one, only pictures are taken (for image blocks).
     name: Option<String>,
+    /// The id the client chose. Apps pick it themselves so a file can be put
+    /// in a page before it is uploaded (offline, say). Sending the same id
+    /// again is answered with the file already stored, so retries are safe.
+    id: Option<Uuid>,
+}
+
+/// The file with this id, if this workspace has it already (a retried
+/// upload); an error if another workspace does.
+async fn already_stored(
+    db: &doctree_db::PgPool,
+    workspace: Uuid,
+    id: Uuid,
+) -> ApiResult<Option<Uploaded>> {
+    match doctree_db::file_by_id(db, id).await? {
+        None => Ok(None),
+        Some((ws, content_type, size, name)) if ws == workspace => Ok(Some(Uploaded {
+            id,
+            content_type,
+            size: size as u64,
+            name,
+        })),
+        Some(_) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "file_exists",
+            "A file with this id exists already.",
+        )),
+    }
 }
 
 fn too_large(max: u64) -> ApiError {
@@ -231,6 +258,11 @@ pub async fn upload(
         return Err(ApiError::forbidden());
     }
     let db = state.db()?;
+    if let Some(id) = query.id
+        && let Some(done) = already_stored(db, workspace, id).await?
+    {
+        return Ok((StatusCode::OK, Json(done)));
+    }
     let max = state.max_upload_bytes;
     // Refuse early what says it is too big; the count below catches the rest.
     let claimed = headers
@@ -286,7 +318,7 @@ pub async fn upload(
         }
     };
 
-    let id = Uuid::new_v4();
+    let id = query.id.unwrap_or_else(Uuid::new_v4);
     let key = format!("{workspace}/{id}");
     let path = StorePath::from(key.as_str());
     let store_err = |e: object_store::Error| ApiError::internal(format!("storing a file: {e}"));
@@ -324,7 +356,7 @@ pub async fn upload(
         return Err(out_of_space());
     }
     let name = name.unwrap_or_default();
-    doctree_db::create_file(
+    let created = doctree_db::create_file(
         db,
         id,
         workspace,
@@ -334,12 +366,19 @@ pub async fn upload(
         size as i64,
         &name,
     )
-    .await?;
+    .await;
+    if let Err(e) = created {
+        // The same id uploaded twice at once: the other one won, with the same bytes.
+        if let Some(done) = already_stored(db, workspace, id).await? {
+            return Ok((StatusCode::OK, Json(done)));
+        }
+        return Err(e.into());
+    }
     Ok((
         StatusCode::CREATED,
         Json(Uploaded {
             id,
-            content_type,
+            content_type: content_type.into(),
             size,
             name,
         }),

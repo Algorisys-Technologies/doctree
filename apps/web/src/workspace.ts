@@ -6,7 +6,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { FileHandler } from "@doctree/block-editor-core";
 import { colorFor, type Session, type SharedPage } from "./api";
-import { fileHandler } from "./files";
+import { fileHandler, startUploads, type RemoteFiles } from "./files";
 import { fillWelcome } from "./seed";
 
 export interface PageHandle {
@@ -497,6 +497,12 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   });
 
   const leadership = electLeader(`doctree.sync.${workspaceId}`, lead);
+  // Files: uploaded now, or queued on this device and sent when it is back online.
+  const remoteFiles: RemoteFiles = {
+    upload: (file, name, id) => session.uploadFile(workspaceId, file, name, id),
+    download: (id) => session.downloadFile(workspaceId, id),
+  };
+  const stopUploads = startUploads(workspaceId, remoteFiles);
   const onOnline = () => sync?.reconnectNow();
   const onOffline = () => sync?.dropConnection();
   window.addEventListener("online", onOnline);
@@ -655,10 +661,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     },
     ai,
     refreshAi,
-    files: fileHandler(workspaceId, {
-      upload: (file, name) => session.uploadFile(workspaceId, file, name),
-      download: (id) => session.downloadFile(workspaceId, id),
-    }),
+    files: fileHandler(workspaceId, remoteFiles),
     refreshPresence() {
       for (const e of docs.values()) if (e.visible > 0) showCursor(e);
     },
@@ -678,6 +681,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       closed = true;
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      stopUploads();
       // Give pending edits a moment to reach the server, then hand over.
       await Promise.all(
         [...docs.entries()].map(async ([oid, e]) => {

@@ -1071,6 +1071,19 @@ pub async fn file(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Opti
     )
 }
 
+/// A file by id, whatever its workspace: (workspace, content type, size, name).
+pub async fn file_by_id(
+    pool: &PgPool,
+    id: Uuid,
+) -> sqlx::Result<Option<(Uuid, String, i64, String)>> {
+    sqlx::query_as(
+        "SELECT workspace_id, content_type, size_bytes, name FROM file_object WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Bytes stored for a workspace, for its quota.
 pub async fn workspace_file_bytes(pool: &PgPool, workspace: Uuid) -> sqlx::Result<i64> {
     let (n,): (Option<i64>,) =

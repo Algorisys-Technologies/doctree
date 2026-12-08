@@ -997,6 +997,33 @@ async fn files_of_any_kind_keep_their_names_and_download() {
     let up: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(up["content_type"], "application/octet-stream");
 
+    // An id the app chose: sending it again (a retry) gets the same file back.
+    let mine = Uuid::new_v4();
+    let at = format!("{files}?name=notes.txt&id={mine}");
+    let (status, _, body) = server.raw("POST", &at, token, b"first".to_vec()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["id"],
+        mine.to_string()
+    );
+    let (status, _, body) = server.raw("POST", &at, token, b"first".to_vec()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["size"], 5);
+    // Another workspace cannot take it.
+    let other = server.sign_up().await;
+    let (status, _, _) = server
+        .raw(
+            "POST",
+            &format!(
+                "/api/workspaces/{}/files?name=x&id={mine}",
+                other["new_workspace"].as_str().unwrap()
+            ),
+            other["access_token"].as_str().unwrap(),
+            b"second".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
     // Past the limit, the upload stops and nothing is kept.
     let big = vec![7u8; 1024 * 1024 + 1];
     let (status, _, body) = server
