@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use doctree_proto::sync::{AccessChanged, Awareness, CollabKind, Hello, SyncRequest, Update};
+use doctree_proto::sync::{
+    AccessChanged, Awareness, CollabKind, Hello, SyncBatch, SyncRequest, Update,
+};
 use doctree_proto::{Body as Frame, Envelope};
 use doctree_server::auth::Keys;
 use doctree_server::{AppState, router};
@@ -222,6 +224,32 @@ async fn attach(ws: &mut Socket, oid: Uuid, kind: CollabKind, doc: &yrs::Doc) ->
     update.update
 }
 
+/// Compaction and indexing work on every doc in the database, so tests running
+/// them at the same time would skip each other's docs (locked) and index stale
+/// text. One at a time.
+static BACKGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Compact every doc with pending updates.
+async fn compact(server: &Server) {
+    let _one_at_a_time = BACKGROUND.lock().await;
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+}
+
+/// Compact, then index every page whose text is stale.
+async fn compact_and_index(server: &Server) {
+    let _one_at_a_time = BACKGROUND.lock().await;
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+    while doctree_server::search::index_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+}
+
 fn apply(doc: &yrs::Doc, update: &[u8]) {
     doc.transact_mut()
         .apply_update(yrs::Update::decode_v1(update).unwrap())
@@ -313,10 +341,13 @@ async fn sign_up_sync_and_collaborate() {
     assert_eq!(text_b.get_string(&doc_b.transact()), "hello");
 
     // After compaction a fresh device still gets everything.
-    let compacted = doctree_server::compactor::run_once(&server.db, 1, 0.0)
-        .await
-        .unwrap();
-    assert!(compacted >= 1);
+    compact(&server).await;
+    assert!(
+        doctree_db::pending_updates(&server.db, page)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let mut c = server.socket(&workspace, &token).await;
     ready(&mut c).await;
     let doc_c = yrs::Doc::new();
@@ -1629,14 +1660,7 @@ async fn full_text_search_finds_pages_but_not_others_private_ones() {
     attach(&mut b, secret, CollabKind::Document, &secret_doc).await;
     write_paragraph(&mut b, secret, &secret_doc, &format!("My {word} diary.")).await;
 
-    doctree_server::compactor::run_once(&server.db, 1, 0.0)
-        .await
-        .unwrap();
-    while doctree_server::search::index_pass(&server.db)
-        .await
-        .unwrap()
-        > 0
-    {}
+    compact_and_index(&server).await;
 
     async fn search(
         server: &Server,
@@ -2292,14 +2316,7 @@ async fn ask_searches_and_reads_only_what_the_user_may_see() {
             json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
         )
         .await;
-    doctree_server::compactor::run_once(&server.db, 1, 0.0)
-        .await
-        .unwrap();
-    while doctree_server::search::index_pass(&server.db)
-        .await
-        .unwrap()
-        > 0
-    {}
+    compact_and_index(&server).await;
 
     let req = Request::builder()
         .method("POST")
@@ -2392,11 +2409,7 @@ async fn pages_keep_versions() {
     ready(&mut a).await;
     let doc = yrs::Doc::new();
     attach(&mut a, page, CollabKind::Document, &doc).await;
-    let compact = || async {
-        doctree_server::compactor::run_once(&server.db, 1, 0.0)
-            .await
-            .unwrap();
-    };
+    let compact = || compact(&server);
     let path = format!("/api/workspaces/{workspace}/docs/{page}/versions");
     let list = |token: String| {
         let path = path.clone();
@@ -2889,14 +2902,7 @@ async fn backlinks_show_only_pages_the_reader_may_open() {
     let guest = join(&server, workspace, owner_token, Some(target)).await;
     let guest_token = guest["access_token"].as_str().unwrap();
 
-    doctree_server::compactor::run_once(&server.db, 1, 0.0)
-        .await
-        .unwrap();
-    while doctree_server::search::index_pass(&server.db)
-        .await
-        .unwrap()
-        > 0
-    {}
+    compact_and_index(&server).await;
 
     assert_eq!(
         backlinks(&server, workspace, target, owner_token).await,
@@ -2935,17 +2941,111 @@ async fn backlinks_show_only_pages_the_reader_may_open() {
     let Frame::Ack(_) = next_real(&mut a).await else {
         panic!("expected ack")
     };
-    doctree_server::compactor::run_once(&server.db, 1, 0.0)
-        .await
-        .unwrap();
-    while doctree_server::search::index_pass(&server.db)
-        .await
-        .unwrap()
-        > 0
-    {}
+    compact_and_index(&server).await;
     assert!(
         backlinks(&server, workspace, target, owner_token)
             .await
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn a_sync_batch_answers_each_doc_and_refuses_private_ones() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, owner_token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+
+    // The owner writes two pages, and a private one.
+    let (one, two, secret, fresh) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(owner_token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    for (page, words) in [(one, "First"), (two, "Second"), (secret, "Mine")] {
+        let doc = yrs::Doc::new();
+        attach(&mut a, page, CollabKind::Document, &doc).await;
+        write_paragraph(&mut a, page, &doc, words).await;
+    }
+    // Compact one of them, so the batch reads both a state and a log.
+    compact(&server).await;
+    let doc = yrs::Doc::new();
+    write_paragraph(&mut a, one, &doc, "More").await;
+
+    // The member asks for all four at once (one of them new).
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    let empty = yrs::StateVector::default().encode_v1();
+    let request = |oid: Uuid| SyncRequest {
+        oid: oid.as_bytes().to_vec(),
+        kind: CollabKind::Document as i32,
+        state_vector: empty.clone(),
+    };
+    send(
+        &mut b,
+        Frame::SyncBatch(SyncBatch {
+            requests: vec![request(one), request(secret), request(two), request(fresh)],
+        }),
+    )
+    .await;
+    let mut texts = std::collections::HashMap::new();
+    let mut synced = Vec::new();
+    let mut refused = 0;
+    while synced.len() < 3 || refused < 1 {
+        match next(&mut b).await.unwrap() {
+            Frame::Update(u) => {
+                let oid = Uuid::from_slice(&u.oid).unwrap();
+                let d = yrs::Doc::new();
+                apply(&d, &u.update);
+                let content = d.get_or_insert_xml_fragment("content");
+                let txn = d.transact();
+                texts.insert(oid, content.get_string(&txn));
+            }
+            Frame::SyncRequest(r) => synced.push(Uuid::from_slice(&r.oid).unwrap()),
+            Frame::Notice(n) if n.code == "forbidden" => refused += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    synced.sort();
+    let mut want = vec![one, two, fresh];
+    want.sort();
+    assert_eq!(synced, want);
+    assert!(texts[&one].contains("First") && texts[&one].contains("More"));
+    assert!(texts[&two].contains("Second"));
+    assert!(!texts.contains_key(&secret));
+
+    // Attached: edits from the owner now reach the member.
+    write_paragraph(&mut a, two, &yrs::Doc::new(), "Live").await;
+    let Frame::Update(live) = next_real(&mut b).await else {
+        panic!("expected the owner's edit")
+    };
+    assert_eq!(Uuid::from_slice(&live.oid).unwrap(), two);
+
+    // Too many requests at once are refused.
+    send(
+        &mut b,
+        Frame::SyncBatch(SyncBatch {
+            requests: (0..1001).map(|_| request(Uuid::new_v4())).collect(),
+        }),
+    )
+    .await;
+    let Frame::Notice(n) = next_real(&mut b).await else {
+        panic!("expected a notice")
+    };
+    assert_eq!(n.code, "batch_too_large");
 }

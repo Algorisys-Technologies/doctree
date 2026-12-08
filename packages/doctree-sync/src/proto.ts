@@ -13,10 +13,11 @@ export type Frame =
   | { type: "notice"; level: number; code: string; message: string }
   | { type: "hello"; accessToken: string }
   | { type: "ack"; oid: Uint8Array; seq: number }
-  | { type: "detach"; oid: Uint8Array };
+  | { type: "detach"; oid: Uint8Array }
+  | { type: "syncBatch"; requests: Array<{ oid: Uint8Array; kind: number; stateVector: Uint8Array }> };
 
 /** Envelope field number for each frame type. */
-const FIELD = { syncRequest: 1, update: 2, awareness: 3, accessChanged: 4, notice: 5, hello: 6, ack: 7, detach: 8 } as const;
+const FIELD = { syncRequest: 1, update: 2, awareness: 3, accessChanged: 4, notice: 5, hello: 6, ack: 7, detach: 8, syncBatch: 9 } as const;
 const TYPE_OF = Object.fromEntries(Object.entries(FIELD).map(([k, v]) => [v, k])) as Record<number, Frame["type"]>;
 
 export const NoticeLevel = { Info: 0, Warn: 1, Error: 2 } as const;
@@ -115,6 +116,9 @@ function encodeBody(f: Frame): Uint8Array {
     case "detach":
       w.bytes(1, f.oid);
       break;
+    case "syncBatch":
+      for (const r of f.requests) w.bytes(1, encodeBody({ type: "syncRequest", ...r }), true);
+      break;
   }
   return w.finish();
 }
@@ -173,6 +177,15 @@ class Reader {
 const EMPTY = new Uint8Array(0);
 
 function decodeBody(type: Frame["type"], buf: Uint8Array): Frame {
+  if (type === "syncBatch") {
+    const requests: Array<{ oid: Uint8Array; kind: number; stateVector: Uint8Array }> = [];
+    for (const [field, value] of new Reader(buf).fields()) {
+      if (field !== 1 || !(value instanceof Uint8Array)) continue;
+      const r = decodeBody("syncRequest", value) as Extract<Frame, { type: "syncRequest" }>;
+      requests.push({ oid: r.oid, kind: r.kind, stateVector: r.stateVector });
+    }
+    return { type, requests };
+  }
   const v: Record<number, number | Uint8Array> = {};
   for (const [field, value] of new Reader(buf).fields()) v[field] = value;
   const b = (n: number) => (v[n] instanceof Uint8Array ? (v[n] as Uint8Array) : EMPTY);
@@ -196,6 +209,7 @@ function decodeBody(type: Frame["type"], buf: Uint8Array): Frame {
     case "detach":
       return { type, oid: b(1) };
   }
+  throw new Error(`unknown frame type ${type}`);
 }
 
 /** Decode one Envelope. Returns null for an envelope with an unknown body (a newer server). */

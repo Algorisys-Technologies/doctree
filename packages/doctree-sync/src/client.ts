@@ -1,6 +1,7 @@
 import { applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates, type Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { MemoryDirtyStore, type DirtyStore } from "./dirty";
+import { addsNothing } from "./redundant";
 import { bytesToUuid, decodeFrame, encodeFrame, uuidToBytes, type Frame } from "./proto";
 
 /** Transaction origin for changes that came from the server, so they are not sent back. */
@@ -54,14 +55,21 @@ interface Attached {
   awareness?: Awareness;
   /** Updates sent and not yet acknowledged. */
   unacked: number;
+  /** Its SyncRequest is waiting to go out: edits wait for the exchange, which carries them. */
+  queued?: boolean;
+  /** The server's last update, until its state vector follows (the sync exchange). */
+  reply?: Uint8Array;
   /** Resolves once the first exchange with the server finished. */
   synced: Promise<void>;
   resolveSynced(): void;
   off(): void;
 }
 
-/** An update that changes nothing still has a header: 0 structs, 0 deletes. */
-const isEmptyUpdate = (u: Uint8Array) => u.length <= 2 && u.every((b) => b === 0);
+
+/** Most SyncRequests in one SyncBatch frame (the server takes up to 1000). */
+const BATCH = 500;
+/** How long (ms) a SyncRequest waits for others to go with it. */
+const SYNC_WINDOW = 5;
 
 /**
  * Keeps Yjs docs in step with the server over one WebSocket per workspace.
@@ -84,6 +92,9 @@ export class SyncClient {
   private dirty: DirtyStore;
   private WS: typeof WebSocket;
   private ackWaiters = new Map<string, Array<() => void>>();
+  /** Docs whose SyncRequest goes out with the next batch (see `queueSync`). */
+  private toSync: Attached[] = [];
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private opts: SyncClientOptions) {
@@ -141,7 +152,7 @@ export class SyncClient {
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (origin === FROM_SERVER) return;
       this.dirty.add(oid, kind);
-      if (this.ready) this.sendUpdate(entry, update);
+      if (this.ready && !entry.queued) this.sendUpdate(entry, update);
     };
     const onAwareness = (
       { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
@@ -169,7 +180,7 @@ export class SyncClient {
       },
     };
     this.docs.set(oid, entry);
-    if (this.ready) this.sendSyncRequest(entry);
+    if (this.ready) this.queueSync(entry);
 
     return {
       synced,
@@ -185,6 +196,9 @@ export class SyncClient {
   /** Stop syncing and close the socket. Attached docs stay usable offline. */
   close() {
     this.closed = true;
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    this.toSync = [];
     this.clearAckTimer();
     if (this.retry) clearTimeout(this.retry);
     this.socket?.close(1000);
@@ -299,8 +313,43 @@ export class SyncClient {
     if (socket && socket.readyState === 1) socket.send(encodeFrame(frame));
   }
 
+  /**
+   * Ask for `d`'s sync soon. Docs attached within a few milliseconds of each
+   * other (a database's rows as they come out of local storage, or every doc
+   * after reconnecting) go out together in SyncBatch frames, which the server
+   * reads from its database in one go.
+   */
+  private queueSync(d: Attached) {
+    d.queued = true;
+    this.toSync.push(d);
+    if (this.toSync.length >= BATCH) this.flushSync();
+    else if (!this.syncTimer) this.syncTimer = setTimeout(() => this.flushSync(), SYNC_WINDOW);
+  }
+
+  private flushSync() {
+    if (this.syncTimer) clearTimeout(this.syncTimer);
+    this.syncTimer = null;
+    const all = this.toSync.filter((d) => this.docs.get(d.oid) === d);
+    this.toSync = [];
+    for (const d of all) d.queued = false;
+    if (!this.ready) return; // sent again when the socket is ready
+    if (all.length === 1) return this.sendSyncRequest(all[0]!);
+    for (let i = 0; i < all.length; i += BATCH) {
+      const part = all.slice(i, i + BATCH);
+      this.send({
+        type: "syncBatch",
+        requests: part.map((d) => ({ oid: d.oidBytes, kind: d.kind, stateVector: Y.encodeStateVector(d.doc) })),
+      });
+      for (const d of part) this.sendPresence(d);
+    }
+  }
+
   private sendSyncRequest(d: Attached) {
     this.send({ type: "syncRequest", oid: d.oidBytes, kind: d.kind, stateVector: Y.encodeStateVector(d.doc) });
+    this.sendPresence(d);
+  }
+
+  private sendPresence(d: Attached) {
     if (d.awareness?.getLocalState()) {
       this.send({ type: "awareness", oid: d.oidBytes, state: encodeAwarenessUpdate(d.awareness, [d.awareness.clientID]) });
     }
@@ -318,9 +367,10 @@ export class SyncClient {
         this.ready = true;
         this.attempt = 0;
         this.setStatus("online");
+        this.toSync = [];
         for (const d of this.docs.values()) {
           d.unacked = 0; // acks for the old socket will never come
-          this.sendSyncRequest(d);
+          this.queueSync(d);
         }
         this.armAckTimer();
       } else if (frame.code !== "ready") {
@@ -346,12 +396,15 @@ export class SyncClient {
     switch (frame.type) {
       case "update":
         Y.applyUpdate(d.doc, frame.update, FROM_SERVER);
+        d.reply = frame.update;
         d.resolveSynced();
         break;
       case "syncRequest": {
         // The server's state vector: send whatever it is missing.
         const missing = Y.encodeStateAsUpdate(d.doc, frame.stateVector);
-        if (!isEmptyUpdate(missing)) this.sendUpdate(d, missing);
+        const known = d.reply;
+        d.reply = undefined;
+        if (!addsNothing(missing, known)) this.sendUpdate(d, missing);
         else if (d.unacked === 0) this.clean(d.oid);
         break;
       }

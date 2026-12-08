@@ -32,7 +32,15 @@ describe("sync wire format", () => {
       code: "ready",
       message: "",
     });
-    expect(decodeFrame(Uint8Array.of(0x4a, 0x00))).toBeNull(); // field 9: not known yet
+    expect(decodeFrame(Uint8Array.of(0x7a, 0x00))).toBeNull(); // field 15: not known yet
+  });
+
+  test("a sync batch is repeated SyncRequests in field 9", () => {
+    const req = { oid: Uint8Array.of(1, 2), kind: 5, stateVector: Uint8Array.of(0) };
+    const bytes = encodeFrame({ type: "syncBatch", requests: [req, { ...req, oid: Uint8Array.of(3) }] });
+    // 0x4a = field 9, length-delimited; inside, 0x0a = field 1 (one request) twice.
+    expect(Array.from(bytes)).toEqual([0x4a, 21, 0x0a, 9, 0x0a, 2, 1, 2, 0x10, 5, 0x1a, 1, 0, 0x0a, 8, 0x0a, 1, 3, 0x10, 5, 0x1a, 1, 0]);
+    expect(decodeFrame(bytes)).toEqual({ type: "syncBatch", requests: [req, { ...req, oid: Uint8Array.of(3) }] });
   });
 
   test("uuids convert both ways", () => {

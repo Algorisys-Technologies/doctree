@@ -112,8 +112,8 @@ Every path is under `/api`. All routes except auth, `/ai` and `/public` need
 ## 3. Sync protocol
 
 Frames are `Envelope { oneof body }` (`crates/doctree-proto/proto/sync.proto`):
-`Hello`, `SyncRequest`, `Update`, `Ack`, `Awareness`, `AccessChanged`,
-`Notice`, `Detach`.
+`Hello`, `SyncRequest`, `SyncBatch` (several SyncRequests), `Update`, `Ack`,
+`Awareness`, `AccessChanged`, `Notice`, `Detach`.
 
 ```mermaid
 sequenceDiagram
@@ -161,6 +161,12 @@ sequenceDiagram
 - `private::may_open(owner_id, user)`;
 - for guests, that the oid is in `guest_access`.
 
+`attach_many` answers a `SyncBatch` (at most 1000 requests). Docs that exist
+are read together (`doctree_db::docs_for_sync`: the pending updates, then the
+heads), checked as above, and answered in one blocking task. New docs and
+folders go through `attach` one by one. Opening a doc never writes:
+`ensure_collab` reads the row first and inserts only when it is missing.
+
 `update` checks `validate_update`, write access (a guest's `can_write`), and
 for private databases makes new rows private (`own_new_rows`). Then it
 appends the update, sends `Ack` and publishes to the hub.
@@ -173,7 +179,10 @@ reconnects and catches up through the state-vector exchange.
 - `openDoc(store, oid)` loads the local copy, saves every update, and
   compacts the local log after a number of updates.
 - `SyncClient` holds the socket, attaches docs, sends updates, and waits for
-  `Ack`. The dirty list (`LocalDirtyStore`) remembers docs with unacknowledged
+  `Ack`. Sync requests wait up to 5 ms to go out together as `SyncBatch`
+  frames of up to 500; a doc's edits wait for its exchange, which carries
+  them. After the exchange, `redundant.ts` (`addsNothing`) skips sending an
+  update that holds only deletions the server already sent. The dirty list (`LocalDirtyStore`) remembers docs with unacknowledged
   edits, and they are attached again on every reconnect.
 - The socket is dropped when the browser goes offline, or when an update
   stays unacknowledged for 15 seconds. Reconnects use jittered exponential
@@ -315,14 +324,22 @@ sequenceDiagram
 | Compaction | 100 updates, or 60 s idle, checked every 30 s | `compactor.rs` |
 | Versions | 1 per 10 min while editing, latest 50 kept | `compactor.rs`, `doctree-db` |
 | Comment and inbox polling | 15 s on an open page, 60 s for the badge | `comments/store.ts`, `comments/Inbox.tsx` |
+| Sync batches | 500 requests per frame (server takes 1000), 5 ms window | `doctree-sync/client.ts`, `sync.rs` |
+| Database re-render | at most every 100 ms while rows change | `database/useDatabase.ts` |
 
 ## 9. Tests
 
 - `cargo test --workspace`: unit tests in each crate, and end-to-end tests in
   `crates/doctree-server/tests/sync.rs` against a real PostgreSQL (skipped
   without `DATABASE_URL`). They cover sign-up, sync, guests, private pages,
-  search, publishing, AI with a fake Claude, versions, and comments with
-  mentions and the inbox.
+  search, publishing, AI with a fake Claude, versions, comments with
+  mentions and the inbox, backlinks, and sync batches. They share the
+  database with a dev server if one is running; stop it first, or its
+  compactor races the tests' own.
 - `bun run check && bun run test`: TypeScript types, and tests for the
   model, sync, the editor core and the comment anchors and mentions
   (`apps/web/src/comments/comments.test.ts`).
+- Large databases by hand: `bun apps/web/scripts/seed-big-db.ts 3000` makes
+  an account with a 3,000-row database and prints its sign-in;
+  `bun apps/web/scripts/bench-open-db.ts <email> <password> <workspace> <database>`
+  times opening every row from an empty device.

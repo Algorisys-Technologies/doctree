@@ -80,12 +80,14 @@ plus `meta: Map` (title, cover, width, font).
 **Row doc** (one per row, from day one): `cells: Map<fieldId, value>` and
 `meta: Map{icon, cover, createdAt, createdBy, updatedAt, updatedBy}`.
 - Each cell is its own key, so concurrent edits to different cells merge cleanly.
-- Large databases load lazily: the client fetches row docs in batches
-  (`POST /collab/batch`) for the rows in view, and syncs the rest in the background.
-- To filter, sort and group without loading every row doc, the server keeps a
-  derived `row_cell` table that it updates when it compacts a row doc. This is a
-  read-only cache; the row docs are the source of truth. The grid uses it for
-  large databases (later in Phase 3).
+- A database opens every row doc. Their sync requests go out together, in
+  `SyncBatch` frames of up to 500, and the server reads each batch from
+  Postgres in two queries. From an empty device, 3,000 rows show in about 3
+  seconds and the page is usable in under 5 (a debug server on a laptop).
+- Later, for databases far bigger than that: a derived `row_cell` table that
+  the server updates when it compacts a row doc, so it can filter, sort and
+  page a view without the client opening every row. A read-only cache; the
+  row docs stay the source of truth.
 - A row's page body is a separate document doc with id `uuidv5(rowId, "body")`.
 - Pages link to databases: a database page, extra view tabs and inline database
   blocks in documents are all folder pages that point at `(databaseId, viewId)`.
@@ -110,8 +112,9 @@ What is built (Phase 3, first part), in `doctree-model/src/database.ts`:
   is shown (filters, sorts and totals need every value). Above 100 rows a table
   draws only the rows in view and scrolls inside itself, and a board column
   shows 50 cards at a time ("Show more"). With 1,000 rows the first row shows in
-  about 0.3 s, down from 2 s, with a fifth of the memory. Batch loading and
-  `row_cell` wait until databases outgrow that.
+  about 0.3 s, down from 2 s, with a fifth of the memory. An open database
+  draws again at most every 100 ms while its rows change, so a first sync of
+  thousands of rows is one burst of work, not one per row.
 - A row opens as a page in a side sheet: its title, every field as a property,
   and a body of blocks in a document doc whose id is `uuidv5("body", rowId)`,
   so every device finds the same body without asking.
@@ -199,7 +202,11 @@ One protocol, with no Redis dependency. Schema:
   doc. The server answers with what the client is missing (`Update`) and then its own
   state vector (`SyncRequest`). The client answers that with what the server is
   missing. This one exchange covers first load, reconnects, offline edits and
-  new devices, so v1 needs no replay log keyed by `seq`.
+  new devices, so v1 needs no replay log keyed by `seq`. Requests made within
+  5 ms of each other go out as one `SyncBatch` (at most 500 per frame), which
+  the server answers request by request. The client sends nothing back when
+  all it has for the server is deletions the server just sent it (Yjs puts the
+  whole delete set in every update).
 - **Live updates.** Each client `Update` is validated, appended to Postgres,
   acknowledged (`Ack{oid, seq}`) and relayed to the other sockets attached to the
   doc. `seq` is the workspace-wide position from `collab_update`. `Awareness`
@@ -535,9 +542,8 @@ A new link shows there once the server has indexed the page (a minute or two).
 3. **Databases.** Done: the grid (zen-ui DataTable), the basic field types and
    their cell editors, sorts and filters, several views, row pages, boards, calendars, inline databases, grouped grids, created and edited
    times, people, checklists, relations, rollups, formulas and media. Big
-   grids and boards draw only what is in view. To do: loading rows from the
-   server in batches (and the `row_cell` cache) once databases outgrow
-   opening every row doc.
+   grids and boards draw only what is in view, and rows sync in batches.
+   Later, if databases outgrow opening every row doc: the `row_cell` cache.
 4. **Mobile + polish.** Done: quick find (Ctrl/Cmd+P or Ctrl/Cmd+K) over page
    titles and where they are, and full-text search; Markdown export and import;
    publishing pages to the web; duplicating pages, and templates; a layout for

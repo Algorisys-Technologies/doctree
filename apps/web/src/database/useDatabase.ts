@@ -2,6 +2,9 @@ import { CollabKind, Database, Row, type CellContext } from "@doctree/model";
 import { createEffect, createSignal, getOwner, on, onCleanup, runWithOwner, type Accessor } from "solid-js";
 import { personName, type PageHandle, type Workspace } from "../workspace";
 
+/** Least time (ms) between two re-renders of an open database. */
+const BUMP_EVERY = 100;
+
 export interface OpenDatabase {
   db: Database;
   /** The database doc is loaded (its rows load as they come). */
@@ -26,15 +29,20 @@ export function useDatabase(ws: Workspace, databaseId: string, opts: { related?:
   const handle = ws.openCollab(databaseId, CollabKind.Database);
   const db = new Database(handle.doc);
   const [version, setVersion] = createSignal(0);
-  // Many rows can change in one tick (a paste, a sync): re-render once.
-  let queued = false;
+  // Rows change in bursts (a paste; a first sync, which brings every row's
+  // doc as its own message). Re-render at most every BUMP_EVERY ms: once at
+  // once for a lone edit, and once more when the burst is over. Each render
+  // reads every row, so one per row would take minutes for thousands of rows.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let last = -Infinity;
   const bump = () => {
-    if (queued) return;
-    queued = true;
-    queueMicrotask(() => {
-      queued = false;
+    if (timer !== undefined) return;
+    const wait = Math.max(0, last + BUMP_EVERY - performance.now());
+    timer = setTimeout(() => {
+      timer = undefined;
+      last = performance.now();
       setVersion((v) => v + 1);
-    });
+    }, wait);
   };
 
   const rows = new Map<string, { handle: PageHandle; row: Row }>();
@@ -84,6 +92,7 @@ export function useDatabase(ws: Workspace, databaseId: string, opts: { related?:
 
   onCleanup(() => {
     closed = true;
+    clearTimeout(timer);
     handle.doc.off("update", onDatabase);
     for (const r of rows.values()) {
       r.handle.doc.off("update", bump);

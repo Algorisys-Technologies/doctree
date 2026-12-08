@@ -14,6 +14,8 @@ class FakeServer {
   online = true;
   seq = 0;
   validToken = "good";
+  /** Frame types received, in order. */
+  received: string[] = [];
 
   doc(oid: string) {
     let d = this.docs.get(oid);
@@ -33,6 +35,11 @@ class FakeServer {
         s.authed = true;
         this.frame(s, { type: "notice", level: 0, code: "ready", message: "" });
       } else s.serverClose(4401);
+      return;
+    }
+    this.received.push(f.type);
+    if (f.type === "syncBatch") {
+      for (const r of f.requests) this.receive(s, { type: "syncRequest", ...r });
       return;
     }
     if (!("oid" in f)) return;
@@ -241,5 +248,21 @@ describe("SyncClient", () => {
     await until(() => c.c.status === "online");
     expect(c.statuses).not.toContain("unauthorized");
     c.c.close();
+  });
+
+  test("docs attached together sync in one batch, edits made at once included", async () => {
+    server = new FakeServer();
+    for (let i = 0; i < 3; i++) server.doc(`00000000-0000-4000-8000-00000000000${i}`).getMap("m").set("from", "server");
+    const { c } = client();
+    await until(() => c.status === "online");
+    const docs = [0, 1, 2].map(() => new Y.Doc());
+    const handles = docs.map((d, i) => c.attach(`00000000-0000-4000-8000-00000000000${i}`, 5, d));
+    docs[0]!.getMap("m").set("local", "edit"); // before the batch goes out
+    await Promise.all(handles.map((h) => h.synced));
+    await until(() => server.doc("00000000-0000-4000-8000-000000000000").getMap("m").get("local") === "edit");
+    expect(server.received.filter((t) => t === "syncBatch").length).toBe(1);
+    expect(server.received.filter((t) => t === "syncRequest").length).toBe(3); // the batch's, unpacked
+    expect(docs.map((d) => d.getMap("m").get("from"))).toEqual(["server", "server", "server"]);
+    c.close();
   });
 });

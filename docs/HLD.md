@@ -217,8 +217,9 @@ flowchart LR
 - **Polling for comments.** Open pages check for new comments every 15 seconds
   and the inbox badge every minute. A later step can push these over the
   existing socket.
-- **Large databases** still open every row doc. The server-side `row_cell`
-  cache and batched loading are planned.
+- **Large databases** open every row doc, in batches: about 3 seconds for
+  3,000 rows on a new device. Far bigger databases will need the server-side
+  `row_cell` cache, so views can be filtered and paged on the server.
 - **Backlinks lag a little.** They are read by the indexer, so a new link
   shows on the other page once the page is quiet and indexed (about one to
   two minutes).

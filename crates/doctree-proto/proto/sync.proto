@@ -12,6 +12,7 @@ message Envelope {
     Hello hello = 6;
     Ack ack = 7;
     Detach detach = 8;
+    SyncBatch sync_batch = 9;
   }
 }
 
@@ -52,6 +53,13 @@ message SyncRequest {
   bytes oid = 1;            // 16-byte UUID
   CollabKind kind = 2;
   bytes state_vector = 3;
+}
+
+// Client to server: several SyncRequests at once (opening a database's rows,
+// or every doc again after reconnecting). The server answers each as if it had
+// come alone, and reads the docs together. At most 1000 requests.
+message SyncBatch {
+  repeated SyncRequest requests = 1;
 }
 
 // A Yjs update (v1 encoding). `seq` is set by the server: the workspace-wide,

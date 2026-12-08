@@ -35,6 +35,8 @@ use crate::hub::Event;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(25);
 const MAX_FRAME: usize = 16 << 20;
+/// Most SyncRequests in one SyncBatch.
+const MAX_BATCH: usize = 1000;
 /// How often a guest connection may recheck what it can see.
 const GUEST_RECHECK: Duration = Duration::from_secs(1);
 
@@ -234,6 +236,7 @@ impl Conn<'_> {
     async fn handle(&mut self, body: Body) -> Vec<Message> {
         let result = match body {
             Body::SyncRequest(req) => self.attach(req).await,
+            Body::SyncBatch(batch) => return self.attach_many(batch.requests).await,
             Body::Update(update) => self.update(update).await,
             Body::Awareness(awareness) => self.awareness(awareness),
             Body::Detach(detach) => {
@@ -355,6 +358,147 @@ impl Conn<'_> {
                 state_vector: our_sv,
             })),
         ])
+    }
+
+    /// Several SyncRequests, answered as `attach` answers each, with the docs
+    /// read from the database together. Docs that need more than reading
+    /// (new ones, folders) go through `attach` one at a time.
+    async fn attach_many(&mut self, requests: Vec<SyncRequest>) -> Vec<Message> {
+        if requests.len() > MAX_BATCH {
+            return vec![notice(
+                Level::Error,
+                "batch_too_large",
+                &format!("Send at most {MAX_BATCH} requests in a batch."),
+            )];
+        }
+        let mut out = Vec::new();
+        let error = |(code, message): (&str, String)| notice(Level::Error, code, &message);
+        // Simple ones are read together; the rest go one by one.
+        let mut simple: Vec<(Uuid, CollabKind, Vec<u8>)> = Vec::new();
+        let mut single: Vec<SyncRequest> = Vec::new();
+        for req in requests {
+            let kind = CollabKind::try_from(req.kind).unwrap_or(CollabKind::Unspecified);
+            match Uuid::from_slice(&req.oid) {
+                Ok(oid)
+                    if matches!(
+                        kind,
+                        CollabKind::Document | CollabKind::Database | CollabKind::Row
+                    ) && oid != self.workspace =>
+                {
+                    simple.push((oid, kind, req.state_vector))
+                }
+                _ => single.push(req),
+            }
+        }
+        if self.guest.is_some()
+            && simple.iter().any(|(oid, ..)| {
+                !self
+                    .guest
+                    .as_ref()
+                    .is_some_and(|g| g.pages.contains_key(&oid.to_string()))
+            })
+            && let Err(e) = self.refresh_guest().await
+        {
+            out.push(error(e));
+        }
+        let oids: Vec<Uuid> = simple.iter().map(|(oid, ..)| *oid).collect();
+        let mut docs = match self.state.db() {
+            Ok(db) => match doctree_db::docs_for_sync(db, &oids).await {
+                Ok(docs) => docs,
+                Err(e) => {
+                    out.push(error(internal(e)));
+                    return out;
+                }
+            },
+            Err(_) => {
+                out.push(error(("no_database", String::new())));
+                return out;
+            }
+        };
+        let mut ready = Vec::new();
+        for (oid, kind, sv) in simple {
+            let Some(doc) = docs.remove(&oid) else {
+                // New (or deleted): the full path creates it, or says why not.
+                single.push(SyncRequest {
+                    oid: oid.as_bytes().to_vec(),
+                    kind: kind as i32,
+                    state_vector: sv,
+                });
+                continue;
+            };
+            if let Some(g) = &self.guest
+                && !g.pages.contains_key(&oid.to_string())
+            {
+                out.push(error((
+                    "forbidden",
+                    "This page is not shared with you.".into(),
+                )));
+                continue;
+            }
+            if doc.head.workspace_id != self.workspace {
+                out.push(error((
+                    "forbidden",
+                    "This doc belongs to another workspace.".into(),
+                )));
+                continue;
+            }
+            if !crate::private::may_open(doc.head.owner_id, self.user) {
+                out.push(error(("forbidden", "This page is private.".into())));
+                continue;
+            }
+            ready.push((oid, kind, sv, doc));
+        }
+        let replies = tokio::task::spawn_blocking(move || {
+            ready
+                .into_iter()
+                .map(|(oid, kind, sv, doc)| {
+                    let seq = doc
+                        .updates
+                        .last()
+                        .map_or(doc.head.compacted_seq, |(seq, _)| {
+                            *seq.max(&doc.head.compacted_seq)
+                        });
+                    let logs: Vec<Vec<u8>> = doc.updates.into_iter().map(|(_, u)| u).collect();
+                    let reply = doctree_collab::sync_reply(&doc.head.state, &logs, &sv);
+                    (oid, kind, seq, reply)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        let replies = match replies {
+            Ok(r) => r,
+            Err(e) => {
+                out.push(error(internal(e)));
+                return out;
+            }
+        };
+        for (oid, kind, seq, reply) in replies {
+            match reply {
+                Ok((missing, our_sv)) => {
+                    self.attached.insert(oid, kind);
+                    let oid_bytes = oid.as_bytes().to_vec();
+                    out.push(frame(Body::Update(Update {
+                        oid: oid_bytes.clone(),
+                        kind: kind as i32,
+                        seq: seq as u64,
+                        update: missing,
+                    })));
+                    out.push(frame(Body::SyncRequest(SyncRequest {
+                        oid: oid_bytes,
+                        kind: kind as i32,
+                        state_vector: our_sv,
+                    })));
+                }
+                Err(e) => out.push(error(("bad_state_vector", e.to_string()))),
+            }
+        }
+        for req in single {
+            out.extend(match self.attach(req).await {
+                Ok(frames) => frames,
+                Err(e) => vec![error(e)],
+            });
+        }
+        out
     }
 
     async fn update(&mut self, update: Update) -> Result<Vec<Message>, (&'static str, String)> {

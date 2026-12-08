@@ -595,23 +595,42 @@ pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<Collab
 }
 
 /// Make sure a doc row exists (empty state). Returns the workspace it belongs to.
+///
+/// Reads first: opening a doc that exists must not write (an upsert would lock
+/// the row, and wait for a compaction holding it).
 pub async fn ensure_collab(
     pool: &PgPool,
     oid: Uuid,
     workspace: Uuid,
     kind: &str,
 ) -> sqlx::Result<Uuid> {
-    let row: (Uuid,) = sqlx::query_as(
+    let found: Option<Uuid> = sqlx::query_scalar("SELECT workspace_id FROM collab WHERE oid = $1")
+        .bind(oid)
+        .fetch_optional(pool)
+        .await?;
+    if let Some(ws) = found {
+        return Ok(ws);
+    }
+    let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO collab (oid, workspace_id, kind, state, state_vector) VALUES ($1, $2, $3::collab_kind, '', '')
-         ON CONFLICT (oid) DO UPDATE SET oid = EXCLUDED.oid
+         ON CONFLICT (oid) DO NOTHING
          RETURNING workspace_id",
     )
     .bind(oid)
     .bind(workspace)
     .bind(kind)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(row.0)
+    match inserted {
+        Some(ws) => Ok(ws),
+        // Someone else created it in between.
+        None => {
+            sqlx::query_scalar("SELECT workspace_id FROM collab WHERE oid = $1")
+                .bind(oid)
+                .fetch_one(pool)
+                .await
+        }
+    }
 }
 
 /// Updates appended after the compacted state, oldest first.
@@ -663,6 +682,67 @@ pub async fn docs_for_reading(
             (oid, state, u)
         })
         .collect())
+}
+
+/// A doc read for syncing: its head and its pending updates (with their `seq`).
+pub struct SyncDoc {
+    pub head: CollabHead,
+    pub updates: Vec<(i64, Vec<u8>)>,
+}
+
+/// Several existing docs at once, for syncing them. Docs that do not exist or
+/// are deleted are left out. Updates are read first, as for `pending_updates`.
+pub async fn docs_for_sync(
+    pool: &PgPool,
+    oids: &[Uuid],
+) -> sqlx::Result<std::collections::HashMap<Uuid, SyncDoc>> {
+    let updates: Vec<(Uuid, i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT oid, seq, update FROM collab_update WHERE oid = ANY($1) ORDER BY oid, seq",
+    )
+    .bind(oids)
+    .fetch_all(pool)
+    .await?;
+    #[derive(sqlx::FromRow)]
+    struct HeadRow {
+        oid: Uuid,
+        workspace_id: Uuid,
+        kind: String,
+        owner_id: Option<Uuid>,
+        state: Vec<u8>,
+        compacted_seq: i64,
+    }
+    let heads: Vec<HeadRow> = sqlx::query_as(
+        "SELECT oid, workspace_id, kind::text AS kind, owner_id, state, compacted_seq FROM collab
+         WHERE oid = ANY($1) AND deleted_at IS NULL",
+    )
+    .bind(oids)
+    .fetch_all(pool)
+    .await?;
+    let mut docs: std::collections::HashMap<Uuid, SyncDoc> = heads
+        .into_iter()
+        .map(|h| {
+            let head = CollabHead {
+                workspace_id: h.workspace_id,
+                kind: h.kind,
+                owner_id: h.owner_id,
+                state: h.state,
+                compacted_seq: h.compacted_seq,
+            };
+            (
+                h.oid,
+                SyncDoc {
+                    head,
+                    updates: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    for (oid, seq, u) in updates {
+        if let Some(d) = docs.get_mut(&oid) {
+            d.updates.push((seq, u));
+        }
+    }
+    Ok(docs)
 }
 
 /// Append one update; returns its workspace-wide sequence number.
