@@ -112,14 +112,8 @@ pub async fn write(
     Path(workspace): Path<Uuid>,
     Json(req): Json<WriteRequest>,
 ) -> ApiResult<Response> {
-    let Some(ai) = state.ai.clone() else {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "ai_off",
-            "AI is not set up on this server.",
-        ));
-    };
     crate::guests::require_member(&state, workspace, user).await?;
+    let ai = crate::ai_settings::llm_for(&state, workspace).await?;
     if req.text.trim().is_empty() {
         return Err(ApiError::bad_request(
             "empty",

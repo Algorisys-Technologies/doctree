@@ -446,6 +446,18 @@ One protocol, with no Redis dependency. Schema:
   `GEMINI_API_KEY` that is set; `DOCTREE_AI_MODEL` overrides the model.
   Without a key, AI is off and the apps hide it. Guests never get it; members
   get 120 requests an hour each.
+- A workspace can bring its own key (`ai_settings.rs`). Its owner picks a
+  provider, a model (the provider's default if left empty) and a key in AI
+  settings (`GET/PUT/DELETE /api/workspaces/{id}/ai`). The key is tried with
+  a 16-token request before it is saved, so a bad key or unknown model is
+  caught at once (`ai_key`, `ai_model`), then stored encrypted
+  (`workspace_ai.key_sealed`, see `vault.rs`) and never sent back: owners see
+  its last four characters, members only which provider and model answer.
+  Every AI request of the workspace then goes to that provider on that key;
+  without settings, the server's own AI answers. Clients are cached per
+  workspace and dropped when the settings change. Workspaces can only choose
+  the provider, not its address (no requests to arbitrary hosts).
+  `DOCTREE_AI_BYOK=off` turns this off.
 - `crate::llm` hides the differences. A turn is described once (system
   prompt, messages, tools, effort, length), each provider module turns it
   into its own request and reads its own server-sent events back into text

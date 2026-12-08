@@ -1,6 +1,7 @@
 //! Doctree's HTTP and realtime server.
 
 pub mod ai;
+pub mod ai_settings;
 pub mod ask;
 pub mod auth;
 pub mod comments;
@@ -16,6 +17,7 @@ pub mod publish;
 pub mod ratelimit;
 pub mod search;
 pub mod sync;
+pub mod vault;
 pub mod versions;
 pub mod workspaces;
 
@@ -44,8 +46,10 @@ pub struct AppState {
     pub mailer: Arc<Mailer>,
     pub limits: Arc<RateLimiter>,
     pub files: Arc<dyn object_store::ObjectStore>,
-    /// Claude, when the server has an API key.
+    /// The server's own AI, when it has an API key.
     pub ai: Option<Arc<llm::Llm>>,
+    /// Workspaces' own AI keys, and how to reach each provider.
+    pub ai_setup: Arc<ai_settings::AiSetup>,
 }
 
 impl AppState {
@@ -58,7 +62,13 @@ impl AppState {
             limits: Arc::default(),
             files: files::memory_store(),
             ai: None,
+            ai_setup: Arc::default(),
         }
+    }
+
+    pub fn with_ai_setup(mut self, setup: ai_settings::AiSetup) -> Self {
+        self.ai_setup = Arc::new(setup);
+        self
     }
 
     pub fn with_ai(mut self, ai: Option<llm::Llm>) -> Self {
@@ -126,6 +136,12 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/workspaces/{id}/search", get(search::search))
         .route("/ai", get(ai::status))
         .route("/workspaces/{id}/ai/write", post(ai::write))
+        .route(
+            "/workspaces/{id}/ai",
+            get(ai_settings::get)
+                .put(ai_settings::set)
+                .delete(ai_settings::clear),
+        )
         .route("/workspaces/{id}/ai/ask", post(ask::ask))
         .route(
             "/workspaces/{id}/docs/{oid}/versions",

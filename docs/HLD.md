@@ -172,7 +172,9 @@ view a page can still comment on it.
   minutes while it changes. A restore is an ordinary edit, made after saving
   the current state.
 - **AI (Phase 6):** the server calls Claude, OpenAI or Gemini with its own
-  key, through one provider-neutral layer (`llm`). Ask your
+  key, through one provider-neutral layer (`llm`). A workspace's owner can
+  instead set the workspace's own provider and key; it is checked, stored
+  encrypted and never shown again. Ask your
   workspace runs a tool loop (search, read a page) that sees only what the
   user may see.
 

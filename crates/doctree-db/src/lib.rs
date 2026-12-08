@@ -1579,3 +1579,61 @@ pub async fn backlinks(
     .fetch_all(pool)
     .await
 }
+
+// ---- a workspace's own AI ---------------------------------------------------
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WorkspaceAi {
+    pub provider: String,
+    pub model: String,
+    pub key_sealed: Vec<u8>,
+    pub key_hint: String,
+    /// Changes with every save: tells a cached client from a stale one.
+    pub version: i64,
+}
+
+pub async fn workspace_ai(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Option<WorkspaceAi>> {
+    sqlx::query_as(
+        "SELECT provider, model, key_sealed, key_hint,
+                (extract(epoch FROM updated_at) * 1000000)::bigint AS version
+         FROM workspace_ai WHERE workspace_id = $1",
+    )
+    .bind(workspace)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn set_workspace_ai(
+    pool: &PgPool,
+    workspace: Uuid,
+    provider: &str,
+    model: &str,
+    key_sealed: &[u8],
+    key_hint: &str,
+    by: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO workspace_ai (workspace_id, provider, model, key_sealed, key_hint, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (workspace_id) DO UPDATE SET
+           provider = $2, model = $3, key_sealed = $4, key_hint = $5, updated_by = $6,
+           updated_at = greatest(now(), workspace_ai.updated_at + interval '1 microsecond')",
+    )
+    .bind(workspace)
+    .bind(provider)
+    .bind(model)
+    .bind(key_sealed)
+    .bind(key_hint)
+    .bind(by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn clear_workspace_ai(pool: &PgPool, workspace: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM workspace_ai WHERE workspace_id = $1")
+        .bind(workspace)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

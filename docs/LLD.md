@@ -55,6 +55,7 @@ flowchart LR
 | `mail.rs` | Email | `Mailer::{from_env, memory, link, send}`: SMTP, log, or an in-memory outbox for tests |
 | `ratelimit.rs` | Sliding-window limits | `RateLimiter::allow(key, max, window)` |
 | `ai.rs`, `ask.rs` | AI (Phase 6) | Writer actions, and Ask your workspace with its tool loop |
+| `ai_settings.rs`, `vault.rs` | Bring your own key | A workspace's provider, model and sealed key; `llm_for` picks the workspace's AI or the server's |
 | `llm/` | AI providers | One turn type for all providers; `anthropic.rs`, `openai.rs`, `gemini.rs` build requests and read events; `sse.rs` splits event streams |
 | `error.rs` | Errors | `ApiError { status, code, message }`, JSON body `{error, message}` |
 
@@ -326,6 +327,7 @@ sequenceDiagram
 | Uploads | 300 per person per hour, 20 MB each, 5 GB per workspace | `files.rs` |
 | Comments | 300 per person per hour, 10,000 characters, 20 mentions | `comments.rs` |
 | AI requests | 120 per member per hour | `ai.rs` |
+| AI key checks (saving AI settings) | 20 per owner per hour | `ai_settings.rs` |
 | Access token, refresh token | 15 min, 30 days | `auth.rs` |
 | Compaction | 100 updates, or 60 s idle, checked every 30 s | `compactor.rs` |
 | Versions | 1 per 10 min while editing, latest 50 kept | `compactor.rs`, `doctree-db` |

@@ -22,6 +22,7 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
+    let jwt_secret = std::env::var("DOCTREE_JWT_SECRET").ok();
     let keys = match std::env::var("DOCTREE_JWT_SECRET") {
         Ok(secret) if secret.len() >= 32 => Keys::from_secret(secret.as_bytes())?,
         Ok(_) => anyhow::bail!("DOCTREE_JWT_SECRET must be at least 32 characters"),
@@ -40,6 +41,18 @@ async fn main() -> anyhow::Result<()> {
     let mailer = doctree_server::mail::Mailer::from_env()?;
     let files = doctree_server::files::store_from_env()?;
     let ai = doctree_server::llm::Llm::from_env()?;
+    // Workspaces' own AI keys are sealed with this secret.
+    let vault_secret = std::env::var("DOCTREE_SECRET_KEY")
+        .ok()
+        .filter(|s| s.len() >= 32)
+        .or(jwt_secret.filter(|s| s.len() >= 32));
+    if vault_secret.is_none() {
+        tracing::warn!(
+            "neither DOCTREE_SECRET_KEY nor DOCTREE_JWT_SECRET is set: workspaces' AI keys will not survive a restart"
+        );
+    }
+    let ai_setup =
+        doctree_server::ai_settings::AiSetup::from_env(vault_secret.as_deref().map(str::as_bytes));
     match &ai {
         Some(ai) => tracing::info!("AI on: {} {}", ai.provider.as_str(), ai.model),
         None => tracing::info!("AI off (set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY)"),
@@ -47,7 +60,8 @@ async fn main() -> anyhow::Result<()> {
     let app = doctree_server::router(
         doctree_server::AppState::new(db, keys, mailer)
             .with_files(files)
-            .with_ai(ai),
+            .with_ai(ai)
+            .with_ai_setup(ai_setup),
         web_dir,
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;

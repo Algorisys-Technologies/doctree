@@ -77,14 +77,19 @@ export interface AiWriteRequest {
   instruction?: string;
 }
 
-/** Whether a server offers AI (it has an API key for Claude). */
-export async function aiEnabled(server: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${server}/api/ai`);
-    return res.ok && ((await res.json()) as { enabled?: boolean }).enabled === true;
-  } catch {
-    return false;
-  }
+export type AiProvider = "anthropic" | "openai" | "gemini";
+
+/** Which AI answers in a workspace: its own key, the server's, or none. */
+export interface AiSettings {
+  enabled: boolean;
+  source: "workspace" | "server" | null;
+  provider: AiProvider | null;
+  model: string | null;
+  /** The saved key's last four characters (owners only). */
+  keyHint?: string;
+  canManage: boolean;
+  server: { provider: AiProvider; model: string } | null;
+  providers: Array<{ id: AiProvider; defaultModel: string }>;
 }
 
 /**
@@ -490,6 +495,19 @@ export class Session {
   }
 
   /** Mark inbox entries read: these ids, a thread's, or (with neither) all. */
+  aiSettings(workspaceId: string) {
+    return this.authed<AiSettings>(`/api/workspaces/${workspaceId}/ai`);
+  }
+
+  /** Use a provider, model and key; an empty key keeps the saved one. The server checks the key first. */
+  setAiSettings(workspaceId: string, change: { provider: AiProvider; model: string; key: string }) {
+    return this.authed<AiSettings>(`/api/workspaces/${workspaceId}/ai`, { method: "PUT", body: JSON.stringify(change) });
+  }
+
+  clearAiSettings(workspaceId: string) {
+    return this.authed<AiSettings>(`/api/workspaces/${workspaceId}/ai`, { method: "DELETE" });
+  }
+
   markRead(workspaceId: string, which: { ids?: number[]; thread?: string } = {}) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/inbox/read`, { method: "POST", body: JSON.stringify(which) });
   }

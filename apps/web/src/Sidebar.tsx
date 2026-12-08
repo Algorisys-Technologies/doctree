@@ -26,6 +26,7 @@ import { setInboxOpen, useUnread } from "./comments/Inbox";
 import { importMarkdown } from "./markdown";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
+import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
@@ -107,6 +108,8 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
+  const [aiSettings, setAiSettings] = createSignal(false);
+  const isOwner = () => props.ws.role === "owner";
   const [profile, setProfile] = createSignal(false);
   // The space a template is being picked for.
   const [templateFor, setTemplateFor] = createSignal<string | null>(null);
@@ -349,6 +352,18 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
                   <Icon name="users" size={16} /> Share
                 </button>
+              </Show>
+              <Show when={isOwner()}>
+                <button type="button" class="dt-footer-btn" onClick={() => setAiSettings(true)}>
+                  <Icon name="star" size={16} /> AI settings
+                </button>
+                <AiSettingsDialog
+                  session={props.ws.session}
+                  workspaceId={props.ws.id}
+                  open={aiSettings()}
+                  onOpenChange={setAiSettings}
+                  onChanged={() => props.ws.refreshAi?.()}
+                />
               </Show>
               <div class="dt-account">
                 <button

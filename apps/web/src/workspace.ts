@@ -5,7 +5,7 @@ import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { FileHandler } from "@doctree/block-editor-core";
-import { aiEnabled, colorFor, type Session, type SharedPage } from "./api";
+import { colorFor, type Session, type SharedPage } from "./api";
 import { fileHandler } from "./files";
 import { fillWelcome } from "./seed";
 
@@ -44,8 +44,10 @@ export interface Workspace {
   deleteDocs(oids: string[]): Promise<void>;
   /** Uploads and stored images for the editor. */
   files: FileHandler;
-  /** Whether writing with AI is offered: the server has it, and we are not a guest. */
+  /** Whether writing with AI is offered: the workspace or the server has it, and we are not a guest. */
   ai: Accessor<boolean>;
+  /** Ask the server again (after the AI settings changed). */
+  refreshAi?(): void;
   /** The people of the workspace, for person fields (yourself at least). */
   people: Accessor<Person[]>;
   /** Re-announce our name and colour to people on the pages we have open. */
@@ -236,7 +238,14 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   const withSelf = (list: Person[]) => [self(), ...list.filter((p) => p.id !== user.id)];
   const [people, setPeople] = createSignal<Person[]>(withSelf(cachedPeople()));
   const [ai, setAi] = createSignal(false);
-  if (role !== "guest") void aiEnabled(session.server).then(setAi);
+  const refreshAi = () => {
+    if (role === "guest") return;
+    session.aiSettings(workspaceId).then(
+      (s) => setAi(s.enabled),
+      () => {}, // offline: keep what we knew
+    );
+  };
+  refreshAi();
   const refreshPeople = async () => {
     if (role === "guest") return;
     try {
@@ -645,6 +654,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       };
     },
     ai,
+    refreshAi,
     files: fileHandler(workspaceId, {
       upload: (file) => session.uploadFile(workspaceId, file),
       download: (id) => session.downloadFile(workspaceId, id),

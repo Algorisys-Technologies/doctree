@@ -45,6 +45,7 @@ erDiagram
     app_user |o--o{ notification : "caused by"
     collab ||--o{ page_link : "links from"
     workspace ||--o{ page_link : "has"
+    workspace ||--o| workspace_ai : "uses its own AI by"
 
     app_user {
         uuid id PK
@@ -171,6 +172,15 @@ erDiagram
         uuid workspace_id FK
         uuid to_page PK "the page linked to"
     }
+    workspace_ai {
+        uuid workspace_id PK, FK
+        text provider "anthropic, openai or gemini"
+        text model
+        bytea key_sealed "the API key, encrypted"
+        text key_hint "its last four characters"
+        uuid updated_by FK
+        timestamptz updated_at
+    }
     notification {
         bigserial id PK
         uuid user_id FK
@@ -196,6 +206,7 @@ erDiagram
 | `collab_update` | the sync socket | Append-only until the compactor folds it into `collab.state`. The compactor deletes exactly the rows it merged. |
 | `collab_version` | the compactor, `POST …/versions` | At most one every 10 minutes while a page changes. The latest 50 are kept per page. |
 | `collab_text` | the compactor's index pass | The plain text of pages, for full-text search. |
+| `workspace_ai` | the owner, in AI settings | A workspace's own AI provider, model and key. The key is sealed with XChaCha20-Poly1305 under a key derived from `DOCTREE_SECRET_KEY` (else `DOCTREE_JWT_SECRET`), bound to the workspace id. No row: the server's AI. |
 | `page_link` | the compactor's index pass | A page's links to other pages (its `mention` nodes). `to_page` has no foreign key: a link may name a page that was deleted. |
 | `published_page` | publish | The slug is random. Readers use it without an account. |
 | `file_object` | uploads | The bytes are in the object store (a local folder or S3). |

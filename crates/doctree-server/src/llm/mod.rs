@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::error::ApiError;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Anthropic,
@@ -254,7 +254,7 @@ impl Llm {
                 self.provider.as_str(),
                 body.chars().take(500).collect::<String>()
             );
-            return Err(refused_by_provider(status));
+            return Err(refused_by_provider(status, &body));
         }
         Ok(Reply {
             bytes: upstream.bytes_stream().boxed(),
@@ -332,8 +332,10 @@ fn unreachable_ai() -> ApiError {
 }
 
 /// What to tell the app when the provider turns a request down.
-fn refused_by_provider(status: StatusCode) -> ApiError {
-    match status.as_u16() {
+fn refused_by_provider(status: StatusCode, body: &str) -> ApiError {
+    // Gemini answers a bad key with 400 and this reason.
+    let bad_key = status == StatusCode::BAD_REQUEST && body.contains("API_KEY_INVALID");
+    match if bad_key { 401 } else { status.as_u16() } {
         429 | 503 | 529 => ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "ai_busy",
@@ -362,6 +364,29 @@ fn parse_input(json: &str) -> Value {
         .ok()
         .filter(Value::is_object)
         .unwrap_or_else(|| serde_json::json!({ "__invalid": json }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_refusals_get_their_own_messages() {
+        let code = |status: u16, body: &str| {
+            refused_by_provider(StatusCode::from_u16(status).unwrap(), body).code
+        };
+        assert_eq!(code(401, ""), "ai_key");
+        assert_eq!(
+            code(
+                400,
+                r#"{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}"#
+            ),
+            "ai_key"
+        );
+        assert_eq!(code(404, ""), "ai_model");
+        assert_eq!(code(529, ""), "ai_busy");
+        assert_eq!(code(400, "{}"), "ai_unreachable");
+    }
 }
 
 #[cfg(test)]

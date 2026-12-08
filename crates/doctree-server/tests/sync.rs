@@ -38,13 +38,22 @@ async fn start() -> Option<Server> {
 }
 
 async fn start_with(ai: Option<doctree_server::llm::Llm>) -> Option<Server> {
+    start_with_setup(ai, doctree_server::ai_settings::AiSetup::default()).await
+}
+
+async fn start_with_setup(
+    ai: Option<doctree_server::llm::Llm>,
+    setup: doctree_server::ai_settings::AiSetup,
+) -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = doctree_db::connect_and_migrate(&url)
         .await
         .expect("database");
     let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
     let app = router(
-        AppState::new(Some(db.clone()), Keys::random(), mailer).with_ai(ai),
+        AppState::new(Some(db.clone()), Keys::random(), mailer)
+            .with_ai(ai)
+            .with_ai_setup(setup),
         None,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3276,4 +3285,194 @@ async fn ask_runs_tool_rounds_with_openai_and_gemini() {
             }
         }
     }
+}
+
+/// A fake OpenAI that takes only `good-key-1234`, and answers "Hello." to anything.
+async fn fake_openai() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+) {
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move |headers: HeaderMap, body: String| {
+            let log = log.clone();
+            async move {
+                let auth = headers["authorization"].to_str().unwrap().to_owned();
+                let body: Value = serde_json::from_str(&body).unwrap();
+                log.lock().unwrap().push((auth.clone(), body.clone()));
+                if auth != "Bearer good-key-1234" {
+                    return (StatusCode::UNAUTHORIZED, "{}".to_owned()).into_response();
+                }
+                if body["model"] == "no-such-model" {
+                    return (StatusCode::NOT_FOUND, "{}".to_owned()).into_response();
+                }
+                let sse = format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type": "response.output_text.delta", "delta": "Hello."}),
+                    json!({"type": "response.completed", "response": {"output": []}})
+                );
+                ([("content-type", "text/event-stream")], sse).into_response()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn a_workspace_can_bring_its_own_ai_key() {
+    use doctree_server::ai_settings::AiSetup;
+    use doctree_server::llm::Provider;
+    use doctree_server::vault::Vault;
+    let (url, seen) = fake_openai().await;
+    // The server itself has no AI.
+    let setup =
+        AiSetup::new(true, Vault::from_secret(b"test-secret")).with_url(Provider::OpenAi, url);
+    let Some(server) = start_with_setup(None, setup).await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let settings = format!("/api/workspaces/{workspace}/ai");
+    let write = format!("/api/workspaces/{workspace}/ai/write");
+    let fix = json!({"action": "fix", "text": "helo"});
+
+    let (status, s) = server
+        .call("GET", &settings, Some(token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(
+        (s["enabled"].as_bool(), s["canManage"].as_bool()),
+        (Some(false), Some(true))
+    );
+    let (status, _) = server.call("POST", &write, Some(token), fix.clone()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // A key the provider turns down, a model it does not know, no key at all: nothing saved.
+    let (status, e) = server
+        .call(
+            "PUT",
+            &settings,
+            Some(token),
+            json!({"provider": "openai", "key": "bad-key"}),
+        )
+        .await;
+    assert_eq!(
+        (status, e["error"].as_str()),
+        (StatusCode::BAD_GATEWAY, Some("ai_key"))
+    );
+    let (status, e) = server
+        .call(
+            "PUT",
+            &settings,
+            Some(token),
+            json!({"provider": "openai", "key": "good-key-1234", "model": "no-such-model"}),
+        )
+        .await;
+    assert_eq!(
+        (status, e["error"].as_str()),
+        (StatusCode::BAD_GATEWAY, Some("ai_model"))
+    );
+    let (status, _) = server
+        .call("PUT", &settings, Some(token), json!({"provider": "openai"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Members may not change it.
+    let (status, _) = server
+        .call(
+            "PUT",
+            &settings,
+            Some(member_token),
+            json!({"provider": "openai", "key": "good-key-1234"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, s) = server
+        .call(
+            "PUT",
+            &settings,
+            Some(token),
+            json!({"provider": "openai", "key": " good-key-1234 "}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{s}");
+    assert_eq!(s["source"], "workspace");
+    assert_eq!(s["model"], Provider::OpenAi.default_model());
+    assert_eq!(s["keyHint"], "1234");
+    assert!(
+        s.to_string().find("good-key").is_none(),
+        "the key never comes back"
+    );
+
+    // Stored sealed, not as text.
+    let saved = doctree_db::workspace_ai(&server.db, Uuid::parse_str(workspace).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!saved.key_sealed.windows(8).any(|w| w == b"good-key"));
+
+    // Members use it, and see which AI answers but not the key.
+    let (status, s) = server
+        .call("GET", &settings, Some(member_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (s["enabled"].as_bool(), s["canManage"].as_bool()),
+        (Some(true), Some(false))
+    );
+    assert!(s.get("keyHint").is_none());
+    let req = Request::builder()
+        .method("POST")
+        .uri(&write)
+        .header("authorization", format!("Bearer {member_token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(fix.to_string()))
+        .unwrap();
+    let res = server.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&text[..], b"Hello.");
+    assert_eq!(
+        seen.lock().unwrap().last().unwrap().0,
+        "Bearer good-key-1234"
+    );
+
+    // Another model, keeping the saved key.
+    let (status, s) = server
+        .call(
+            "PUT",
+            &settings,
+            Some(token),
+            json!({"provider": "openai", "model": "gpt-6-luna"}),
+        )
+        .await;
+    assert_eq!(
+        (status, s["model"].as_str()),
+        (StatusCode::OK, Some("gpt-6-luna"))
+    );
+    // A new provider needs its own key.
+    let (status, _) = server
+        .call("PUT", &settings, Some(token), json!({"provider": "gemini"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, s) = server
+        .call("DELETE", &settings, Some(token), Value::Null)
+        .await;
+    assert_eq!(
+        (status, s["enabled"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+    let (status, _) = server.call("POST", &write, Some(token), fix).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
