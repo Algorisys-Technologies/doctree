@@ -258,3 +258,45 @@
 .zbe-table-menu button.zbe-danger { color: var(--zen-color-destructive, #dc2626); }
 .ProseMirror[contenteditable="false"] :is(.zbe-table-side, .zbe-table-add-row) { display: none; }
 @media (hover: none) { .zbe-table-add, .zbe-table-menu-btn { opacity: 1; } }
+
+/* Math: block and inline equations; the TeX field opens in place. */
+.zbe-math { display: block; margin-top: 4px; margin-bottom: 4px; cursor: pointer; }
+.zbe-math .zbe-math-preview { display: block; text-align: center; padding: 8px 4px; border-radius: 4px; overflow-x: auto; }
+.zbe-math:hover .zbe-math-preview { background: var(--zbe-soft); }
+.zbe-math-inline { position: relative; cursor: pointer; border-radius: 3px; padding: 0 1px; }
+.zbe-math-inline:hover { background: var(--zbe-soft); }
+.zbe-math-raw, .zbe-math-error { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.zbe-math-error { color: var(--zen-color-destructive, #dc2626); }
+.zbe-math-empty { color: var(--zbe-muted); font-size: 0.9em; }
+.zbe-math.ProseMirror-selectednode .zbe-math-preview,
+.zbe-math-inline.ProseMirror-selectednode { outline: 2px solid var(--zbe-accent); outline-offset: 1px; }
+.zbe-math-edit { display: block; margin-top: 4px; }
+.zbe-math-field {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875rem;
+  padding: 6px 8px;
+  border: 1px solid var(--zbe-border);
+  border-radius: 6px;
+  background: var(--zen-color-background, #fff);
+  color: var(--zbe-fg);
+  resize: vertical;
+  outline: none;
+}
+.zbe-math-field:focus { border-color: var(--zbe-accent); }
+.zbe-math-inline .zbe-math-edit {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  margin: 0;
+  min-width: 16rem;
+  padding: 4px;
+  background: var(--zen-color-background, #fff);
+  border: 1px solid var(--zbe-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+}
+.ProseMirror[contenteditable="false"] :is(.zbe-math, .zbe-math-inline) { cursor: default; }
+.ProseMirror[contenteditable="false"] :is(.zbe-math:hover .zbe-math-preview, .zbe-math-inline:hover) { background: none; }

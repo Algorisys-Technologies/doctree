@@ -18,6 +18,7 @@ import { commentsPlugin, refreshComments } from "./comments/plugin";
 import { createCommentStore, threadAnchor } from "./comments/store";
 import { Backlinks } from "./links/Backlinks";
 import { linkBlockItem, pageMentions } from "./links/links";
+import { renderMath } from "./math";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -166,6 +167,7 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
               files={props.ws.files}
               embeds={databaseEmbeds(props.ws)}
+              math={renderMath}
               items={[...documentBlockItems(props.ws, props.pageId), linkBlockItem(), ...aiBlockItems(props.ws)]}
               mentions={pageMentions(props.ws, props.pageId)}
               plugins={marks ? [marks] : undefined}

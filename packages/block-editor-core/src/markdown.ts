@@ -81,6 +81,11 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
       case "table":
         md = tableMarkdown(block, opts);
         break;
+      case "math": {
+        const tex = String(block.attrs.tex ?? "").trim();
+        md = tex ? `$$\n${tex}\n$$` : "";
+        break;
+      }
       case "embed":
         md = opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "";
         break;
@@ -199,6 +204,14 @@ function inlineMarkdown(block: PMNode, opts: ToMarkdownOptions = {}): string {
     }
   };
   block.forEach((node) => {
+    if (node.type.name === "math_inline") {
+      const tex = String(node.attrs.tex ?? "").trim();
+      closeFrom(0);
+      s += pendingSpace;
+      pendingSpace = "";
+      if (tex) s += `$${tex}$`;
+      return;
+    }
     if (node.type.name === "mention") {
       const a = node.attrs as { kind: string; id: string; label: string };
       closeFrom(0);
@@ -322,6 +335,20 @@ function readMarkdown(markdown: string): PMNode {
       blocks.push({ type: "table", attrs: { indent, header }, rows: header ? rows : rows.slice(1).length ? rows.slice(1) : rows });
       continue;
     }
+    // A block equation: "$$ … $$" on one line, or between "$$" lines.
+    const oneLine = body.match(/^\$\$(.+)\$\$$/);
+    if (oneLine || body === "$$") {
+      flush();
+      const indent = levelOf(spaces);
+      let tex = oneLine?.[1] ?? "";
+      if (!oneLine) {
+        const lines2: string[] = [];
+        for (i++; i < lines.length && lines[i]!.trim() !== "$$"; i++) lines2.push(lines[i]!.trim());
+        tex = lines2.join("\n");
+      }
+      blocks.push({ type: "math", attrs: { indent, tex: tex.trim() } });
+      continue;
+    }
     let m: RegExpMatchArray | null;
     if ((m = body.match(/^(#{1,6})\s+(.*?)\s*#*$/))) {
       flush();
@@ -418,6 +445,14 @@ export function parseInline(src: string, marks: readonly Mark[] = []): PMNode[] 
       }
     }
     let m: RegExpMatchArray | null;
+    // Inline math, as Pandoc reads it: "$" then TeX not starting or ending with a space,
+    // then "$" not followed by a digit. So "$5 to $10" stays text.
+    if (c === "$" && !isWord(src[i - 1]) && (m = rest.match(/^\$([^\s$](?:[^$]*?[^\s$\\])?)\$(?!\d)/))) {
+      push();
+      out.push(schema.nodes.math_inline!.create({ tex: m[1] }));
+      i += m[0].length;
+      continue;
+    }
     if (c === "<" && (m = rest.match(/^<br\s*\/?>/i))) {
       text += "\n";
       i += m[0].length;

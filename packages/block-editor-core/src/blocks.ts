@@ -1,6 +1,7 @@
 import type { Command } from "prosemirror-state";
 import { insertBlockAfter, setBlockType } from "./commands";
 import { schema } from "./schema";
+import { insertMathBlock, insertMathInline } from "./math";
 import { insertTable } from "./tables";
 
 /**
@@ -39,6 +40,8 @@ export function defaultBlockItems(): BlockItem[] {
     { id: "code", group: "Basic", title: "Code", icon: "</>", keywords: ["code", "snippet", "pre"], command: setBlockType(n.code!), turnInto: true },
     { id: "divider", group: "Basic", title: "Divider", icon: "—", keywords: ["divider", "hr", "line", "separator"], command: insertBlockAfter(n.divider!) },
     { id: "table", group: "Basic", title: "Table", description: "Rows and columns of text", icon: "▦", keywords: ["table", "grid", "rows", "columns", "cells"], command: insertTable },
+    { id: "math", group: "Basic", title: "Equation", description: "A block of math in TeX", icon: "∑", keywords: ["equation", "math", "tex", "latex", "formula", "katex"], command: insertMathBlock },
+    { id: "math-inline", group: "Basic", title: "Inline equation", description: "Math inside the text", icon: "√", keywords: ["inline", "equation", "math", "tex", "latex"], command: insertMathInline },
     { id: "image", group: "Media", title: "Image", icon: "🖼", keywords: ["image", "picture", "photo", "upload", "img"], command: insertBlockAfter(n.image!) },
   ];
 }

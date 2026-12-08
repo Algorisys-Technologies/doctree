@@ -30,6 +30,7 @@ import {
   type BlockEditor as CoreEditor,
   type BlockItem,
   type EmbedRenderer,
+  type MathRenderer,
   type SlashState,
   type StorageAdapter,
   type FileHandler,
@@ -54,6 +55,8 @@ export interface BlockEditorProps {
   files?: FileHandler;
   /** Draws embed blocks; see `EmbedRenderer` in the core. */
   embeds?: EmbedRenderer;
+  /** Draws TeX for equations. Read once at mount. Without it, equations show their TeX. */
+  math?: MathRenderer;
   /**
    * More buttons for the bubble over a text selection (after the marks and
    * the link). They get the editor's view and act on its selection.
@@ -262,6 +265,7 @@ export function BlockEditor(props: BlockEditorProps) {
       plugins: [dragPlugin, ...(props.plugins ?? [])],
       files: props.files,
       embeds: props.embeds,
+      math: props.math,
       slash: {
         onKeyDown: onSlashKey,
         onChange(state, v) {

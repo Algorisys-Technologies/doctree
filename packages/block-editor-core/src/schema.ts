@@ -20,7 +20,7 @@ export const TEXT_BLOCKS = [
   "quote",
   "callout",
 ] as const;
-export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table"] as const;
+export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table", "math"] as const;
 export type BlockType = (typeof BLOCK_TYPES)[number];
 
 const baseAttrs = { id: { default: null }, indent: { default: 0 } };
@@ -262,6 +262,46 @@ nodes.table_cell = {
   isolating: true,
   parseDOM: [{ tag: "td" }, { tag: "th" }],
   toDOM: () => ["td", 0],
+};
+
+// Math, written in TeX: a block equation, and an inline one inside text.
+// Only the TeX is stored; drawing it is the app's (see math.ts).
+nodes.math = {
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  attrs: { ...baseAttrs, tex: { default: "" } },
+  parseDOM: [
+    {
+      tag: "div[data-block-type=math]",
+      getAttrs: (el: HTMLElement) => ({ indent: indentOf(el), tex: el.getAttribute("data-tex") ?? el.textContent ?? "" }),
+    },
+  ],
+  toDOM: (n) => [
+    "div",
+    {
+      class: "zbe-block zbe-math",
+      "data-block-type": "math",
+      "data-tex": n.attrs.tex,
+      "data-id": n.attrs.id ?? "",
+      "data-indent": String(n.attrs.indent),
+      style: `--zbe-indent:${n.attrs.indent}`,
+    },
+    String(n.attrs.tex),
+  ],
+  leafText: (n) => String(n.attrs.tex ?? ""),
+};
+nodes.math_inline = {
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  draggable: false,
+  attrs: { tex: { default: "" } },
+  parseDOM: [{ tag: "span[data-math]", getAttrs: (el: HTMLElement) => ({ tex: el.getAttribute("data-tex") ?? el.textContent ?? "" }) }],
+  toDOM: (n) => ["span", { class: "zbe-math-inline", "data-math": "", "data-tex": n.attrs.tex }, String(n.attrs.tex)],
+  leafText: (n) => String(n.attrs.tex ?? ""),
 };
 
 // A mention: an inline reference the app knows how to draw and open (a page,

@@ -6,6 +6,7 @@ import { CollabKind } from "@doctree/model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import { databaseEmbeds } from "./database/InlineDatabase";
 import { contentOf, type Workspace } from "./workspace";
+import { renderMath } from "./math";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
@@ -104,6 +105,7 @@ export function VersionHistory(props: { ws: Workspace; pageId: string; open: boo
                       adapter={jsonAdapter({ content: doc })}
                       files={props.ws.files}
                       embeds={databaseEmbeds(props.ws)}
+                      math={renderMath}
                       editable={false}
                     />
                   </>

@@ -13,10 +13,11 @@ import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 import { EmbedView, type EmbedMessages, type EmbedRenderer } from "./embeds";
 import { schema } from "./schema";
 import { TableView, tablePlugins, type TableMessages } from "./tables";
+import { MathView, mathKeymap, type MathMessages, type MathRenderer } from "./math";
 import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
 import { MentionView, mentionPlugin, type MentionOptions, type MentionState } from "./mentions";
 
-export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages, TableMessages {}
+export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages, TableMessages, MathMessages {}
 
 export const defaultMessages: EditorMessages = {
   empty: "Type '/' for commands",
@@ -33,6 +34,10 @@ export const defaultMessages: EditorMessages = {
   imageFailed: "This image could not be loaded.",
   imageEmpty: "No image",
   embedUnknown: "This block cannot be shown here.",
+  mathEmpty: "Add an equation",
+  mathInlineEmpty: "New equation",
+  mathError: "This TeX has a mistake",
+  mathPlaceholder: "TeX, e.g. E = mc^2",
   tableMenu: "Table options",
   tableAddRow: "Add a row",
   tableAddColumn: "Add a column",
@@ -58,6 +63,8 @@ export interface BlockEditorOptions {
   files?: FileHandler;
   /** Draws embed blocks (inline databases and the like). Without it, embeds show a placeholder. */
   embeds?: EmbedRenderer;
+  /** Draws TeX for equations (KaTeX, say). Without it, equations show their TeX. */
+  math?: MathRenderer;
   /** Inline mentions (pages, people…): search, drawing and opening are the app's. */
   mentions?: MentionOptions;
   /** For a binding: draws the mention picker and handles its keys. */
@@ -92,6 +99,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     ...(opts.files ? [filesPlugin(opts.files, messages)] : []),
     blockInputRules(),
     ...tablePlugins(),
+    mathKeymap(),
     ...blockKeymap(adapter.undo, adapter.redo),
     ...adapter.plugins(schema),
     idsPlugin({ generate: opts.generateId, skip: adapter.isRemote?.bind(adapter) }),
@@ -109,6 +117,8 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
       ...blockNodeViews(messages),
       image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
       table: (node, view, getPos) => new TableView(node, view, getPos, messages),
+      math: (node, view, getPos) => new MathView(node, view, getPos, opts.math, messages),
+      math_inline: (node, view, getPos) => new MathView(node, view, getPos, opts.math, messages),
       mention: (node) => {
         const v = new MentionView(node, opts.mentions, (gone) => mentionViews.delete(gone));
         mentionViews.add(v);

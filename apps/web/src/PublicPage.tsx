@@ -2,6 +2,7 @@ import { Match, Switch, createResource } from "solid-js";
 import { jsonAdapter, type EmbedRenderer, type FileHandler, type JSONDoc } from "@doctree/block-editor-core";
 import { BlockEditor } from "@doctree/block-editor-solid";
 import { FILE_SCHEME } from "./files";
+import { renderMath } from "./math";
 
 interface PublicDoc {
   name: string;
@@ -54,7 +55,7 @@ export function PublicPage(props: { slug: string }) {
                 {p.icon ? `${p.icon} ` : ""}
                 {p.name || "Untitled"}
               </h1>
-              <BlockEditor adapter={jsonAdapter({ content: p.doc })} editable={false} files={files} embeds={embeds} />
+              <BlockEditor adapter={jsonAdapter({ content: p.doc })} editable={false} files={files} embeds={embeds} math={renderMath} />
             </article>
           )}
         </Match>

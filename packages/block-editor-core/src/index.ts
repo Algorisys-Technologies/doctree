@@ -36,6 +36,16 @@ export {
   type CellRef,
   type TableMessages,
 } from "./tables";
+export {
+  MathView,
+  mathInputRules,
+  mathKeymap,
+  insertMathBlock,
+  insertMathInline,
+  editSelectedMath,
+  type MathRenderer,
+  type MathMessages,
+} from "./math";
 export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
 export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
 export { jsonAdapter, type JSONDoc } from "./adapters/json";

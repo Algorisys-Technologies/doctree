@@ -1,5 +1,6 @@
 import { InputRule, inputRules, textblockTypeInputRule } from "prosemirror-inputrules";
 import type { Attrs, NodeType } from "prosemirror-model";
+import { mathInputRules } from "./math";
 import { schema } from "./schema";
 
 /** Turn the current block into `type` when its text starts with `pattern`, keeping id and indent. */
@@ -28,6 +29,7 @@ export function blockInputRules() {
       blockRule(/^>>\s$/, n.toggle!),
       blockRule(/^>\s$/, n.quote!),
       blockRule(/^!!\s$/, n.callout!),
+      ...mathInputRules(),
       new InputRule(/^```([a-z0-9+#-]*)\s$/i, (state, match, start, end) => {
         const $start = state.doc.resolve(start);
         if ($start.depth !== 1) return null;
