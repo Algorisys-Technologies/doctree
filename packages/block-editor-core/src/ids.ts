@@ -40,7 +40,13 @@ export function idsPlugin(opts: { generate?: IdGenerator; skip?: (tr: Transactio
     appendTransaction(trs, _old, state) {
       if (!trs.some((t) => t.docChanged)) return null;
       if (opts.skip && trs.every((t) => opts.skip!(t))) return null;
-      return assignIds(state, generate);
+      const tr = assignIds(state, generate);
+      // New ids belong to the change that made the blocks: undo takes both back.
+      // (The Yjs binding records or skips a whole change by its last
+      // transaction, so a follow-up kept out of history would keep the new
+      // blocks of a split or a paste out of it too.)
+      if (tr && trs.some((t) => t.docChanged && t.getMeta("addToHistory") !== false)) tr.setMeta("addToHistory", true);
+      return tr;
     },
     view(view) {
       // Defer: a collaborative binding may still be filling the document.

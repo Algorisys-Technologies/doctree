@@ -57,6 +57,16 @@ describe("ids", () => {
     expect(after[0]).toBe(ids[0]);
   });
 
+  test("new ids join the change's history, unless the change stays out of it", () => {
+    const s = stateWith(doc(["paragraph", "hello"]), 0, 5);
+    const split = s.applyTransaction(s.tr.split(6));
+    expect(split.transactions.length).toBe(2);
+    // The Yjs binding records a change by its last transaction: it must not opt out.
+    expect(split.transactions[1]!.getMeta("addToHistory")).toBe(true);
+    const quiet = s.applyTransaction(s.tr.split(6).setMeta("addToHistory", false));
+    expect(quiet.transactions[1]!.getMeta("addToHistory")).toBe(false);
+  });
+
   test("an emptied document gets a paragraph back", () => {
     let s = stateWith(doc(["paragraph", "x"]));
     s = s.apply(s.tr.delete(0, s.doc.content.size));
