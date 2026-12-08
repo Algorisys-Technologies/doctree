@@ -9,6 +9,7 @@ pub mod error;
 pub mod files;
 pub mod guests;
 pub mod hub;
+pub mod llm;
 pub mod mail;
 pub mod private;
 pub mod publish;
@@ -44,7 +45,7 @@ pub struct AppState {
     pub limits: Arc<RateLimiter>,
     pub files: Arc<dyn object_store::ObjectStore>,
     /// Claude, when the server has an API key.
-    pub ai: Option<Arc<ai::Ai>>,
+    pub ai: Option<Arc<llm::Llm>>,
 }
 
 impl AppState {
@@ -60,7 +61,7 @@ impl AppState {
         }
     }
 
-    pub fn with_ai(mut self, ai: Option<ai::Ai>) -> Self {
+    pub fn with_ai(mut self, ai: Option<llm::Llm>) -> Self {
         self.ai = ai.map(Arc::new);
         self
     }

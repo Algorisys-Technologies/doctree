@@ -439,14 +439,25 @@ One protocol, with no Redis dependency. Schema:
 
 ## Writing with AI
 
-- The server calls Claude (the Messages API, over HTTP: there is no Rust SDK)
-  with its own key, `ANTHROPIC_API_KEY`. Without one, AI is off and the apps
-  hide it. Guests never get it; members get 120 requests an hour each.
+- The server calls one of three providers with its own key: Claude (the
+  Messages API), OpenAI (the Responses API) or Gemini
+  (`streamGenerateContent`), all over plain HTTP. `DOCTREE_AI_PROVIDER` picks
+  one, else the first of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+  `GEMINI_API_KEY` that is set; `DOCTREE_AI_MODEL` overrides the model.
+  Without a key, AI is off and the apps hide it. Guests never get it; members
+  get 120 requests an hour each.
+- `crate::llm` hides the differences. A turn is described once (system
+  prompt, messages, tools, effort, length), each provider module turns it
+  into its own request and reads its own server-sent events back into text
+  and tool calls. A provider's reply is kept as it came and sent back
+  unchanged in the next round, so its private parts survive tool rounds:
+  Claude's thinking blocks, Gemini's thought signatures, OpenAI's encrypted
+  reasoning (nothing is stored at OpenAI: `store: false`).
 - `POST /api/workspaces/{id}/ai/write` takes an action (improve, fix, shorter,
   longer, simplify, summarize, continue, or custom with an instruction) and
   the text, and streams the answer back as plain text. It asks for low effort
-  (quick, everyday edits) and turns on server-side fallbacks for requests a
-  safety check declines.
+  (quick, everyday edits); with Claude it turns on server-side fallbacks for
+  requests a safety check declines.
 - In the editor: an "AI" button in the selection bubble (an app-supplied
   `toolbarExtra`, so the editor package knows nothing of AI) opens a panel
   with quick actions and a free-text instruction; slash items continue
@@ -455,7 +466,7 @@ One protocol, with no Redis dependency. Schema:
   selection changed meanwhile, Replace inserts below instead.
 - "Ask your workspace" (`POST /api/workspaces/{id}/ai/ask`, the sidebar's star
   button or Ctrl/Cmd+J) answers questions from the pages. The app sends the
-  conversation; the server runs a tool loop with Claude, at most 6 rounds,
+  conversation; the server runs a tool loop with the model, at most 6 rounds,
   with two tools:
   - `search_pages`: pages whose name has one of the words, then the full-text
     index (any of the words, best first).
@@ -464,8 +475,8 @@ One protocol, with no Redis dependency. Schema:
     and times written out; formulas and rollups left empty).
   Both see what the user sees: the workspace's folder and their own private
   one, never the trash or another member's private pages. The page list
-  (names and ids, up to 300) goes in the system prompt, so Claude can read a
-  page it is asked about by name. The answer streams back as JSON lines
+  (names and ids, up to 300) goes in the system prompt, so the model can read
+  a page it is asked about by name. The answer streams back as JSON lines
   (`text`, `search`, `read`, `break` before tools run, `error`, `done`), and
   cites pages as `[Name](page:ID)` links that open them. No embeddings: the
   existing index is enough to start, and vectors can come later if questions

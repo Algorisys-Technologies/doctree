@@ -54,7 +54,8 @@ flowchart LR
 | `files.rs` | Uploads | `upload` (image types judged from the bytes), `download`, `store_from_env` |
 | `mail.rs` | Email | `Mailer::{from_env, memory, link, send}`: SMTP, log, or an in-memory outbox for tests |
 | `ratelimit.rs` | Sliding-window limits | `RateLimiter::allow(key, max, window)` |
-| `ai.rs`, `ask.rs` | Claude (Phase 6) | Writer actions, and Ask your workspace with its tool loop |
+| `ai.rs`, `ask.rs` | AI (Phase 6) | Writer actions, and Ask your workspace with its tool loop |
+| `llm/` | AI providers | One turn type for all providers; `anthropic.rs`, `openai.rs`, `gemini.rs` build requests and read events; `sse.rs` splits event streams |
 | `error.rs` | Errors | `ApiError { status, code, message }`, JSON body `{error, message}` |
 
 ### 1.2 Other crates
@@ -337,7 +338,7 @@ sequenceDiagram
 - `cargo test --workspace`: unit tests in each crate, and end-to-end tests in
   `crates/doctree-server/tests/sync.rs` against a real PostgreSQL (skipped
   without `DATABASE_URL`). They cover sign-up, sync, guests, private pages,
-  search, publishing, AI with a fake Claude, versions, comments with
+  search, publishing, AI with a fake Claude (and a tool round with fake OpenAI and Gemini servers), versions, comments with
   mentions and the inbox, comment pushes, backlinks, and sync batches. They share the
   database with a dev server if one is running; stop it first, or its
   compactor races the tests' own.

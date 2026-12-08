@@ -37,7 +37,7 @@ async fn start() -> Option<Server> {
     start_with(None).await
 }
 
-async fn start_with(ai: Option<doctree_server::ai::Ai>) -> Option<Server> {
+async fn start_with(ai: Option<doctree_server::llm::Llm>) -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = doctree_db::connect_and_migrate(&url)
         .await
@@ -1928,7 +1928,12 @@ event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
 #[tokio::test]
 async fn writer_actions_stream_from_claude_for_members_only() {
     let (url, seen) = fake_claude().await;
-    let ai = doctree_server::ai::Ai::new("test-key".into(), "claude-opus-5-5".into(), url);
+    let ai = doctree_server::llm::Llm::new(
+        doctree_server::llm::Provider::Anthropic,
+        "test-key".into(),
+        "claude-opus-5-5".into(),
+        url,
+    );
     let Some(server) = start_with(Some(ai)).await else {
         return eprintln!("DATABASE_URL not set: skipped");
     };
@@ -2213,7 +2218,12 @@ async fn ask_searches_and_reads_only_what_the_user_may_see() {
         ),
     ])
     .await;
-    let ai = doctree_server::ai::Ai::new("k".into(), "claude-opus-5-5".into(), url);
+    let ai = doctree_server::llm::Llm::new(
+        doctree_server::llm::Provider::Anthropic,
+        "k".into(),
+        "claude-opus-5-5".into(),
+        url,
+    );
     let Some(server) = start_with(Some(ai)).await else {
         return eprintln!("DATABASE_URL not set: skipped");
     };
@@ -3122,4 +3132,148 @@ async fn comment_changes_reach_open_sockets_live() {
             .await
             .is_err()
     );
+}
+
+/// A fake OpenAI or Gemini: the first request gets a search call, the second
+/// (which must carry the result) a short answer. Every request body is kept.
+async fn scripted_provider(
+    provider: doctree_server::llm::Provider,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use doctree_server::llm::Provider;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let log = seen.clone();
+    let event = |v: Value| format!("data: {v}\n\n");
+    let handler = move |body: String| {
+        let log = log.clone();
+        async move {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let round = {
+                let mut log = log.lock().unwrap();
+                log.push(body);
+                log.len()
+            };
+            let sse = match (provider, round) {
+                (Provider::OpenAi, 1) => event(
+                    json!({"type": "response.completed", "response": {"output": [
+                        {"type": "reasoning", "id": "rs_1", "encrypted_content": "SECRET", "summary": []},
+                        {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "search_pages",
+                         "arguments": "{\"query\":\"zzqx\"}"},
+                    ]}}),
+                ),
+                (Provider::OpenAi, _) => {
+                    event(json!({"type": "response.output_text.delta", "delta": "Nothing "}))
+                        + &event(json!({"type": "response.output_text.delta", "delta": "found."}))
+                        + &event(
+                            json!({"type": "response.completed", "response": {"output": [
+                            {"type": "message", "role": "assistant",
+                             "content": [{"type": "output_text", "text": "Nothing found."}]}]}}),
+                        )
+                }
+                (_, 1) => event(
+                    json!({"candidates": [{"content": {"role": "model", "parts": [
+                    {"functionCall": {"name": "search_pages", "args": {"query": "zzqx"}},
+                     "thoughtSignature": "SIG"}]}, "finishReason": "STOP"}]}),
+                ),
+                (_, _) => {
+                    event(json!({"candidates": [{"content": {"parts": [{"text": "Nothing "}]}}]}))
+                        + &event(
+                            json!({"candidates": [{"content": {"parts": [{"text": "found."}]},
+                            "finishReason": "STOP"}]}),
+                        )
+                }
+            };
+            ([("content-type", "text/event-stream")], sse)
+        }
+    };
+    let app = axum::Router::new()
+        .route("/v1/responses", axum::routing::post(handler.clone()))
+        .route("/v1beta/models/{call}", axum::routing::post(handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn ask_runs_tool_rounds_with_openai_and_gemini() {
+    use doctree_server::llm::{Llm, Provider};
+    let Some(_) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    for provider in [Provider::OpenAi, Provider::Gemini] {
+        let (url, seen) = scripted_provider(provider).await;
+        let ai = Llm::new(provider, "k".into(), provider.default_model().into(), url);
+        let server = start_with(Some(ai)).await.unwrap();
+        let owner = server.sign_up().await;
+        let token = owner["access_token"].as_str().unwrap();
+        let workspace = owner["new_workspace"].as_str().unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/workspaces/{workspace}/ai/ask"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"messages": [{"role": "user", "text": "Where is zzqx?"}]}).to_string(),
+            ))
+            .unwrap();
+        let res = server.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let events: Vec<Value> = String::from_utf8(bytes.to_vec())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let text: String = events
+            .iter()
+            .filter(|e| e["type"] == "text")
+            .map(|e| e["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(text, "Nothing found.", "{provider:?}: {events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "search" && e["query"] == "zzqx")
+        );
+        assert_eq!(events.last().unwrap()["type"], "done");
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{provider:?}");
+        let second = &seen[1];
+        match provider {
+            Provider::OpenAi => {
+                let input = second["input"].as_array().unwrap();
+                // The question, the reasoning (as it came), the call, its output.
+                assert_eq!(input[0]["content"], "Where is zzqx?");
+                assert_eq!(input[1]["encrypted_content"], "SECRET");
+                assert_eq!(input[2]["call_id"], "call_1");
+                assert!(input[2].get("id").is_none());
+                assert_eq!(input[3]["type"], "function_call_output");
+                assert_eq!(input[3]["call_id"], "call_1");
+                assert!(
+                    input[3]["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No pages match")
+                );
+                assert_eq!(second["tools"][0]["name"], "search_pages");
+            }
+            _ => {
+                let contents = second["contents"].as_array().unwrap();
+                assert_eq!(contents[1]["parts"][0]["thoughtSignature"], "SIG");
+                let answer = &contents[2]["parts"][0]["functionResponse"];
+                assert_eq!(answer["name"], "search_pages");
+                assert!(
+                    answer["response"]["result"]
+                        .as_str()
+                        .unwrap()
+                        .contains("No pages match")
+                );
+                assert_eq!(
+                    second["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                    "MEDIUM"
+                );
+            }
+        }
+    }
 }

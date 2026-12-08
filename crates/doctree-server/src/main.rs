@@ -39,15 +39,11 @@ async fn main() -> anyhow::Result<()> {
     }
     let mailer = doctree_server::mail::Mailer::from_env()?;
     let files = doctree_server::files::store_from_env()?;
-    let ai = doctree_server::ai::Ai::from_env();
-    tracing::info!(
-        "AI {}",
-        if ai.is_some() {
-            "on"
-        } else {
-            "off (no ANTHROPIC_API_KEY)"
-        }
-    );
+    let ai = doctree_server::llm::Llm::from_env()?;
+    match &ai {
+        Some(ai) => tracing::info!("AI on: {} {}", ai.provider.as_str(), ai.model),
+        None => tracing::info!("AI off (set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY)"),
+    }
     let app = doctree_server::router(
         doctree_server::AppState::new(db, keys, mailer)
             .with_files(files)

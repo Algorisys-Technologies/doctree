@@ -39,7 +39,7 @@ flowchart LR
     server --> pg[(PostgreSQL)]
     server --> store[(Object store: folder or S3)]
     server -->|SMTP| mail[Mail server]
-    server -->|HTTPS| claude[Claude API]
+    server -->|HTTPS| claude[AI: Claude, OpenAI or Gemini]
     mail -->|links| member
     mail -->|invitations| guest
 ```
@@ -50,7 +50,7 @@ flowchart LR
 | Guest | Sees only the pages shared with them (and the pages under those), for viewing or editing. Can comment on them. |
 | Reader | Anyone with the link to a published page. No account needed. |
 | Mail server | Sends magic links, invitations and mention emails. |
-| Claude API | Writer actions and "Ask your workspace" (Phase 6, optional: off without an API key). |
+| AI provider (Claude, OpenAI or Gemini) | Writer actions and "Ask your workspace" (Phase 6, optional: off without an API key). |
 
 ## 3. Containers
 
@@ -90,7 +90,7 @@ flowchart TB
     dbcrate --> pg[(PostgreSQL 16)]
     rest --> objects[(Object store)]
     rest --> smtp[SMTP]
-    rest --> anthropic[Claude API]
+    rest --> anthropic[AI provider]
 ```
 
 | Container | Technology | Responsibility |
@@ -171,7 +171,8 @@ view a page can still comment on it.
 - **Version history:** the compactor saves a page's state at most every 10
   minutes while it changes. A restore is an ordinary edit, made after saving
   the current state.
-- **AI (Phase 6):** the server calls Claude with its own key. Ask your
+- **AI (Phase 6):** the server calls Claude, OpenAI or Gemini with its own
+  key, through one provider-neutral layer (`llm`). Ask your
   workspace runs a tool loop (search, read a page) that sees only what the
   user may see.
 
@@ -191,8 +192,8 @@ flowchart LR
 
 - Configuration comes from the environment: `DATABASE_URL`,
   `DOCTREE_JWT_SECRET`, `DOCTREE_APP_URL`, `DOCTREE_SMTP_URL`,
-  `DOCTREE_FILES_DIR` or `DOCTREE_S3_BUCKET`, and optionally
-  `ANTHROPIC_API_KEY`. See `.env.example`.
+  `DOCTREE_FILES_DIR` or `DOCTREE_S3_BUCKET`, and optionally an AI key
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`). See `.env.example`.
 - Migrations run when the server starts.
 - In development, `docker compose up -d` starts PostgreSQL and Mailpit.
 - CI builds and tests the server and the web app, and builds Android and iOS
