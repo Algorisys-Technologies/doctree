@@ -1035,6 +1035,68 @@ async fn files_of_any_kind_keep_their_names_and_download() {
 }
 
 #[tokio::test]
+async fn unused_files_go_after_their_grace() {
+    let store = doctree_server::files::memory_store();
+    let kept = store.clone();
+    let Some(server) = start_tweaked(move |s| s.with_files(kept)).await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace: Uuid = owner["new_workspace"].as_str().unwrap().parse().unwrap();
+    let files = format!("/api/workspaces/{workspace}/files");
+    let mut ids = Vec::new();
+    for name in ["used.txt", "unused.txt", "new.txt"] {
+        let (status, _, body) = server
+            .raw(
+                "POST",
+                &format!("{files}?name={name}"),
+                token,
+                b"bytes".to_vec(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let up: Value = serde_json::from_slice(&body).unwrap();
+        ids.push(up["id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    let (used, unused, new) = (ids[0], ids[1], ids[2]);
+    // A page that shows the first file; the first two are old, the third new.
+    doctree_db::sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector) VALUES ($1, $2, 'document', $3, '')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(workspace)
+    .bind(format!("..doctree-file:{workspace}/{used}..").into_bytes())
+    .execute(&server.db)
+    .await
+    .unwrap();
+    doctree_db::sqlx::query(
+        "UPDATE file_object SET created_at = now() - interval '40 days' WHERE id = ANY($1)",
+    )
+    .bind(vec![used, unused])
+    .execute(&server.db)
+    .await
+    .unwrap();
+
+    let grace = std::time::Duration::from_secs(30 * 24 * 3600);
+    // Other workspaces' old files may go in the same pass: count only ours.
+    doctree_server::files::sweep(&server.db, store.as_ref(), grace)
+        .await
+        .unwrap();
+    for (id, alive) in [(used, true), (unused, false), (new, true)] {
+        let (status, _, _) = server
+            .raw("GET", &format!("{files}/{id}"), token, vec![])
+            .await;
+        assert_eq!(status == StatusCode::OK, alive, "{id}");
+        let stored = store
+            .head(&object_store::path::Path::from(format!("{workspace}/{id}")))
+            .await
+            .is_ok();
+        assert_eq!(stored, alive, "{id} in the store");
+    }
+}
+
+#[tokio::test]
 async fn cursors_vanish_when_their_connection_closes() {
     let Some(server) = start().await else {
         return eprintln!("DATABASE_URL not set: skipped");

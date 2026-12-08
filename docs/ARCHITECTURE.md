@@ -346,6 +346,12 @@ One protocol, with no Redis dependency. Schema:
     IndexedDB and goes when the device is back online (and every minute while
     some wait). Sending an id again returns the stored file, so retries are
     safe; an id another workspace has is refused.
+  - Unused files go: every 6 hours the server looks at files uploaded more than
+    `DOCTREE_FILE_GRACE_DAYS` ago (30 by default) and deletes those that no doc
+    of their workspace mentions: no page, database, waiting update or saved
+    version. A doc stores a file as the string `doctree-file:<workspace>/<id>`,
+    and Yjs keeps strings whole, so the stored bytes are searched as they are.
+    The grace leaves time for undo on a device, offline edits and versions.
   - Limits: `DOCTREE_MAX_UPLOAD_MB` per file (100 by default), 5 GB per
     workspace, 300 uploads per person per hour.
   - Downloads are served with `nosniff`, a sandboxing CSP and immutable caching.

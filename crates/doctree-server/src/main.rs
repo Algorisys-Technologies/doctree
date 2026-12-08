@@ -40,6 +40,9 @@ async fn main() -> anyhow::Result<()> {
     }
     let mailer = doctree_server::mail::Mailer::from_env()?;
     let files = doctree_server::files::Settings::from_env()?;
+    if let Some(db) = &db {
+        doctree_server::files::spawn_sweeper(db.clone(), files.store.clone(), files.unused_grace);
+    }
     let ai = doctree_server::llm::Llm::from_env()?;
     // Workspaces' own AI keys are sealed with this secret.
     let vault_secret = std::env::var("DOCTREE_SECRET_KEY")

@@ -1084,6 +1084,49 @@ pub async fn file_by_id(
     .await
 }
 
+/// Files uploaded more than `secs` seconds ago, by workspace: (workspace, id, object key).
+pub async fn files_older_than(pool: &PgPool, secs: f64) -> sqlx::Result<Vec<(Uuid, Uuid, String)>> {
+    sqlx::query_as(
+        "SELECT workspace_id, id, object_key FROM file_object
+         WHERE created_at < now() - make_interval(secs => $1)
+         ORDER BY workspace_id",
+    )
+    .bind(secs)
+    .fetch_all(pool)
+    .await
+}
+
+/// Calls `each` with every Yjs blob of a workspace, one at a time: its docs
+/// (not those deleted for good), the updates not yet merged into them, and
+/// their saved versions.
+pub async fn each_workspace_blob(
+    pool: &PgPool,
+    workspace: Uuid,
+    mut each: impl FnMut(&[u8]),
+) -> sqlx::Result<()> {
+    use futures_util::TryStreamExt;
+    let mut rows = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT state FROM collab WHERE workspace_id = $1 AND deleted_at IS NULL
+         UNION ALL SELECT update FROM collab_update WHERE workspace_id = $1
+         UNION ALL SELECT state FROM collab_version WHERE workspace_id = $1",
+    )
+    .bind(workspace)
+    .fetch(pool);
+    while let Some(blob) = rows.try_next().await? {
+        each(&blob);
+    }
+    Ok(())
+}
+
+pub async fn delete_file(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM file_object WHERE id = $1 AND workspace_id = $2")
+        .bind(id)
+        .bind(workspace)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Bytes stored for a workspace, for its quota.
 pub async fn workspace_file_bytes(pool: &PgPool, workspace: Uuid) -> sqlx::Result<i64> {
     let (n,): (Option<i64>,) =

@@ -28,6 +28,10 @@ use crate::workspaces::require_role;
 
 /// Largest single upload unless `DOCTREE_MAX_UPLOAD_MB` says otherwise.
 pub const DEFAULT_MAX_UPLOAD_MB: u64 = 100;
+/// How long a file nothing refers to is kept, unless `DOCTREE_FILE_GRACE_DAYS` says otherwise.
+pub const DEFAULT_GRACE_DAYS: u64 = 30;
+/// How often unused files are looked for.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 /// Storage per workspace.
 const WORKSPACE_QUOTA_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 const UPLOADS_PER_HOUR: usize = 300;
@@ -45,9 +49,12 @@ const MAX_NAME_CHARS: usize = 255;
 ///   S3-compatible store accepts; `DOCTREE_S3_VIRTUAL_HOSTED=true` puts it in the
 ///   host name instead. Unset values fall back to the usual `AWS_*` variables.
 /// - `DOCTREE_MAX_UPLOAD_MB`: the largest upload, 100 MB by default.
+/// - `DOCTREE_FILE_GRACE_DAYS`: how long a file nothing refers to is kept, 30
+///   days by default (see `sweep`).
 pub struct Settings {
     pub store: Arc<dyn ObjectStore>,
     pub max_upload_bytes: u64,
+    pub unused_grace: std::time::Duration,
 }
 
 impl Settings {
@@ -104,9 +111,16 @@ impl Settings {
             None => DEFAULT_MAX_UPLOAD_MB,
         };
         tracing::info!(max_mb, "files: largest upload");
+        let grace_days = match var("DOCTREE_FILE_GRACE_DAYS") {
+            Some(v) => v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                anyhow::anyhow!("DOCTREE_FILE_GRACE_DAYS must be a whole number of days")
+            })?,
+            None => DEFAULT_GRACE_DAYS,
+        };
         Ok(Self {
             store,
             max_upload_bytes: max_mb * 1024 * 1024,
+            unused_grace: std::time::Duration::from_secs(grace_days * 24 * 3600),
         })
     }
 }
@@ -462,9 +476,96 @@ fn attachment(name: &str) -> String {
     format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
+// ---- unused files ----------------------------------------------------------
+
+/// Adds to `out` the ids of this workspace's files that `blob` mentions. Pages
+/// and databases store files as `doctree-file:<workspace>/<id>`; in a Yjs
+/// update a string is kept whole, so the bytes can be searched as they are.
+pub fn mentioned_files(blob: &[u8], workspace: Uuid, out: &mut std::collections::HashSet<Uuid>) {
+    let needle = format!("doctree-file:{workspace}/");
+    let needle = needle.as_bytes();
+    let mut at = 0;
+    while at + needle.len() + 36 <= blob.len() {
+        let Some(found) = blob[at..].windows(needle.len()).position(|w| w == needle) else {
+            break;
+        };
+        let start = at + found + needle.len();
+        if let Some(id) = blob
+            .get(start..start + 36)
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            out.insert(id);
+        }
+        at = start;
+    }
+}
+
+/// Deletes the files uploaded more than `grace` ago that nothing refers to
+/// any more: no page, database or saved version of their workspace mentions
+/// them. The grace leaves time for what may still bring a file back: undo on
+/// a device, edits made offline and not yet synced, a version not yet saved.
+/// Returns how many went.
+pub async fn sweep(
+    db: &doctree_db::PgPool,
+    store: &dyn ObjectStore,
+    grace: std::time::Duration,
+) -> anyhow::Result<usize> {
+    let old = doctree_db::files_older_than(db, grace.as_secs_f64()).await?;
+    let mut gone = 0;
+    let mut i = 0;
+    while i < old.len() {
+        let workspace = old[i].0;
+        let end = old[i..]
+            .iter()
+            .position(|f| f.0 != workspace)
+            .map_or(old.len(), |n| i + n);
+        let mut used = std::collections::HashSet::new();
+        doctree_db::each_workspace_blob(db, workspace, |b| {
+            mentioned_files(b, workspace, &mut used)
+        })
+        .await?;
+        for (_, id, key) in &old[i..end] {
+            if used.contains(id) {
+                continue;
+            }
+            // The record first: a file without one is unreachable, the reverse would be a broken link.
+            doctree_db::delete_file(db, workspace, *id).await?;
+            match store.delete(&StorePath::from(key.as_str())).await {
+                Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+                Err(e) => tracing::warn!(%key, "deleting an unused file: {e}"),
+            }
+            gone += 1;
+        }
+        i = end;
+    }
+    Ok(gone)
+}
+
+/// Looks for unused files every few hours, the first time a few minutes after starting.
+pub fn spawn_sweeper(
+    db: doctree_db::PgPool,
+    store: Arc<dyn ObjectStore>,
+    grace: std::time::Duration,
+) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let mut tick = tokio::time::interval(SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            match sweep(&db, store.as_ref(), grace).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(n, "deleted unused files"),
+                Err(e) => tracing::warn!("looking for unused files: {e}"),
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{attachment, clean_name, sniff_image};
+    use super::{attachment, clean_name, mentioned_files, sniff_image};
+    use uuid::Uuid;
 
     #[test]
     fn sniffs_images_and_refuses_the_rest() {
@@ -498,5 +599,28 @@ mod tests {
             attachment("résumé \"v2\".pdf"),
             "attachment; filename=\"r_sum_ _v2_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%22v2%22.pdf"
         );
+    }
+
+    #[test]
+    fn finds_the_files_a_doc_mentions() {
+        let ws = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut blob = b"\x01\x02junk".to_vec();
+        blob.extend(format!("\x2cdoctree-file:{ws}/{a}\x00").bytes());
+        blob.extend(format!("doctree-file:{other}/{b}").bytes());
+        blob.extend(format!("doctree-file:{ws}/not-a-uuid").bytes());
+        blob.extend(format!("doctree-file:{ws}/{b}").bytes());
+        let mut found = std::collections::HashSet::new();
+        mentioned_files(&blob, ws, &mut found);
+        assert_eq!(found, [a, b].into());
+        // Cut short: nothing.
+        let mut none = std::collections::HashSet::new();
+        mentioned_files(
+            &format!("doctree-file:{ws}/{a}").as_bytes()[..60],
+            ws,
+            &mut none,
+        );
+        assert!(none.is_empty());
     }
 }
