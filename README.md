@@ -175,6 +175,24 @@ Files go to one of two places, set by `DOCTREE_FILE_STORE`:
   `DOCTREE_S3_REGION` and the access keys. Files still go through the server,
   which checks who may read them, so the bucket stays private.
 
+### Upgrading
+
+Stop the server, put the new build in place, and start it again. It updates the
+database on start: back the database up first.
+
+Notes for each upgrade:
+
+- **December 2026 (editor blocks and files):**
+  - The database gets a new column for file names. This happens on start, with
+    nothing to do by hand.
+  - Uploads may now be up to 100 MB (`DOCTREE_MAX_UPLOAD_MB`). Raise the reverse
+    proxy's limit to match; nginx refuses anything over 1 MB by default
+    (`client_max_body_size 100m;`).
+  - Files that nothing uses any more are deleted after 30 days
+    (`DOCTREE_FILE_GRACE_DAYS`).
+  - Optional: set `DOCTREE_FILE_STORE` (`local` or `s3`). A server with only
+    `DOCTREE_S3_BUCKET` set keeps using S3 as before.
+
 ## Licence
 
 Doctree is licensed under the [GNU AGPL v3.0 or later](LICENSE).
