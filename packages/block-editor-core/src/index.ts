@@ -14,7 +14,7 @@ export { blockInputRules } from "./inputrules";
 export { blockKeymap } from "./keymap";
 export { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 export { slashPlugin, slashKey, closeSlash, removeSlashText, openSlash, type SlashState, type SlashOptions } from "./slash";
-export { filesPlugin, uploadImages, ImageView, type FileHandler, type FileMessages } from "./files";
+export { filesPlugin, uploadImages, uploadFiles, formatSize, ImageView, FileView, type FileHandler, type FileMessages } from "./files";
 export { insertEmbed, EmbedView, type EmbedAttrs, type EmbedContext, type EmbedInstance, type EmbedRenderer, type EmbedMessages } from "./embeds";
 export {
   TableView,

@@ -656,7 +656,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     ai,
     refreshAi,
     files: fileHandler(workspaceId, {
-      upload: (file) => session.uploadFile(workspaceId, file),
+      upload: (file, name) => session.uploadFile(workspaceId, file, name),
       download: (id) => session.downloadFile(workspaceId, id),
     }),
     refreshPresence() {

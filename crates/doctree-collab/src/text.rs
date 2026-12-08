@@ -55,6 +55,12 @@ pub fn page_content(state: &[u8]) -> Result<PageContent, CollabError> {
         let mut line = String::new();
         match block {
             XmlOut::Element(el) => {
+                // A file block's text is its name.
+                if el.tag().as_ref() == "file"
+                    && let Some(Out::Any(yrs::Any::String(name))) = el.get_attribute(&txn, "name")
+                {
+                    line.push_str(&name);
+                }
                 for node in el.successors(&txn) {
                     match node {
                         XmlOut::Text(t) => push_text(&mut line, &t, &txn),
@@ -220,6 +226,21 @@ mod tests {
             .encode_state_as_update_v1(&StateVector::default());
         assert_eq!(plain_text(&state).unwrap(), "Trip plans\nPack light.");
         assert_eq!(plain_text(&[]).unwrap(), "");
+    }
+
+    #[test]
+    fn reads_file_names() {
+        let doc = Doc::new();
+        let frag = doc.get_or_insert_xml_fragment("content");
+        {
+            let mut txn = doc.transact_mut();
+            let file = frag.push_back(&mut txn, XmlElementPrelim::empty("file"));
+            file.insert_attribute(&mut txn, "name", "Q1 budget.xlsx");
+        }
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert_eq!(plain_text(&state).unwrap(), "Q1 budget.xlsx");
     }
 
     #[test]

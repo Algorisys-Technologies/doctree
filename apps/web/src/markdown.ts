@@ -30,6 +30,7 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
         tables.set(ref, "");
         work.push(databaseTable(ws, ref).then((t) => void tables.set(ref, t)));
       }
+      // Only pictures go into the Markdown; attached files are named.
       if (block.type.name === "image" && src?.startsWith(FILE_SCHEME) && !pictures.has(src)) {
         pictures.set(src, src);
         work.push(

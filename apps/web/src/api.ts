@@ -318,17 +318,21 @@ export class Session {
     return request<T>(this.server, path, { ...init, token });
   }
 
-  /** Upload a file to a workspace; returns its id. */
-  async uploadFile(workspaceId: string, file: Blob): Promise<string> {
+  /**
+   * Upload a file to a workspace; returns its id. Without a name it must be a
+   * picture; with one, any file goes (for file blocks).
+   */
+  async uploadFile(workspaceId: string, file: Blob, name?: string): Promise<string> {
     const token = await this.accessToken();
     if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
-    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files`, {
+    const query = name === undefined ? "" : `?name=${encodeURIComponent(name)}`;
+    const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files${query}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" },
       body: file,
     });
     const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; message?: string };
-    if (res.status === 413) throw new ApiError(413, "too_large", "Images can be at most 20 MB.");
+    if (res.status === 413) throw new ApiError(413, "too_large", body.message ?? "The file is too large.");
     if (!res.ok || !body.id)
       throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
     return body.id;

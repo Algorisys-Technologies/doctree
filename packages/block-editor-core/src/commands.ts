@@ -115,6 +115,15 @@ export function placeBlock(state: EditorState, node: PMNode): { tr: Transaction;
   return { tr, pos };
 }
 
+/** Put an empty block of `type` (an image, a file) where the selection is, selected. */
+export function insertMediaBlock(type: NodeType): Command {
+  return (state, dispatch) => {
+    const { tr, pos } = placeBlock(state, type.create());
+    dispatch?.(tr.setSelection(NodeSelection.create(tr.doc, pos)).scrollIntoView());
+    return true;
+  };
+}
+
 /**
  * Shift the selected blocks and their children by `delta` (+1 indent, -1 outdent).
  * Indenting is refused past one level deeper than the block before.

@@ -78,6 +78,10 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
           ? `![${escapeText(String(block.attrs.alt ?? ""))}](${linkTarget(opts.imageSrc?.(String(block.attrs.src)) ?? String(block.attrs.src))})`
           : "";
         break;
+      case "file":
+        // A stored file means nothing outside the app: its name stands in.
+        md = block.attrs.name ? `📎 ${escapeText(String(block.attrs.name))}` : "";
+        break;
       case "table":
         md = tableMarkdown(block, opts);
         break;

@@ -126,8 +126,8 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
       err instanceof ApiError
         ? err.message
         : navigator.onLine
-          ? "The image could not be uploaded."
-          : "Uploading images needs a connection.",
+          ? "The file could not be uploaded."
+          : "Uploading files needs a connection.",
     );
     clearTimeout(errorTimer);
     errorTimer = setTimeout(() => setUploadError(""), 6000);

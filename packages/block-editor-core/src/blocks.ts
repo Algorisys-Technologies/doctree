@@ -1,5 +1,5 @@
 import type { Command } from "prosemirror-state";
-import { insertBlockAfter, setBlockType } from "./commands";
+import { insertBlockAfter, insertMediaBlock, setBlockType } from "./commands";
 import { schema } from "./schema";
 import { insertMathBlock, insertMathInline } from "./math";
 import { insertColumns } from "./columns";
@@ -45,7 +45,8 @@ export function defaultBlockItems(): BlockItem[] {
     { id: "columns3", group: "Basic", title: "3 columns", description: "Three columns of blocks side by side", icon: "⫼", keywords: ["columns", "layout", "side", "split", "three"], command: insertColumns(3) },
     { id: "math", group: "Basic", title: "Equation", description: "A block of math in TeX", icon: "∑", keywords: ["equation", "math", "tex", "latex", "formula", "katex"], command: insertMathBlock },
     { id: "math-inline", group: "Basic", title: "Inline equation", description: "Math inside the text", icon: "√", keywords: ["inline", "equation", "math", "tex", "latex"], command: insertMathInline },
-    { id: "image", group: "Media", title: "Image", icon: "🖼", keywords: ["image", "picture", "photo", "upload", "img"], command: insertBlockAfter(n.image!) },
+    { id: "image", group: "Media", title: "Image", icon: "🖼", keywords: ["image", "picture", "photo", "upload", "img"], command: insertMediaBlock(n.image!) },
+    { id: "file", group: "Media", title: "File", description: "Attach a file to download", icon: "📎", keywords: ["file", "attachment", "attach", "upload", "pdf", "document"], command: insertMediaBlock(n.file!) },
   ];
 }
 

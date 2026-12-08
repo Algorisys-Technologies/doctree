@@ -49,18 +49,21 @@ const urls = new Map<string, Promise<string>>();
  */
 export function fileHandler(
   workspaceId: string,
-  remote?: { upload(file: File): Promise<string>; download(id: string): Promise<Blob> },
+  remote?: { upload(file: File, name?: string): Promise<string>; download(id: string): Promise<Blob> },
 ): FileHandler {
   const prefix = `${FILE_SCHEME}${workspaceId}/`;
+  /** Store a file (uploading it, for cloud workspaces) and keep it on this device. */
+  const store = async (file: File, name?: string) => {
+    const id = remote ? await remote.upload(file, name) : crypto.randomUUID();
+    const src = prefix + id;
+    await keep(src, file);
+    urls.set(src, Promise.resolve(URL.createObjectURL(file)));
+    return { src };
+  };
   return {
     accept: "image/png,image/jpeg,image/gif,image/webp,image/avif",
-    async upload(file) {
-      const id = remote ? await remote.upload(file) : crypto.randomUUID();
-      const src = prefix + id;
-      await keep(src, file);
-      urls.set(src, Promise.resolve(URL.createObjectURL(file)));
-      return { src };
-    },
+    upload: (file) => store(file),
+    uploadFile: (file) => store(file, file.name),
     resolve(src) {
       if (!src.startsWith(FILE_SCHEME)) return src;
       let url = urls.get(src);

@@ -8,7 +8,7 @@ import { decorationsPlugin, type PlaceholderMessages } from "./decorations";
 import { idsPlugin, type IdGenerator } from "./ids";
 import { blockInputRules } from "./inputrules";
 import { blockKeymap } from "./keymap";
-import { ImageView, filesPlugin, type FileHandler, type FileMessages } from "./files";
+import { FileView, ImageView, filesPlugin, type FileHandler, type FileMessages } from "./files";
 import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 import { EmbedView, type EmbedMessages, type EmbedRenderer } from "./embeds";
 import { schema } from "./schema";
@@ -27,6 +27,11 @@ export const defaultMessages: EditorMessages = {
   toggleOpen: "Expand",
   toggleClose: "Collapse",
   todoCheck: "Done",
+  fileUpload: "Upload a file",
+  fileUploading: "Uploading {name}…",
+  fileEmpty: "No file",
+  fileFailed: "Could not download it",
+  fileDownload: (name) => `Download ${name}`,
   imageUpload: "Upload image",
   imageLink: "Embed link",
   imageLinkPlaceholder: "Paste an image link…",
@@ -116,6 +121,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     nodeViews: {
       ...blockNodeViews(messages),
       image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
+      file: (node, view, getPos) => new FileView(node, view, getPos, opts.files, messages),
       table: (node, view, getPos) => new TableView(node, view, getPos, messages),
       math: (node, view, getPos) => new MathView(node, view, getPos, opts.math, messages),
       math_inline: (node, view, getPos) => new MathView(node, view, getPos, opts.math, messages),

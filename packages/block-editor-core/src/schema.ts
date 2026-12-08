@@ -23,7 +23,7 @@ export const TEXT_BLOCKS = [
   "quote",
   "callout",
 ] as const;
-export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table", "math", "columns"] as const;
+export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "file", "embed", "table", "math", "columns"] as const;
 export type BlockType = (typeof BLOCK_TYPES)[number];
 
 const baseAttrs = { id: { default: null }, indent: { default: 0 } };
@@ -176,6 +176,38 @@ const nodes: Record<string, NodeSpec> = {
       "div",
       { class: "zbe-block zbe-divider", "data-block-type": "divider", "data-id": n.attrs.id ?? "", "data-indent": String(n.attrs.indent), style: `--zbe-indent:${n.attrs.indent}` },
       ["hr"],
+    ],
+  },
+  file: {
+    group: "block",
+    atom: true,
+    selectable: true,
+    draggable: false,
+    attrs: { ...baseAttrs, src: { default: "" }, name: { default: "" }, size: { default: null } },
+    parseDOM: [
+      {
+        tag: "div[data-block-type=file]",
+        getAttrs: (el: HTMLElement) => ({
+          src: el.dataset.src ?? "",
+          name: el.dataset.name ?? "",
+          size: el.dataset.size ? Number(el.dataset.size) : null,
+          indent: indentOf(el),
+        }),
+      },
+    ],
+    toDOM: (n) => [
+      "div",
+      {
+        class: "zbe-block zbe-file",
+        "data-block-type": "file",
+        "data-id": n.attrs.id ?? "",
+        "data-indent": String(n.attrs.indent),
+        "data-src": n.attrs.src,
+        "data-name": n.attrs.name,
+        "data-size": n.attrs.size === null ? "" : String(n.attrs.size),
+        style: `--zbe-indent:${n.attrs.indent}`,
+      },
+      `📎 ${n.attrs.name}`,
     ],
   },
   image: {
