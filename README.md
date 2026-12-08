@@ -3,6 +3,8 @@
 A local-first workspace for pages, documents and databases. It runs on the
 web, the desktop and mobile.
 
+![The block editor, with a link to another page, a callout, to-dos and the page tree](docs/screenshots/editor.png)
+
 > **Status:** Phases 1 to 4 done (pages, sync and collaboration, databases,
 > search, publishing, templates, mobile, version history); Phase 5
 > (collaboration) under way: comments, mentions, the inbox, and links between
@@ -11,6 +13,92 @@ web, the desktop and mobile.
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the phases,
 > [docs/HLD.md](docs/HLD.md) and [docs/LLD.md](docs/LLD.md) for the high- and
 > low-level design, and [docs/ERD.md](docs/ERD.md) for the data model.
+
+## Features
+
+### Pages and the editor
+
+- A block editor: text, three heading levels, bulleted and numbered lists,
+  to-dos, toggles, quotes, callouts, code blocks, dividers and images.
+- Type `/` for the block menu. Markdown shortcuts work as you type
+  (`#`, `-`, `1.`, `[]`).
+- Drag blocks by their handle to move them. Tab and Shift+Tab nest them.
+- A page tree in the sidebar: nest, move, rename and delete pages. Deleted
+  pages go to the trash, and you can restore them.
+- Links between pages: type `[[` or use "/Link to page". Each page lists its
+  backlinks.
+- Version history for every page.
+- Duplicate a page, save it as a template, or start a new page from one.
+- Markdown export and import.
+
+| Block menu | Quick find and full-text search |
+| --- | --- |
+| ![The slash menu with text, heading and list blocks](docs/screenshots/slash-menu.png) | ![Quick find, with title matches and matches in the page text](docs/screenshots/quick-find.png) |
+
+### Databases
+
+- Grid, board and calendar views. Each database can have several views, each
+  with its own filters and sorts. Grids can group rows by a select field.
+- Field types: text, number, select, multi-select, checkbox, date, link,
+  checklist, files and media, person, relation, rollup, formula, created time,
+  last edited, created by and last edited by.
+- Open any row as a full page.
+- Put a database inside a document (inline databases).
+- Large databases stay fast: grids and boards draw only the rows in view, and
+  rows sync in batches.
+
+![A database grid with select, date, person and checklist fields](docs/screenshots/database-grid.png)
+
+| Board view | Calendar view |
+| --- | --- |
+| ![The same database as a board, grouped by status](docs/screenshots/database-board.png) | ![The same database on a calendar, by due date](docs/screenshots/database-calendar.png) |
+
+### Working together
+
+- Real-time collaboration with remote cursors. Two people can edit the same
+  page at the same time without losing changes.
+- Comments on selected text, with replies and @mentions.
+- An inbox for mentions and replies. Mentions are also sent by email.
+- Workspaces with members, and email invitations.
+- Share one page with a guest, without giving them the whole workspace.
+- Private pages that only their owner can open.
+- Publish a page to the web with a public link.
+
+![A comment thread on selected text, with a reply](docs/screenshots/comments.png)
+
+### Local-first and offline
+
+- Every edit is saved on the device first (IndexedDB on the web, SQLite on
+  the desktop and mobile), then synced.
+- Doctree works offline. Edits sync when the connection comes back.
+- Browser tabs share one connection and stay in step with each other.
+- You can also use Doctree on one device only, without an account.
+
+### Everywhere
+
+- Web app, desktop app (Tauri 2), and Android and iOS builds.
+- A layout for phones and narrow windows. Below 720px the sidebar becomes an
+  overlay.
+- Quick find: Ctrl/Cmd+P or Ctrl/Cmd+K opens any page by its title, and
+  searches the text of every page.
+
+| Phone | Phone, with the sidebar open |
+| --- | --- |
+| <img src="docs/screenshots/mobile-page.png" alt="A page on a phone" width="300"> | <img src="docs/screenshots/mobile-sidebar.png" alt="The page tree on a phone" width="300"> |
+
+### Accounts
+
+- Sign in with email and password, or with a magic link sent by email.
+- Change your name and password in your profile.
+- Images and files go to a local folder or to S3-compatible storage.
+
+### AI (optional)
+
+- Writer actions in the editor: select text and choose "Ask AI".
+- "Ask your workspace": ask a question and get an answer from your pages.
+- Works with Claude, OpenAI or Gemini. The server holds the key, so the apps
+  never see it. Each workspace can also bring its own key.
+- AI is off when no key is set.
 
 ## Stack
 
