@@ -492,3 +492,27 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
     border-left: 0; border-top: 1px solid var(--zen-color-border); border-radius: 12px 12px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / 0.15);
   }
 }
+
+/* ---- backlinks ---------------------------------------------------------- */
+.dt-backlinks {
+  margin-top: 48px;
+  padding-top: 16px;
+  border-top: 1px solid var(--zen-color-border, #e5e7eb);
+}
+.dt-backlinks h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--zen-color-muted-fg, #6b7280);
+}
+.dt-backlinks ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.dt-backlinks a {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+.dt-backlinks a:hover { background: var(--zen-color-muted, #f3f4f6); }

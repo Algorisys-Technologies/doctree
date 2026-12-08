@@ -15,7 +15,7 @@ import { go } from "./route";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 
-interface Hit {
+export interface Hit {
   id: string;
   name: string;
   icon: string;

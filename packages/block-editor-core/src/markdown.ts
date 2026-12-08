@@ -9,6 +9,8 @@ import { MAX_INDENT, schema } from "./schema";
  * kind: a toggle is written as a bullet, a callout as a quote that starts
  * with its icon (and a quote that starts with an emoji is read as a callout),
  * underline as `<u>…</u>`. Embeds are written by the caller, or left out.
+ * A mention is a link to `kind:id` (`[Plans](page:…)`); reading takes such
+ * links back as mentions for the kinds the caller names.
  */
 
 export interface ToMarkdownOptions {
@@ -16,6 +18,13 @@ export interface ToMarkdownOptions {
   embed?(attrs: { kind: string; ref: string }): string;
   /** Where an image's picture is for readers of the Markdown (e.g. a data: URL for a stored file). */
   imageSrc?(src: string): string;
+  /** Markdown for a mention. Default: a link to `kind:id` with its label. */
+  mention?(attrs: { kind: string; id: string; label: string }): string;
+}
+
+export interface FromMarkdownOptions {
+  /** Links to `kind:id` for these kinds are read as mentions. */
+  mentionKinds?: string[];
 }
 
 const LIST_TYPES = new Set(["bullet", "numbered", "todo", "toggle"]);
@@ -33,7 +42,7 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
     if (type === "numbered") counters[indent] = lastAt[indent] === "numbered" ? (counters[indent] ?? 0) + 1 : 1;
     lastAt = lastAt.slice(0, indent);
     lastAt[indent] = type;
-    const text = inlineMarkdown(block);
+    const text = inlineMarkdown(block, opts);
     let md: string;
     switch (type) {
       case "heading":
@@ -137,7 +146,7 @@ const CLOSE: Record<string, (m: Mark) => string> = {
   underline: () => "</u>",
 };
 
-function inlineMarkdown(block: PMNode): string {
+function inlineMarkdown(block: PMNode, opts: ToMarkdownOptions = {}): string {
   let s = "";
   const active: Mark[] = [];
   let pendingSpace = "";
@@ -150,6 +159,14 @@ function inlineMarkdown(block: PMNode): string {
     }
   };
   block.forEach((node) => {
+    if (node.type.name === "mention") {
+      const a = node.attrs as { kind: string; id: string; label: string };
+      closeFrom(0);
+      s += pendingSpace;
+      pendingSpace = "";
+      s += opts.mention ? opts.mention(a) : `[${escapeText(a.label || a.id)}](${linkTarget(`${a.kind}:${a.id}`)})`;
+      return;
+    }
     if (!node.isText) return;
     const raw = node.text ?? "";
     const code = node.marks.find((m) => m.type.name === "inlineCode");
@@ -192,7 +209,19 @@ function inlineMarkdown(block: PMNode): string {
 type Block = { type: string; attrs: Record<string, unknown>; text?: string; code?: string };
 
 /** Read Markdown into a document of the editor's schema. Block ids are left for the editor to assign. */
-export function fromMarkdown(markdown: string): PMNode {
+export function fromMarkdown(markdown: string, opts: FromMarkdownOptions = {}): PMNode {
+  mentionKinds = opts.mentionKinds ?? [];
+  try {
+    return readMarkdown(markdown);
+  } finally {
+    mentionKinds = [];
+  }
+}
+
+/** The kinds `fromMarkdown` reads as mentions, for the call in progress. */
+let mentionKinds: string[] = [];
+
+function readMarkdown(markdown: string): PMNode {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   // Leading-space widths of the nesting levels seen so far.
@@ -338,6 +367,13 @@ export function parseInline(src: string, marks: readonly Mark[] = []): PMNode[] 
       const close = matchingBracket(src, i);
       if (close > 0 && (m = src.slice(close + 1).match(/^\(<?([^)\s>]*)>?(?:\s+"[^"]*")?\)/))) {
         push();
+        const mention = /^([a-z][a-z0-9-]*):([\w-]+)$/.exec(m[1]!);
+        if (mention && mentionKinds.includes(mention[1]!)) {
+          const label = parseInline(src.slice(i + 1, close)).map((n) => n.textContent).join("");
+          out.push(schema.nodes.mention!.create({ kind: mention[1], id: mention[2], label }));
+          i = close + 1 + m[0].length;
+          continue;
+        }
         out.push(...parseInline(src.slice(i + 1, close), withMark("link", { href: m[1] })));
         i = close + 1 + m[0].length;
         continue;

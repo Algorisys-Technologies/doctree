@@ -5,7 +5,8 @@ web, the desktop and mobile.
 
 > **Status:** Phases 1 to 4 done (pages, sync and collaboration, databases,
 > search, publishing, templates, mobile, version history); Phase 5
-> (collaboration) under way: comments, mentions and the inbox are done. AI comes last (Phase 6): writer
+> (collaboration) under way: comments, mentions, the inbox, and links between
+> pages with backlinks are done. AI comes last (Phase 6): writer
 > actions and "Ask your workspace" exist already. See
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design and the phases,
 > [docs/HLD.md](docs/HLD.md) and [docs/LLD.md](docs/LLD.md) for the high- and

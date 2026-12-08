@@ -13,6 +13,7 @@ import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 import { EmbedView, type EmbedMessages, type EmbedRenderer } from "./embeds";
 import { schema } from "./schema";
 import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
+import { MentionView, mentionPlugin, type MentionOptions, type MentionState } from "./mentions";
 
 export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages {}
 
@@ -45,6 +46,13 @@ export interface BlockEditorOptions {
   files?: FileHandler;
   /** Draws embed blocks (inline databases and the like). Without it, embeds show a placeholder. */
   embeds?: EmbedRenderer;
+  /** Inline mentions (pages, people…): search, drawing and opening are the app's. */
+  mentions?: MentionOptions;
+  /** For a binding: draws the mention picker and handles its keys. */
+  mentionUi?: {
+    onKeyDown?: (event: KeyboardEvent) => boolean;
+    onChange?: (state: MentionState, view: EditorView) => void;
+  };
   /** Called after every transaction is applied. */
   onUpdate?: (view: EditorView) => void;
 }
@@ -54,6 +62,8 @@ export interface BlockEditor {
   /** Run a menu item: remove the "/query" text (if a slash command is open), then its command. */
   runItem(item: BlockItem): void;
   setEditable(editable: boolean): void;
+  /** Draw mentions again (the things they name were renamed, say). */
+  refreshMentions(): void;
   destroy(): void;
 }
 
@@ -66,6 +76,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
   const plugins: Plugin[] = [
     ...(opts.plugins ?? []),
     slashPlugin(opts.slash),
+    ...(opts.mentions ? [mentionPlugin({ trigger: opts.mentions.trigger, ...opts.mentionUi })] : []),
     ...(opts.files ? [filesPlugin(opts.files, messages)] : []),
     blockInputRules(),
     ...blockKeymap(adapter.undo, adapter.redo),
@@ -77,12 +88,18 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
   ];
 
   const embedViews = new Set<EmbedView>();
+  const mentionViews = new Set<MentionView>();
   const doc = adapter.initialDoc(schema) ?? schema.node("doc", null, [schema.nodes.paragraph!.create()]);
   const view = new EditorView(mount, {
     state: EditorState.create({ schema, doc, plugins }),
     nodeViews: {
       ...blockNodeViews(messages),
       image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
+      mention: (node) => {
+        const v = new MentionView(node, opts.mentions, (gone) => mentionViews.delete(gone));
+        mentionViews.add(v);
+        return v;
+      },
       embed: (node, view, getPos) => {
         const v = new EmbedView(node, view, getPos, opts.embeds, messages);
         embedViews.add(v);
@@ -115,6 +132,9 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
       editable = next;
       view.setProps({});
       for (const v of embedViews) v.refresh();
+    },
+    refreshMentions() {
+      for (const v of mentionViews) v.refresh();
     },
     destroy() {
       view.destroy();

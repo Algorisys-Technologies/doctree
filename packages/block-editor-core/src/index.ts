@@ -19,11 +19,17 @@ export { insertEmbed, EmbedView, type EmbedAttrs, type EmbedContext, type EmbedI
 export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
 export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
 export { jsonAdapter, type JSONDoc } from "./adapters/json";
-export { toMarkdown, fromMarkdown, parseInline, type ToMarkdownOptions } from "./markdown";
+export { toMarkdown, fromMarkdown, parseInline, type ToMarkdownOptions, type FromMarkdownOptions } from "./markdown";
 export type { StorageAdapter } from "./adapters/types";
-
-/** Inline mentions (pages, people, dates…) are supplied by the app. Phase 1b. */
-export interface MentionProvider {
-  trigger: string;
-  search(query: string): Promise<Array<{ id: string; label: string }>>;
-}
+export {
+  mentionPlugin,
+  mentionKey,
+  insertMention,
+  openMention,
+  closeMention,
+  MentionView,
+  type MentionItem,
+  type MentionLook,
+  type MentionOptions,
+  type MentionState,
+} from "./mentions";

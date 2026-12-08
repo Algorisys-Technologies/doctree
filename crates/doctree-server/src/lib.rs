@@ -135,6 +135,10 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
             get(versions::get),
         )
         .route(
+            "/workspaces/{id}/docs/{oid}/backlinks",
+            get(search::backlinks),
+        )
+        .route(
             "/workspaces/{id}/docs/{oid}/comments",
             get(comments::list).post(comments::create),
         )

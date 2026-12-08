@@ -1438,3 +1438,64 @@ pub async fn mark_read(
     .await?;
     Ok(done.rows_affected())
 }
+
+// ---- Links between pages ----------------------------------------------------
+
+/// Store a page's text and the pages it links to, together.
+pub async fn set_text_and_links(
+    pool: &PgPool,
+    oid: Uuid,
+    workspace: Uuid,
+    body: &str,
+    links: &[Uuid],
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO collab_text (oid, workspace_id, body) VALUES ($1, $2, $3)
+         ON CONFLICT (oid) DO UPDATE SET body = EXCLUDED.body, updated_at = now()",
+    )
+    .bind(oid)
+    .bind(workspace)
+    .bind(body)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM page_link WHERE from_oid = $1")
+        .bind(oid)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO page_link (from_oid, workspace_id, to_page)
+         SELECT $1, $2, unnest($3::uuid[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(oid)
+    .bind(workspace)
+    .bind(links)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Pages of `workspace` that link to `page` and that `user` could open as a
+/// member: not deleted, and not someone else's private page. Guests' access is
+/// checked by the caller.
+pub async fn backlinks(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+    user: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT l.from_oid FROM page_link l
+         JOIN collab c ON c.oid = l.from_oid
+         WHERE l.workspace_id = $1 AND l.to_page = $2 AND l.from_oid <> $2
+           AND c.deleted_at IS NULL AND c.kind = 'document'
+           AND (c.owner_id IS NULL OR c.owner_id = $3)
+         ORDER BY c.updated_at DESC
+         LIMIT 200",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(user)
+    .fetch_all(pool)
+    .await
+}

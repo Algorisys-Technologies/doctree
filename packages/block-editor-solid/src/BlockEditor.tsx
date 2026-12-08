@@ -20,6 +20,10 @@ import {
   insertBlockAfter,
   moveBlock,
   openSlash,
+  insertMention,
+  type MentionItem,
+  type MentionOptions,
+  type MentionState,
   posOfBlock,
   schema,
   selectBlock,
@@ -33,6 +37,7 @@ import {
 import { FormatToolbar } from "./FormatToolbar";
 import { defaultSolidMessages, type BlockEditorMessages } from "./messages";
 import { SlashMenu } from "./SlashMenu";
+import { MentionMenu } from "./MentionMenu";
 
 export interface BlockEditorProps {
   /** Where the document lives. Read once at mount: remount the editor to switch documents. */
@@ -54,6 +59,8 @@ export interface BlockEditorProps {
    * the link). They get the editor's view and act on its selection.
    */
   toolbarExtra?: (view: EditorView) => JSX.Element;
+  /** Inline mentions ("[[" picker): search, look and opening. Read once at mount. */
+  mentions?: MentionOptions;
   /** Called once the editor is mounted. */
   onReady?: (editor: CoreEditor) => void;
 }
@@ -103,6 +110,49 @@ export function BlockEditor(props: BlockEditorProps) {
       const item = list[activeItem()];
       if (!item) return false;
       pick(item);
+      return true;
+    }
+    return false;
+  };
+
+  // ---- mention picker ----------------------------------------------------
+  const [mention, setMention] = createSignal<MentionState & { left: number; top: number }>({
+    active: false,
+    from: 0,
+    query: "",
+    left: 0,
+    top: 0,
+  });
+  const [mentionItems, setMentionItems] = createSignal<MentionItem[]>([]);
+  const [activeMention, setActiveMention] = createSignal(0);
+  let searchSeq = 0;
+  const searchMentions = async (query: string) => {
+    const seq = ++searchSeq;
+    const found = (await props.mentions?.search(query)) ?? [];
+    if (seq === searchSeq) {
+      setMentionItems(found.slice(0, 20));
+      setActiveMention(0);
+    }
+  };
+  const pickMention = (item: MentionItem) => {
+    const v = view();
+    if (!v) return;
+    const tr = insertMention(v.state, item);
+    if (tr) v.dispatch(tr);
+    v.focus();
+  };
+  const onMentionKey = (event: KeyboardEvent): boolean => {
+    const list = mentionItems();
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!list.length) return true;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveMention((i) => (i + step + list.length) % list.length);
+      return true;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      const item = list[activeMention()];
+      if (!item) return false;
+      pickMention(item);
       return true;
     }
     return false;
@@ -224,6 +274,20 @@ export function BlockEditor(props: BlockEditorProps) {
           setSlash({ ...state, left: c.left, top: c.bottom + 6 });
         },
       },
+      mentions: props.mentions,
+      mentionUi: {
+        onKeyDown: onMentionKey,
+        onChange(state, v) {
+          if (!state.active) {
+            searchSeq++;
+            setMention({ ...state, left: 0, top: 0 });
+            return;
+          }
+          const c = v.coordsAtPos(state.from);
+          setMention({ ...state, left: c.left, top: c.bottom + 6 });
+          void searchMentions(state.query);
+        },
+      },
       onUpdate: () => setVersion((n) => n + 1),
     });
     const v = core.view;
@@ -343,6 +407,16 @@ export function BlockEditor(props: BlockEditorProps) {
         emptyText={messages().slashEmpty}
         onPick={pick}
         onHover={setActiveItem}
+      />
+      <MentionMenu
+        open={mention().active}
+        left={mention().left}
+        top={mention().top}
+        items={mentionItems()}
+        active={activeMention()}
+        emptyText={messages().mentionEmpty}
+        onPick={pickMention}
+        onHover={setActiveMention}
       />
       <Show when={view()}>
         <FormatToolbar view={view()} version={version()} focused={focused()} messages={messages()} extra={props.toolbarExtra} />

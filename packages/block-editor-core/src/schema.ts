@@ -222,6 +222,33 @@ nodes.embed = {
   ],
 };
 
+// A mention: an inline reference the app knows how to draw and open (a page,
+// a person…). `label` is the name when it was inserted, for readers without the app.
+nodes.mention = {
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  draggable: false,
+  attrs: { kind: { default: "" }, id: { default: "" }, label: { default: "" } },
+  parseDOM: [
+    {
+      tag: "span[data-mention-kind]",
+      getAttrs: (el: HTMLElement) => ({
+        kind: el.getAttribute("data-mention-kind") ?? "",
+        id: el.getAttribute("data-mention-id") ?? "",
+        label: el.textContent ?? "",
+      }),
+    },
+  ],
+  toDOM: (n) => [
+    "span",
+    { class: "zbe-mention", "data-mention-kind": n.attrs.kind, "data-mention-id": n.attrs.id },
+    String(n.attrs.label || n.attrs.id),
+  ],
+  leafText: (n) => String(n.attrs.label ?? ""),
+};
+
 const marks: Record<string, MarkSpec> = {
   bold: {
     parseDOM: [

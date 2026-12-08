@@ -7,5 +7,6 @@ export {
   type BlockItem,
   type BlockEditor as BlockEditorHandle,
   type StorageAdapter,
-  type MentionProvider,
+  type MentionItem,
+  type MentionOptions,
 } from "@doctree/block-editor-core";

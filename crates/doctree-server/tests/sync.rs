@@ -2769,3 +2769,183 @@ async fn comments_mentions_and_the_inbox() {
         .await;
     assert_eq!(list["threads"], json!([]));
 }
+
+/// The pages linking to `page`, as `token` sees them, sorted.
+async fn backlinks(server: &Server, workspace: &str, page: Uuid, token: &str) -> Vec<String> {
+    let (status, body) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/docs/{page}/backlinks"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut pages: Vec<String> = body["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    pages.sort();
+    pages
+}
+
+/// A paragraph with a mention of `target` page.
+async fn write_link(ws: &mut Socket, page: Uuid, doc: &yrs::Doc, target: Uuid) {
+    use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _, XmlTextPrelim};
+    let content = doc.get_or_insert_xml_fragment("content");
+    let update = {
+        let mut txn = doc.transact_mut();
+        let p = content.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        p.push_back(&mut txn, XmlTextPrelim::new("See "));
+        let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
+        m.insert_attribute(&mut txn, "kind", yrs::Any::from("page"));
+        m.insert_attribute(&mut txn, "id", yrs::Any::from(target.to_string()));
+        m.insert_attribute(&mut txn, "label", yrs::Any::from("Target"));
+        txn.encode_update_v1()
+    };
+    send(
+        ws,
+        Frame::Update(Update {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Frame::Ack(_) = next_real(ws).await else {
+        panic!("expected ack")
+    };
+}
+
+#[tokio::test]
+async fn backlinks_show_only_pages_the_reader_may_open() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+
+    // "Target", and "Notes" which links to it.
+    let (target, notes) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        use yrs::{Array, MapPrelim, WriteTxn};
+        let pages = txn.get_or_insert_map("pages");
+        for (id, name) in [(target, "Target"), (notes, "Notes")] {
+            pages.insert(
+                txn,
+                id.to_string(),
+                MapPrelim::from([
+                    ("name", yrs::Any::from(name)),
+                    ("kind", yrs::Any::from("document")),
+                ]),
+            );
+        }
+        let children = txn.get_or_insert_map("children");
+        let yrs::Out::YArray(top) = children.get(txn, workspace).unwrap() else {
+            panic!("root list")
+        };
+        top.push_back(txn, target.to_string());
+        top.push_back(txn, notes.to_string());
+    })
+    .await;
+    let target_doc = yrs::Doc::new();
+    attach(&mut a, target, CollabKind::Document, &target_doc).await;
+    write_paragraph(&mut a, target, &target_doc, "The target").await;
+    let notes_doc = yrs::Doc::new();
+    attach(&mut a, notes, CollabKind::Document, &notes_doc).await;
+    write_link(&mut a, notes, &notes_doc, target).await;
+
+    // A member links to it from a private page.
+    let member = join(&server, workspace, owner_token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let diary = Uuid::new_v4();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(member_token),
+            json!({"docs": [{"oid": diary, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let mut b = server.socket(workspace, member_token).await;
+    ready(&mut b).await;
+    let diary_doc = yrs::Doc::new();
+    attach(&mut b, diary, CollabKind::Document, &diary_doc).await;
+    write_link(&mut b, diary, &diary_doc, target).await;
+
+    // A guest sees "Target" only.
+    let guest = join(&server, workspace, owner_token, Some(target)).await;
+    let guest_token = guest["access_token"].as_str().unwrap();
+
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+    while doctree_server::search::index_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+
+    assert_eq!(
+        backlinks(&server, workspace, target, owner_token).await,
+        vec![notes.to_string()]
+    );
+    let mut both = vec![notes.to_string(), diary.to_string()];
+    both.sort();
+    assert_eq!(
+        backlinks(&server, workspace, target, member_token).await,
+        both
+    );
+    assert!(
+        backlinks(&server, workspace, target, guest_token)
+            .await
+            .is_empty()
+    );
+
+    // Removing the link removes the backlink.
+    let update = {
+        use yrs::XmlFragment as _;
+        let content = notes_doc.get_or_insert_xml_fragment("content");
+        let mut txn = notes_doc.transact_mut();
+        content.remove_range(&mut txn, 0, 1);
+        txn.encode_update_v1()
+    };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: notes.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Frame::Ack(_) = next_real(&mut a).await else {
+        panic!("expected ack")
+    };
+    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+        .await
+        .unwrap();
+    while doctree_server::search::index_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+    assert!(
+        backlinks(&server, workspace, target, owner_token)
+            .await
+            .is_empty()
+    );
+}

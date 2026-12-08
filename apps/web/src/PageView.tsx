@@ -16,6 +16,8 @@ import { anchorOf, resolveAnchor } from "./comments/anchors";
 import { CommentsPanel } from "./comments/CommentsPanel";
 import { commentsPlugin, refreshComments } from "./comments/plugin";
 import { createCommentStore, threadAnchor } from "./comments/store";
+import { Backlinks } from "./links/Backlinks";
+import { linkBlockItem, pageMentions } from "./links/links";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -114,6 +116,9 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   };
   onCleanup(() => clearTimeout(errorTimer));
 
+  // Links show pages' names as they are now: draw them again when pages change.
+  createEffect(on(version, () => editor?.refreshMentions(), { defer: true }));
+
   // Enter in the title moves to the editor, once it exists.
   let focusWhenReady = false;
   const focusEditorStart = () => {
@@ -161,7 +166,8 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               adapter={yjsAdapter({ fragment: contentOf(page.doc), awareness: page.awareness })}
               files={props.ws.files}
               embeds={databaseEmbeds(props.ws)}
-              items={[...documentBlockItems(props.ws, props.pageId), ...aiBlockItems(props.ws)]}
+              items={[...documentBlockItems(props.ws, props.pageId), linkBlockItem(), ...aiBlockItems(props.ws)]}
+              mentions={pageMentions(props.ws, props.pageId)}
               plugins={marks ? [marks] : undefined}
               toolbarExtra={
                 props.ws.ai() || comments
@@ -187,6 +193,9 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
                 if (focusWhenReady) ed.view.focus();
               }}
             />
+          </Show>
+          <Show when={props.ws.session}>
+            <Backlinks ws={props.ws} pageId={props.pageId} />
           </Show>
         </article>
         <Show when={comments?.open()}>

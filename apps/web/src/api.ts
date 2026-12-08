@@ -437,6 +437,11 @@ export class Session {
   }
 
   /** Every comment thread on a page. */
+  /** Pages that link to a page (among those the caller may open). */
+  backlinks(workspaceId: string, pageId: string) {
+    return this.authed<{ pages: string[] }>(`/api/workspaces/${workspaceId}/docs/${pageId}/backlinks`);
+  }
+
   comments(workspaceId: string, pageId: string) {
     return this.authed<PageComments>(`/api/workspaces/${workspaceId}/docs/${pageId}/comments`);
   }

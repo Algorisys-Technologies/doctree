@@ -10,6 +10,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 yrs.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

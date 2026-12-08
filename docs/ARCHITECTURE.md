@@ -503,6 +503,22 @@ One protocol, with no Redis dependency. Schema:
   the bottom of the screen. In a read-only editor the selection bubble shows
   only the app's buttons (here, Comment).
 
+## Links between pages
+
+Typing `[[` (or "/Link to page") opens a picker over the workspace's pages.
+The pick is an inline `mention` node (`kind: "page"`, `id`, and the `label`
+at the time) in the page's doc. The editor draws it with the page's current
+name and icon, so a rename shows at once; a link to a page that is in the
+trash, or not shared with the reader, is greyed out. In Markdown a link is
+`[name](page:<id>)` inside the editor's own round trips, and the page's name
+when a page is exported.
+
+The server reads the links when its indexer reads a page's text
+(`doctree_collab::page_content`) and keeps them in `page_link`. A page lists
+the pages that link to it under its content ("Linked from"), only those the
+reader may open; the list is fetched when the page opens and every 30 seconds.
+A new link shows there once the server has indexed the page (a minute or two).
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -529,8 +545,8 @@ One protocol, with no Redis dependency. Schema:
    and touch screens show row actions on the selected row); Android and iOS
    builds in CI; version history for pages.
 5. **Collaboration.** Done: comments on text, @mentions, an inbox and mention
-   emails. To do: links between pages and backlinks, OAuth sign-in (Google,
-   GitHub).
+   emails; links between pages ("[[" or "/Link to page") and backlinks. To do,
+   later: OAuth sign-in (Google, GitHub).
 6. **AI (last).** Done: writer actions in the editor, and "Ask your
    workspace" over the full-text index. To do, after everything else: more AI
    features, and pgvector if questions need it.

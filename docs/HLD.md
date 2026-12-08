@@ -219,5 +219,7 @@ flowchart LR
   existing socket.
 - **Large databases** still open every row doc. The server-side `row_cell`
   cache and batched loading are planned.
-- Still to do in Phase 5: links between pages and backlinks, OAuth sign-in.
-  AI comes last (Phase 6).
+- **Backlinks lag a little.** They are read by the indexer, so a new link
+  shows on the other page once the page is quiet and indexed (about one to
+  two minutes).
+- Still to do in Phase 5, later: OAuth sign-in. AI comes last (Phase 6).

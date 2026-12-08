@@ -112,3 +112,22 @@
   background: transparent;
   color: inherit;
 }
+
+.zbe-mention {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  color: var(--zen-color-fg, inherit);
+  text-decoration: underline;
+  text-decoration-color: var(--zen-color-border, #d1d5db);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.zbe-mention:hover { background: var(--zen-color-muted, #f3f4f6); }
+.zbe-mention.ProseMirror-selectednode { outline: 2px solid var(--zen-color-ring, #93c5fd); }
+.zbe-mention-icon { font-size: 0.95em; }
+.zbe-mention-missing { color: var(--zen-color-muted-fg, #6b7280); text-decoration-style: dashed; }
+.zbe-mention-menu-icon { width: 24px; flex: none; text-align: center; }

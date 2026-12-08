@@ -47,7 +47,7 @@ flowchart LR
 | `sync.rs` | The WebSocket | `upgrade`, `handshake`, `serve`, `Conn::{attach, update, awareness, recheck_guest}` |
 | `hub.rs` | Fan-out between sockets | `Hub::{subscribe, publish, leave}` (one `broadcast` channel per workspace) |
 | `compactor.rs` | Background tasks | `run_once` (compaction and versions), then `search::index_pass` |
-| `search.rs` | Full-text search | `search`, `to_tsquery`, `to_tsquery_any`, `index_pass` |
+| `search.rs` | Full-text search, and links between pages | `search`, `to_tsquery`, `to_tsquery_any`, `index_pass`, `backlinks` |
 | `publish.rs` | Public pages | `publish`, `unpublish`, `read`, `file` |
 | `versions.rs` | Version history | `list`, `get`, `save` |
 | `comments.rs` | Comments and the inbox | `may_open_page`, `list`, `create`, `reply`, `resolve`, `edit`, `delete`, `inbox`, `mark_read` |
@@ -97,6 +97,7 @@ Every path is under `/api`. All routes except auth, `/ai` and `/public` need
 | `GET /workspaces/{id}/shared` | guests | The tree shared with them |
 | `GET/DELETE /workspaces/{id}/pages/{page}/access`, `POST …/invites` | members | Page sharing |
 | `GET /workspaces/{id}/search?q=` | members | Full-text search |
+| `GET /workspaces/{id}/docs/{oid}/backlinks` | anyone who can open the page | Pages linking to it, among those the caller may open |
 | `GET/POST /workspaces/{id}/docs/{oid}/versions`, `GET …/versions/{v}` | members | Version history |
 | `GET/POST /workspaces/{id}/docs/{oid}/comments` | anyone who can open the page | List threads, start one |
 | `POST/PATCH /workspaces/{id}/comments/{thread}` | same | Reply; resolve or reopen |
@@ -190,8 +191,9 @@ Every 30 seconds:
    `finish_compaction` (new state, then delete exactly the merged `seq`s), and
    for pages `save_version` when the last version is more than 10 minutes old
    (the latest 50 are kept).
-3. `search::index_pass`: pages whose text is stale get `plain_text` written
-   to `collab_text`.
+3. `search::index_pass`: pages whose text is stale are read with
+   `page_content`; their text goes to `collab_text` and the pages they link
+   to replace their rows in `page_link`, in one transaction.
 
 Readers call `pending_updates` before `collab_head`. A compaction between the
 two only produces duplicate updates, which Yjs ignores.
@@ -213,12 +215,23 @@ two only produces duplicate updates, which Yjs ignores.
 ### 6.1 Editor plugins
 
 The order is set in `createBlockEditor`: the app's plugins (`props.plugins`,
-for example comments), then slash, files, input rules, keymaps,
+for example comments), then slash, mentions (when the app passes `mentions`), files, input rules, keymaps,
 **y-prosemirror sync and undo**, ids, decorations, drop cursor, gap cursor.
 
 Because the app's plugins come before the sync plugin, a plugin's `apply`
 cannot read the new state's sync state. `comments/plugin.ts` uses the
 previous state's binding (it is the same object).
+
+### 6.1.1 Links between pages (`mentions.ts`, `apps/web/src/links`)
+
+- Schema: an inline atom `mention { kind, id, label }`; `leafText` is the
+  label, so copying and the server's text read it.
+- `mentionPlugin` tracks `[[` and the query like the slash plugin; the Solid
+  binding draws `MentionMenu` and calls `MentionOptions.search`.
+- `MentionView` draws `describe(kind, id)` (the current name and icon, or
+  "missing"); `PageView` calls `refreshMentions()` when the folder changes.
+- The server's `page_content` collects each `mention` with `kind = "page"`
+  (at most 1000 per page, each once).
 
 ### 6.2 Comment anchors
 

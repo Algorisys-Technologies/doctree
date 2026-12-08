@@ -45,6 +45,9 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
       toMarkdown(doc, {
         embed: ({ kind, ref }) => (kind === "database" ? (tables.get(ref) ?? "") : ""),
         imageSrc: (src) => pictures.get(src) ?? src,
+        // A link to a page means nothing outside the workspace: keep its name.
+        mention: ({ kind, id, label }) =>
+          (kind === "page" ? ws.folder.meta(id)?.name || label : label).replace(/([\\`*_[\]~<])/g, "\\$1"),
       })
     );
   } finally {

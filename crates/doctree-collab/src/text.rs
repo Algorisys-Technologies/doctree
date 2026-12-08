@@ -10,21 +10,57 @@ use crate::{CollabError, load};
 /// At most this much of a page is indexed.
 const MAX_CHARS: usize = 200_000;
 
+/// At most this many links are read from a page.
+const MAX_LINKS: usize = 1_000;
+
+/// What the server reads out of a page doc: its text and the pages it links to.
+#[derive(Debug, Default, PartialEq)]
+pub struct PageContent {
+    /// One block per line, formatting dropped; a mention reads as its label.
+    pub text: String,
+    /// Pages named by mentions, each once, in order.
+    pub links: Vec<uuid::Uuid>,
+}
+
 /// A page doc's text, one block per line. Formatting is dropped.
 pub fn plain_text(state: &[u8]) -> Result<String, CollabError> {
+    Ok(page_content(state)?.text)
+}
+
+/// A page doc's text and the pages it links to.
+pub fn page_content(state: &[u8]) -> Result<PageContent, CollabError> {
     let doc = load(state, &[])?;
     let txn = doc.transact();
     let mut out = String::new();
+    let mut links = Vec::new();
     let Some(content) = txn.get_xml_fragment("content") else {
-        return Ok(out);
+        return Ok(PageContent::default());
     };
+    let mut full = false;
     for block in content.children(&txn) {
         let mut line = String::new();
         match block {
             XmlOut::Element(el) => {
                 for node in el.successors(&txn) {
-                    if let XmlOut::Text(t) = node {
-                        push_text(&mut line, &t, &txn);
+                    match node {
+                        XmlOut::Text(t) => push_text(&mut line, &t, &txn),
+                        XmlOut::Element(m) if m.tag().as_ref() == "mention" => {
+                            if let Some(Out::Any(yrs::Any::String(label))) =
+                                m.get_attribute(&txn, "label")
+                            {
+                                line.push_str(&label);
+                            }
+                            let is_page = matches!(m.get_attribute(&txn, "kind"), Some(Out::Any(yrs::Any::String(k))) if &*k == "page");
+                            if let (true, Some(Out::Any(yrs::Any::String(id)))) =
+                                (is_page, m.get_attribute(&txn, "id"))
+                                && let Ok(id) = id.parse::<uuid::Uuid>()
+                                && links.len() < MAX_LINKS
+                                && !links.contains(&id)
+                            {
+                                links.push(id);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -32,23 +68,24 @@ pub fn plain_text(state: &[u8]) -> Result<String, CollabError> {
             XmlOut::Fragment(_) => {}
         }
         let line = line.trim();
-        if line.is_empty() {
+        if line.is_empty() || full {
             continue;
         }
         if !out.is_empty() {
             out.push('\n');
         }
         out.push_str(line);
-        if out.len() >= MAX_CHARS {
+        if !full && out.len() >= MAX_CHARS {
             let mut end = MAX_CHARS;
             while !out.is_char_boundary(end) {
                 end -= 1;
             }
             out.truncate(end);
-            break;
+            // Keep reading for links; the text is full.
+            full = true;
         }
     }
-    Ok(out)
+    Ok(PageContent { text: out, links })
 }
 
 /// A page doc's content as a ProseMirror document (`{"type": "doc", "content": […]}`),
@@ -161,6 +198,31 @@ mod tests {
             .encode_state_as_update_v1(&StateVector::default());
         assert_eq!(plain_text(&state).unwrap(), "Trip plans\nPack light.");
         assert_eq!(plain_text(&[]).unwrap(), "");
+    }
+
+    #[test]
+    fn reads_mentions_as_text_and_links() {
+        let target = uuid::Uuid::new_v4();
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        {
+            let mut txn = doc.transact_mut();
+            let p = content.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            p.push_back(&mut txn, XmlTextPrelim::new("See "));
+            for kind in ["page", "page", "person"] {
+                let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
+                m.insert_attribute(&mut txn, "kind", Any::from(kind));
+                m.insert_attribute(&mut txn, "id", Any::from(target.to_string()));
+                m.insert_attribute(&mut txn, "label", Any::from("Plans"));
+            }
+            p.push_back(&mut txn, XmlTextPrelim::new(" now"));
+        }
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        let read = page_content(&state).unwrap();
+        assert_eq!(read.text, "See PlansPlansPlans now");
+        assert_eq!(read.links, vec![target]);
     }
 
     #[test]

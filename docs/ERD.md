@@ -43,6 +43,8 @@ erDiagram
     comment_thread ||--o{ notification : "about"
     comment ||--o{ notification : "about"
     app_user |o--o{ notification : "caused by"
+    collab ||--o{ page_link : "links from"
+    workspace ||--o{ page_link : "has"
 
     app_user {
         uuid id PK
@@ -164,6 +166,11 @@ erDiagram
         timestamptz created_at
         timestamptz edited_at
     }
+    page_link {
+        uuid from_oid PK, FK "the linking page"
+        uuid workspace_id FK
+        uuid to_page PK "the page linked to"
+    }
     notification {
         bigserial id PK
         uuid user_id FK
@@ -189,6 +196,7 @@ erDiagram
 | `collab_update` | the sync socket | Append-only until the compactor folds it into `collab.state`. The compactor deletes exactly the rows it merged. |
 | `collab_version` | the compactor, `POST …/versions` | At most one every 10 minutes while a page changes. The latest 50 are kept per page. |
 | `collab_text` | the compactor's index pass | The plain text of pages, for full-text search. |
+| `page_link` | the compactor's index pass | A page's links to other pages (its `mention` nodes). `to_page` has no foreign key: a link may name a page that was deleted. |
 | `published_page` | publish | The slug is random. Readers use it without an account. |
 | `file_object` | uploads | The bytes are in the object store (a local folder or S3). |
 | `comment_thread`, `comment` | `comments.rs` | Anchors are opaque to the server. A thread is deleted with its last comment. |

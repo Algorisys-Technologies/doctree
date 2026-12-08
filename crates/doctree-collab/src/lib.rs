@@ -14,7 +14,7 @@ pub use shared::{
 };
 pub use table::{Column, Table, Values, cell_text, database_table, row_values};
 pub use text::page_json;
-pub use text::plain_text;
+pub use text::{PageContent, page_content, plain_text};
 
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;

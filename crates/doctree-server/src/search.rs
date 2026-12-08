@@ -74,22 +74,57 @@ pub fn to_tsquery_any(input: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" | "))
 }
 
-/// Index the text of pages that changed since they were last indexed.
+/// Index the text, and the links to other pages, of pages that changed since
+/// they were last indexed.
 pub async fn index_pass(db: &doctree_db::PgPool) -> anyhow::Result<usize> {
     let stale = doctree_db::stale_texts(db, 50).await?;
     let n = stale.len();
     for (oid, workspace, state) in stale {
-        let text =
-            match tokio::task::spawn_blocking(move || doctree_collab::plain_text(&state)).await? {
-                Ok(t) => t,
-                Err(err) => {
-                    tracing::error!(%oid, "cannot read text: {err}");
-                    String::new()
-                }
-            };
-        doctree_db::set_text(db, oid, workspace, &text).await?;
+        let read = match tokio::task::spawn_blocking(move || doctree_collab::page_content(&state))
+            .await?
+        {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::error!(%oid, "cannot read text: {err}");
+                doctree_collab::PageContent::default()
+            }
+        };
+        doctree_db::set_text_and_links(db, oid, workspace, &read.text, &read.links).await?;
     }
     Ok(n)
+}
+
+#[derive(Serialize)]
+pub struct Backlinks {
+    pages: Vec<Uuid>,
+}
+
+/// `GET /api/workspaces/{id}/docs/{oid}/backlinks`: the pages that link to a
+/// page, among those the caller may open. Kept up to date by the indexer, so
+/// a new link shows a few seconds after it is written.
+pub async fn backlinks(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    Path((workspace, oid)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Backlinks>> {
+    if !crate::comments::may_open_page(&state, workspace, user, oid).await? {
+        return Err(crate::error::ApiError::not_found(
+            "no_page",
+            "There is no such page.",
+        ));
+    }
+    let db = state.db()?;
+    let mut pages = doctree_db::backlinks(db, workspace, oid, user).await?;
+    if doctree_db::member_role(db, workspace, user)
+        .await?
+        .as_deref()
+        == Some("guest")
+    {
+        let view = crate::guests::guest_view(&state, workspace, user).await?;
+        let access = crate::guests::guest_access(&state, workspace, &view).await?;
+        pages.retain(|p| access.contains_key(&p.to_string()));
+    }
+    Ok(Json(Backlinks { pages }))
 }
 
 #[cfg(test)]
