@@ -330,13 +330,23 @@ One protocol, with no Redis dependency. Schema:
     `GET /api/public/{slug}` and `GET /api/public/{slug}/files/{file}`.
   - AI: `GET /api/ai` (is it on?) and `POST /api/workspaces/{id}/ai/write`.
 - **Files:**
-  - Bytes go through the server into an `object_store` backend: `DOCTREE_FILES_DIR`
-    by default, S3 when `DOCTREE_S3_BUCKET` is set. Only members of the owning
-    workspace can read a file.
-  - Uploads are images only (PNG, JPEG, GIF, WebP, AVIF). The type is judged from
-    the bytes, never from the client. SVG is refused because it can carry scripts.
-  - Limits: 20 MB per file, 5 GB per workspace, 300 uploads per person per hour.
+  - Bytes stream through the server into an `object_store` backend, chosen per
+    deployment with `DOCTREE_FILE_STORE`: `local` (a folder on the server's
+    disk, `DOCTREE_FILES_DIR`; the default, right for a VPS) or `s3` (AWS or
+    any S3-compatible store: DigitalOcean Spaces, Contabo, R2, B2, MinIO).
+    Nothing holds a whole file in memory. Only members of the owning workspace
+    can read a file.
+  - An upload without a name (`POST …/files`) must be a picture (PNG, JPEG, GIF,
+    WebP, AVIF): image blocks use this. The type is judged from the bytes, never
+    from the client, and SVG is refused because it can carry scripts. With a name
+    (`POST …/files?name=report.pdf`) any file is taken, for file blocks; the
+    name is kept, without any path.
+  - Limits: `DOCTREE_MAX_UPLOAD_MB` per file (100 by default), 5 GB per
+    workspace, 300 uploads per person per hour.
   - Downloads are served with `nosniff`, a sandboxing CSP and immutable caching.
+    Pictures show in place; every other file is `application/octet-stream` with
+    `Content-Disposition: attachment` and its name, so nothing uploaded runs in
+    the app's origin.
   - Documents store `doctree-file:<workspace>/<id>`. The app keeps every file it
     has seen in IndexedDB, so pictures show offline. Device-only workspaces keep
     images only there.

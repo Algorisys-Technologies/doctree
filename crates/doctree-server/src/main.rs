@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
         doctree_server::compactor::spawn(db.clone());
     }
     let mailer = doctree_server::mail::Mailer::from_env()?;
-    let files = doctree_server::files::store_from_env()?;
+    let files = doctree_server::files::Settings::from_env()?;
     let ai = doctree_server::llm::Llm::from_env()?;
     // Workspaces' own AI keys are sealed with this secret.
     let vault_secret = std::env::var("DOCTREE_SECRET_KEY")
@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let app = doctree_server::router(
         doctree_server::AppState::new(db, keys, mailer)
-            .with_files(files)
+            .with_file_settings(files)
             .with_ai(ai)
             .with_ai_setup(ai_setup),
         web_dir,

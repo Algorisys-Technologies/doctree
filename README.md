@@ -93,7 +93,7 @@ web, the desktop and mobile.
 
 - Sign in with email and password, or with a magic link sent by email.
 - Change your name and password in your profile.
-- Images and files go to a local folder or to S3-compatible storage.
+- Images and files go to a folder on the server, or to S3-compatible storage.
 
 ### AI (optional)
 
@@ -136,7 +136,7 @@ Needs Rust (stable), [bun](https://bun.sh), Docker, and the
 bun install
 docker compose up -d                 # Postgres on 127.0.0.1:54329, Mailpit (dev email) on :1025
                                      # every email the server sends lands in http://localhost:8025
-                                     # uploaded images go to ./data/files (see .env.example for S3)
+                                     # uploads go to ./data/files (see .env.example for S3)
 cp .env.example .env
 
 set -a; . ./.env; set +a             # the server reads its settings from the environment
@@ -147,6 +147,31 @@ bun run dev:desktop                  # the same UI in the Tauri desktop shell
 cargo test --workspace               # Rust tests (the end-to-end ones need DATABASE_URL)
 bun run check && bun run test        # TypeScript types + tests
 ```
+
+## Host it on a VPS
+
+One server (a DigitalOcean droplet, a Contabo VPS) runs everything: the API,
+the web app and, by default, the uploaded files.
+
+```sh
+bun install && bun run build                 # the web app, into apps/web/dist
+cargo build --release -p doctree-server      # target/release/doctree-server
+```
+
+Run `doctree-server` with the settings from `.env.example`. Set at least
+`DATABASE_URL`, `DOCTREE_JWT_SECRET`, `DOCTREE_APP_URL` and
+`DOCTREE_WEB_DIR=apps/web/dist`. Put a reverse proxy with TLS (Caddy, nginx)
+in front of port 8730. Let it pass WebSockets, and let it take uploads as large
+as `DOCTREE_MAX_UPLOAD_MB` (in nginx: `client_max_body_size 100m;`).
+
+Files go to one of two places, set by `DOCTREE_FILE_STORE`:
+
+- `local` (the default): a folder on the server, `DOCTREE_FILES_DIR`. Back it up
+  with the database.
+- `s3`: a bucket in DigitalOcean Spaces, Contabo Object Storage, Cloudflare R2,
+  Backblaze B2, MinIO or AWS. Set `DOCTREE_S3_BUCKET`, `DOCTREE_S3_ENDPOINT`,
+  `DOCTREE_S3_REGION` and the access keys. Files still go through the server,
+  which checks who may read them, so the bucket stays private.
 
 ## Licence
 

@@ -75,10 +75,12 @@ pub fn page_content(state: &[u8]) -> Result<PageContent, CollabError> {
                             }
                         }
                         // Cells of a table: keep their words apart.
-                        XmlOut::Element(c) if c.tag().as_ref() == "table_cell" => {
-                            if !line.is_empty() && !line.ends_with(char::is_whitespace) {
-                                line.push(' ');
-                            }
+                        XmlOut::Element(c)
+                            if c.tag().as_ref() == "table_cell"
+                                && !line.is_empty()
+                                && !line.ends_with(char::is_whitespace) =>
+                        {
+                            line.push(' ');
                         }
                         _ => {}
                     }

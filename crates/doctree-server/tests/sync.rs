@@ -45,15 +45,18 @@ async fn start_with_setup(
     ai: Option<doctree_server::llm::Llm>,
     setup: doctree_server::ai_settings::AiSetup,
 ) -> Option<Server> {
+    start_tweaked(move |s| s.with_ai(ai).with_ai_setup(setup)).await
+}
+
+/// A server whose state `tweak` adjusts first.
+async fn start_tweaked(tweak: impl FnOnce(AppState) -> AppState) -> Option<Server> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let db = doctree_db::connect_and_migrate(&url)
         .await
         .expect("database");
     let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
     let app = router(
-        AppState::new(Some(db.clone()), Keys::random(), mailer)
-            .with_ai(ai)
-            .with_ai_setup(setup),
+        tweak(AppState::new(Some(db.clone()), Keys::random(), mailer)),
         None,
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -930,6 +933,78 @@ async fn members_upload_and_read_images() {
     );
     let (status, _, _) = server.raw("GET", &elsewhere, other_token, vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn files_of_any_kind_keep_their_names_and_download() {
+    let Some(server) = start_tweaked(|mut s| {
+        s.max_upload_bytes = 1024 * 1024;
+        s
+    })
+    .await
+    else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let files = format!("/api/workspaces/{workspace}/files");
+
+    // With a name, anything goes; the name loses any path.
+    let pdf = b"%PDF-1.7 pretend pages".to_vec();
+    let (status, _, body) = server
+        .raw(
+            "POST",
+            &format!("{files}?name=..%2FQ1%20plan.pdf"),
+            token,
+            pdf.clone(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let up: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(up["name"], "Q1 plan.pdf");
+    assert_eq!(up["content_type"], "application/pdf");
+    assert_eq!(up["size"], pdf.len());
+    // It comes back as a download, never shown in place.
+    let req = Request::builder()
+        .uri(format!("{files}/{}", up["id"].as_str().unwrap()))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = server.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let h = res.headers();
+    assert_eq!(h["content-type"], "application/octet-stream");
+    assert_eq!(
+        h["content-disposition"],
+        "attachment; filename=\"Q1 plan.pdf\"; filename*=UTF-8''Q1%20plan.pdf"
+    );
+    assert_eq!(
+        res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        pdf
+    );
+
+    // A script with a name is just a file to download.
+    let (status, _, body) = server
+        .raw(
+            "POST",
+            &format!("{files}?name=x.svg"),
+            token,
+            b"<svg onload=alert(1)>".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let up: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(up["content_type"], "application/octet-stream");
+
+    // Past the limit, the upload stops and nothing is kept.
+    let big = vec![7u8; 1024 * 1024 + 1];
+    let (status, _, body) = server
+        .raw("POST", &format!("{files}?name=big.bin"), token, big)
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let err: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(err["message"], "Files can be at most 1 MB.");
 }
 
 #[tokio::test]

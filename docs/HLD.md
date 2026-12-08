@@ -194,7 +194,8 @@ flowchart LR
 
 - Configuration comes from the environment: `DATABASE_URL`,
   `DOCTREE_JWT_SECRET`, `DOCTREE_APP_URL`, `DOCTREE_SMTP_URL`,
-  `DOCTREE_FILES_DIR` or `DOCTREE_S3_BUCKET`, and optionally an AI key
+  `DOCTREE_FILE_STORE` (a folder on the server, or an S3-compatible bucket),
+  `DOCTREE_MAX_UPLOAD_MB`, and optionally an AI key
   (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`). See `.env.example`.
 - Migrations run when the server starts.
 - In development, `docker compose up -d` starts PostgreSQL and Mailpit.

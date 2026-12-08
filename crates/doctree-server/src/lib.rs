@@ -46,6 +46,8 @@ pub struct AppState {
     pub mailer: Arc<Mailer>,
     pub limits: Arc<RateLimiter>,
     pub files: Arc<dyn object_store::ObjectStore>,
+    /// The largest upload, in bytes.
+    pub max_upload_bytes: u64,
     /// The server's own AI, when it has an API key.
     pub ai: Option<Arc<llm::Llm>>,
     /// Workspaces' own AI keys, and how to reach each provider.
@@ -61,6 +63,7 @@ impl AppState {
             mailer: Arc::new(mailer),
             limits: Arc::default(),
             files: files::memory_store(),
+            max_upload_bytes: files::DEFAULT_MAX_UPLOAD_MB * 1024 * 1024,
             ai: None,
             ai_setup: Arc::default(),
         }
@@ -78,6 +81,12 @@ impl AppState {
 
     pub fn with_files(mut self, store: Arc<dyn object_store::ObjectStore>) -> Self {
         self.files = store;
+        self
+    }
+
+    pub fn with_file_settings(mut self, settings: files::Settings) -> Self {
+        self.files = settings.store;
+        self.max_upload_bytes = settings.max_upload_bytes;
         self
     }
 
@@ -178,7 +187,7 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/public/{slug}/files/{file}", get(publish::file))
         .route(
             "/workspaces/{id}/files",
-            post(files::upload).layer(axum::extract::DefaultBodyLimit::max(files::MAX_FILE_BYTES)),
+            post(files::upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/workspaces/{id}/files/{file}", get(files::download))
         .route("/workspaces/{id}/shared", get(guests::shared))

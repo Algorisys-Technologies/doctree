@@ -1022,8 +1022,11 @@ pub struct FileRow {
     pub object_key: String,
     pub content_type: String,
     pub size_bytes: i64,
+    /// The name it was uploaded with; empty for images.
+    pub name: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn create_file(
     pool: &PgPool,
     id: Uuid,
@@ -1032,10 +1035,11 @@ pub async fn create_file(
     object_key: &str,
     content_type: &str,
     size_bytes: i64,
+    name: &str,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO file_object (id, workspace_id, owner_id, object_key, content_type, size_bytes)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO file_object (id, workspace_id, owner_id, object_key, content_type, size_bytes, name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id)
     .bind(workspace)
@@ -1043,24 +1047,28 @@ pub async fn create_file(
     .bind(object_key)
     .bind(content_type)
     .bind(size_bytes)
+    .bind(name)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// A file, only if it belongs to `workspace`.
 pub async fn file(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Option<FileRow>> {
-    let row: Option<(String, String, i64)> =
-        sqlx::query_as("SELECT object_key, content_type, size_bytes FROM file_object WHERE id = $1 AND workspace_id = $2")
-            .bind(id)
-            .bind(workspace)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.map(|(object_key, content_type, size_bytes)| FileRow {
-        object_key,
-        content_type,
-        size_bytes,
-    }))
+    let row: Option<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT object_key, content_type, size_bytes, name FROM file_object WHERE id = $1 AND workspace_id = $2",
+    )
+    .bind(id)
+    .bind(workspace)
+    .fetch_optional(pool)
+    .await?;
+    Ok(
+        row.map(|(object_key, content_type, size_bytes, name)| FileRow {
+            object_key,
+            content_type,
+            size_bytes,
+            name,
+        }),
+    )
 }
 
 /// Bytes stored for a workspace, for its quota.

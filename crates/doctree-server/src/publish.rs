@@ -7,7 +7,6 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use object_store::path::Path as StorePath;
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -196,46 +195,22 @@ pub async fn file(
     let row = doctree_db::file(state.db()?, published.workspace_id, file)
         .await?
         .ok_or_else(|| ApiError::not_found("file_not_found", "No such file."))?;
-    let bytes = state
-        .files
-        .get(&StorePath::from(row.object_key.as_str()))
-        .await
-        .map_err(|e| ApiError::internal(format!("reading a file: {e}")))?
-        .bytes()
-        .await
-        .map_err(|e| ApiError::internal(format!("reading a file: {e}")))?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_str(&row.content_type)
-            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
-    );
     // Short: unpublishing should take effect soon.
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; sandbox"),
-    );
-    Ok((headers, bytes).into_response())
+    crate::files::serve(&state, &row, "public, max-age=300").await
 }
 
-/// Whether an image block of the page has this `src`.
+/// Whether an image or file block of the page has this `src`.
 fn shows_file(doc: &Value, src: &str) -> bool {
     match doc {
         Value::Object(node) => {
-            (node.get("type").and_then(Value::as_str) == Some("image")
-                && node
-                    .get("attrs")
-                    .and_then(|a| a.get("src"))
-                    .and_then(Value::as_str)
-                    == Some(src))
+            (matches!(
+                node.get("type").and_then(Value::as_str),
+                Some("image" | "file")
+            ) && node
+                .get("attrs")
+                .and_then(|a| a.get("src"))
+                .and_then(Value::as_str)
+                == Some(src))
                 || node.get("content").is_some_and(|c| shows_file(c, src))
         }
         Value::Array(items) => items.iter().any(|i| shows_file(i, src)),
