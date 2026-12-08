@@ -1,5 +1,8 @@
 # Doctree architecture (v1 plan)
 
+See also: [HLD.md](HLD.md) (the system), [LLD.md](LLD.md) (modules, APIs,
+algorithms) and [ERD.md](ERD.md) (tables and Yjs docs).
+
 Doctree is a local-first workspace for pages, documents and databases.
 Licence: AGPL-3.0 (for now). The block editor packages are written from our
 own design only, so they can later move into zen-ui (see "Block editor").
