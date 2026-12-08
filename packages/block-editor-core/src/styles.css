@@ -181,3 +181,80 @@
 /* Wide embeds scroll inside their block, not the page. */
 .zbe-embed { min-width: 0; max-width: 100%; }
 .zbe-embed-body { overflow-x: auto; }
+
+/* Tables: cells of inline text, a scrolling box, "+" buttons and a "⋯" menu. */
+.zbe-table {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) 1.5rem;
+  grid-template-rows: auto auto;
+  justify-content: start;
+  margin-top: 6px;
+  margin-bottom: 6px;
+  padding-left: calc(var(--zbe-indent, 0) * var(--zbe-step));
+}
+.zbe-table-scroll { grid-column: 1; grid-row: 1; overflow-x: auto; min-width: 0; }
+.zbe-table-side { grid-column: 2; grid-row: 1; position: relative; display: flex; flex-direction: column; margin-left: 2px; }
+.zbe-table-add-row { grid-column: 1; grid-row: 2; }
+.zbe-table table { border-collapse: collapse; table-layout: auto; white-space: pre-wrap; }
+.zbe-table td {
+  border: 1px solid var(--zbe-border);
+  padding: 6px 10px;
+  min-width: 7em;
+  max-width: 28em;
+  vertical-align: top;
+  line-height: 1.5;
+}
+.zbe-table[data-header="true"] tr:first-child td { background: var(--zbe-soft); font-weight: 600; }
+.zbe-table.ProseMirror-selectednode table { outline: 2px solid var(--zbe-accent); outline-offset: 2px; }
+
+.zbe-table-add, .zbe-table-menu-btn {
+  border: none;
+  background: transparent;
+  color: var(--zbe-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.zbe-table-menu-btn { height: 1.6rem; flex: none; }
+.zbe-table-add-col { flex: 1; min-height: 1.5rem; }
+.zbe-table-add-row { height: 1.25rem; margin-top: 2px; width: 100%; }
+.zbe-table:hover :is(.zbe-table-add, .zbe-table-menu-btn),
+.zbe-table-active :is(.zbe-table-add, .zbe-table-menu-btn),
+.zbe-table-menu-open .zbe-table-menu-btn { opacity: 1; }
+.zbe-table-add:hover, .zbe-table-menu-btn:hover { background: var(--zbe-soft); color: var(--zbe-fg); }
+
+.zbe-table-menu {
+  position: absolute;
+  top: 1.75rem;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 11rem;
+  padding: 4px;
+  background: var(--zen-color-background, #fff);
+  border: 1px solid var(--zbe-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+  font-size: 0.875rem;
+  user-select: none;
+}
+.zbe-table-menu[hidden] { display: none; }
+.zbe-table-menu button {
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--zbe-fg);
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font: inherit;
+}
+.zbe-table-menu button:hover { background: var(--zbe-soft); }
+.zbe-table-menu button.zbe-danger { color: var(--zen-color-destructive, #dc2626); }
+.ProseMirror[contenteditable="false"] :is(.zbe-table-side, .zbe-table-add-row) { display: none; }
+@media (hover: none) { .zbe-table-add, .zbe-table-menu-btn { opacity: 1; } }

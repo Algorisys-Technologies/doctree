@@ -19,7 +19,7 @@ web, the desktop and mobile.
 ### Pages and the editor
 
 - A block editor: text, three heading levels, bulleted and numbered lists,
-  to-dos, toggles, quotes, callouts, code blocks, dividers and images.
+  to-dos, toggles, quotes, callouts, code blocks, dividers, tables and images.
 - Type `/` for the block menu. Markdown shortcuts work as you type
   (`#`, `-`, `1.`, `[]`).
 - Drag blocks by their handle to move them. Tab and Shift+Tab nest them.

@@ -78,6 +78,9 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
           ? `![${escapeText(String(block.attrs.alt ?? ""))}](${linkTarget(opts.imageSrc?.(String(block.attrs.src)) ?? String(block.attrs.src))})`
           : "";
         break;
+      case "table":
+        md = tableMarkdown(block, opts);
+        break;
       case "embed":
         md = opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "";
         break;
@@ -105,6 +108,43 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
       .trim() + "\n"
   );
 }
+
+/** A table as a GFM table. Markdown tables always have a header row: without one, the header cells are left empty. */
+function tableMarkdown(table: PMNode, opts: ToMarkdownOptions): string {
+  const rows: string[][] = [];
+  table.forEach((row) => {
+    const cells: string[] = [];
+    row.forEach((cell) => cells.push(inlineMarkdown(cell, opts).replace(/<br>/g, " ").replace(/\|/g, "\\|")));
+    rows.push(cells);
+  });
+  const cols = Math.max(1, ...rows.map((r) => r.length));
+  const line = (cells: string[]) => `| ${Array.from({ length: cols }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+  const head = table.attrs.header ? rows.shift()! : [];
+  return [line(head), `|${" --- |".repeat(cols)}`, ...rows.map(line)].join("\n");
+}
+
+/** The cells of a Markdown table row: split on unescaped pipes, outer pipes optional. */
+function tableCells(line: string): string[] {
+  let body = line.trim();
+  if (body.startsWith("|")) body = body.slice(1);
+  if (body.endsWith("|") && !body.endsWith("\\|")) body = body.slice(0, -1);
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]!;
+    if (c === "\\" && body[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (c === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += c;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+const TABLE_RULE = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
 
 function longestRun(s: string, ch: string): number {
   let best = 0;
@@ -206,7 +246,7 @@ function inlineMarkdown(block: PMNode, opts: ToMarkdownOptions = {}): string {
 
 // ---- reading -------------------------------------------------------------
 
-type Block = { type: string; attrs: Record<string, unknown>; text?: string; code?: string };
+type Block = { type: string; attrs: Record<string, unknown>; text?: string; code?: string; rows?: string[][] };
 
 /** Read Markdown into a document of the editor's schema. Block ids are left for the editor to assign. */
 export function fromMarkdown(markdown: string, opts: FromMarkdownOptions = {}): PMNode {
@@ -262,6 +302,26 @@ function readMarkdown(markdown: string): PMNode {
       blocks.push({ type: "code", attrs: { indent, language: fence[2] ?? "" }, code: code.join("\n") });
       continue;
     }
+    // A table: a row of cells, then a rule of dashes, then more rows.
+    if (
+      body.includes("|") &&
+      i + 1 < lines.length &&
+      TABLE_RULE.test(lines[i + 1]!.trim()) &&
+      tableCells(lines[i + 1]!).length === tableCells(body).length
+    ) {
+      flush();
+      const indent = levelOf(spaces);
+      const head = tableCells(body);
+      const rows = [head];
+      // Rows run to a blank line or the start of another kind of block.
+      for (i += 2; i < lines.length && lines[i]!.trim() && !/^(#{1,6}\s|>|```|~~~|[-*+]\s|\d{1,9}[.)]\s)/.test(lines[i]!.trim()); i++) {
+        rows.push(tableCells(lines[i]!));
+      }
+      i--;
+      const header = head.some((c) => c !== "");
+      blocks.push({ type: "table", attrs: { indent, header }, rows: header ? rows : rows.slice(1).length ? rows.slice(1) : rows });
+      continue;
+    }
     let m: RegExpMatchArray | null;
     if ((m = body.match(/^(#{1,6})\s+(.*?)\s*#*$/))) {
       flush();
@@ -304,6 +364,18 @@ function readMarkdown(markdown: string): PMNode {
   flush();
   const nodes = blocks.map((b) => {
     const type = schema.nodes[b.type]!;
+    if (b.rows) {
+      const cols = Math.max(1, ...b.rows.map((r) => r.length));
+      return type.create(
+        b.attrs,
+        b.rows.map((r) =>
+          schema.nodes.table_row!.create(
+            null,
+            Array.from({ length: cols }, (_, c) => schema.nodes.table_cell!.create(null, r[c] ? parseInline(r[c]!) : null)),
+          ),
+        ),
+      );
+    }
     if (b.code !== undefined) return type.create(b.attrs, b.code ? schema.text(b.code) : null);
     return type.create(b.attrs, b.text !== undefined ? parseInline(b.text) : null);
   });

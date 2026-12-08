@@ -60,6 +60,12 @@ pub fn page_content(state: &[u8]) -> Result<PageContent, CollabError> {
                                 links.push(id);
                             }
                         }
+                        // Cells of a table: keep their words apart.
+                        XmlOut::Element(c) if c.tag().as_ref() == "table_cell" => {
+                            if !line.is_empty() && !line.ends_with(char::is_whitespace) {
+                                line.push(' ');
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -198,6 +204,27 @@ mod tests {
             .encode_state_as_update_v1(&StateVector::default());
         assert_eq!(plain_text(&state).unwrap(), "Trip plans\nPack light.");
         assert_eq!(plain_text(&[]).unwrap(), "");
+    }
+
+    #[test]
+    fn reads_table_cells_apart() {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        {
+            let mut txn = doc.transact_mut();
+            let table = content.push_back(&mut txn, XmlElementPrelim::empty("table"));
+            for cells in [["Name", "Score"], ["Ada", "10"]] {
+                let row = table.push_back(&mut txn, XmlElementPrelim::empty("table_row"));
+                for text in cells {
+                    let cell = row.push_back(&mut txn, XmlElementPrelim::empty("table_cell"));
+                    cell.push_back(&mut txn, XmlTextPrelim::new(text));
+                }
+            }
+        }
+        let state = doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert_eq!(plain_text(&state).unwrap(), "Name Score Ada 10");
     }
 
     #[test]

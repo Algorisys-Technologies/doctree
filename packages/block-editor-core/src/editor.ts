@@ -12,10 +12,11 @@ import { ImageView, filesPlugin, type FileHandler, type FileMessages } from "./f
 import { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 import { EmbedView, type EmbedMessages, type EmbedRenderer } from "./embeds";
 import { schema } from "./schema";
+import { TableView, tablePlugins, type TableMessages } from "./tables";
 import { removeSlashText, slashPlugin, type SlashOptions } from "./slash";
 import { MentionView, mentionPlugin, type MentionOptions, type MentionState } from "./mentions";
 
-export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages {}
+export interface EditorMessages extends PlaceholderMessages, NodeViewMessages, FileMessages, EmbedMessages, TableMessages {}
 
 export const defaultMessages: EditorMessages = {
   empty: "Type '/' for commands",
@@ -32,6 +33,17 @@ export const defaultMessages: EditorMessages = {
   imageFailed: "This image could not be loaded.",
   imageEmpty: "No image",
   embedUnknown: "This block cannot be shown here.",
+  tableMenu: "Table options",
+  tableAddRow: "Add a row",
+  tableAddColumn: "Add a column",
+  tableRowAbove: "Row above",
+  tableRowBelow: "Row below",
+  tableColumnLeft: "Column left",
+  tableColumnRight: "Column right",
+  tableDeleteRow: "Delete row",
+  tableDeleteColumn: "Delete column",
+  tableDeleteTable: "Delete table",
+  tableHeaderRow: "Header row",
 };
 
 export interface BlockEditorOptions {
@@ -79,6 +91,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     ...(opts.mentions ? [mentionPlugin({ trigger: opts.mentions.trigger, ...opts.mentionUi })] : []),
     ...(opts.files ? [filesPlugin(opts.files, messages)] : []),
     blockInputRules(),
+    ...tablePlugins(),
     ...blockKeymap(adapter.undo, adapter.redo),
     ...adapter.plugins(schema),
     idsPlugin({ generate: opts.generateId, skip: adapter.isRemote?.bind(adapter) }),
@@ -95,6 +108,7 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     nodeViews: {
       ...blockNodeViews(messages),
       image: (node, view, getPos) => new ImageView(node, view, getPos, opts.files, messages),
+      table: (node, view, getPos) => new TableView(node, view, getPos, messages),
       mention: (node) => {
         const v = new MentionView(node, opts.mentions, (gone) => mentionViews.delete(gone));
         mentionViews.add(v);

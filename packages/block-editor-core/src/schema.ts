@@ -20,7 +20,7 @@ export const TEXT_BLOCKS = [
   "quote",
   "callout",
 ] as const;
-export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed"] as const;
+export const BLOCK_TYPES = [...TEXT_BLOCKS, "code", "divider", "image", "embed", "table"] as const;
 export type BlockType = (typeof BLOCK_TYPES)[number];
 
 const baseAttrs = { id: { default: null }, indent: { default: 0 } };
@@ -220,6 +220,48 @@ nodes.embed = {
       style: `--zbe-indent:${n.attrs.indent}`,
     },
   ],
+};
+
+// A simple table: one block whose rows hold cells of inline text. Blocks never
+// nest inside cells, so the document stays a flat list of blocks.
+// `header` styles the first row as a header row.
+nodes.table = {
+  group: "block",
+  content: "table_row+",
+  isolating: true,
+  attrs: { ...baseAttrs, header: { default: true } },
+  parseDOM: [
+    {
+      tag: "div[data-block-type=table]",
+      priority: 60,
+      contentElement: "tbody",
+      getAttrs: (el: HTMLElement) => ({ indent: indentOf(el), header: el.getAttribute("data-header") !== "false" }),
+    },
+    { tag: "table", getAttrs: (el: HTMLElement) => ({ header: !!el.querySelector("th, thead") }) },
+  ],
+  toDOM: (n) => [
+    "div",
+    {
+      class: "zbe-block zbe-table",
+      "data-block-type": "table",
+      "data-id": n.attrs.id ?? "",
+      "data-indent": String(n.attrs.indent),
+      "data-header": String(n.attrs.header),
+      style: `--zbe-indent:${n.attrs.indent}`,
+    },
+    ["table", ["tbody", 0]],
+  ],
+};
+nodes.table_row = {
+  content: "table_cell+",
+  parseDOM: [{ tag: "tr" }],
+  toDOM: () => ["tr", 0],
+};
+nodes.table_cell = {
+  content: "inline*",
+  isolating: true,
+  parseDOM: [{ tag: "td" }, { tag: "th" }],
+  toDOM: () => ["td", 0],
 };
 
 // A mention: an inline reference the app knows how to draw and open (a page,

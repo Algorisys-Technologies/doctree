@@ -52,7 +52,8 @@ export function slashPlugin(opts: SlashOptions = {}) {
       handleTextInput(view, from, _to, text) {
         if (text !== "/") return false;
         const $from = view.state.doc.resolve(from);
-        if ($from.parent.type.spec.code) return false;
+        // Only in top-level blocks: not in table cells and the like.
+        if ($from.parent.type.spec.code || $from.depth !== 1) return false;
         const before = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
         if (before !== "" && !/\s/.test(before)) return false;
         const tr = view.state.tr.insertText("/", from).setMeta(slashKey, { active: true, from, query: "" });

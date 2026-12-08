@@ -16,6 +16,26 @@ export { blockNodeViews, type NodeViewMessages } from "./nodeviews";
 export { slashPlugin, slashKey, closeSlash, removeSlashText, openSlash, type SlashState, type SlashOptions } from "./slash";
 export { filesPlugin, uploadImages, ImageView, type FileHandler, type FileMessages } from "./files";
 export { insertEmbed, EmbedView, type EmbedAttrs, type EmbedContext, type EmbedInstance, type EmbedRenderer, type EmbedMessages } from "./embeds";
+export {
+  TableView,
+  tablePlugins,
+  tableKey,
+  cellAt,
+  cellPos,
+  createTable,
+  insertTable,
+  goToCell,
+  cellEnter,
+  exitTable,
+  addRow,
+  addColumn,
+  deleteRow,
+  deleteColumn,
+  deleteTable,
+  toggleHeaderRow,
+  type CellRef,
+  type TableMessages,
+} from "./tables";
 export { defaultBlockItems, filterBlockItems, type BlockItem } from "./blocks";
 export { createBlockEditor, defaultMessages, type BlockEditor, type BlockEditorOptions, type EditorMessages } from "./editor";
 export { jsonAdapter, type JSONDoc } from "./adapters/json";

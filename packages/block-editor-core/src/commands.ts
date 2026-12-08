@@ -21,6 +21,8 @@ export function setBlockType(type: NodeType, attrs: Attrs = {}): Command {
       const pos = posOfBlock(tr.doc, i);
       const node = tr.doc.child(i);
       const merged = { ...attrs, id: node.attrs.id, indent: node.attrs.indent };
+      // A table holds rows of cells: turning it into another block would lose them.
+      if (node.type === schema.nodes.table) continue;
       if (node.isTextblock && type.isTextblock) {
         if (node.type === type && Object.entries(attrs).every(([k, v]) => node.attrs[k] === v)) continue;
         // clearIncompatible drops marks code blocks do not allow.
