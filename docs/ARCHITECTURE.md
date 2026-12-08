@@ -461,6 +461,45 @@ One protocol, with no Redis dependency. Schema:
   existing index is enough to start, and vectors can come later if questions
   need them.
 
+## Comments and the inbox
+
+- A thread sits on a range of a page's text. The range is two Yjs relative
+  positions (`Y.encodeRelativePosition`, made with y-prosemirror's
+  `absolutePositionToRelativePosition`), stored in Postgres as bytes
+  (`comment_thread.anchor_start`, `anchor_end`) and sent as hex. The server
+  never reads them. The page's doc is not touched, so anyone who can open a
+  page can comment on it, guests who may only view it included, and comments
+  never show up in exports, published pages or versions.
+- The editor draws the ranges as decorations (`apps/web/src/comments/plugin.ts`).
+  A local edit reaches Yjs only after ProseMirror applies it, so the plugin
+  reads the anchors again only when Yjs is up to date (remote changes, undo,
+  a refresh after new comments) and otherwise maps the highlights through the
+  edit. A range whose text was deleted no longer resolves: its thread is
+  listed as "(deleted)". Text deleted and brought back by undo keeps its
+  thread until the page is reloaded (Yjs does not store the link between the
+  deleted text and its restored copy).
+- `GET/POST /api/workspaces/{id}/docs/{oid}/comments` lists a page's threads
+  (with the names of everyone in them) and starts one. `POST`/`PATCH
+  /comments/{thread}` replies and resolves or reopens; `PATCH`/`DELETE
+  /comments/{thread}/{comment}` edits or deletes one's own comment (a thread
+  goes with its last comment). A reply reopens a resolved thread. Access is
+  `comments::may_open_page`: a member, unless it is someone else's private
+  page; a guest, if the page is shared with them.
+- Mentions are user ids sent with the comment; the text holds "@Name". The
+  server keeps only people who can open the page. A mention puts the comment
+  in that person's inbox (`notification`) and emails them a link
+  (`#/w/{workspace}/p/{page}?thread={thread}`, which switches workspace if
+  needed), at most 20 such emails an hour per person. A new comment also goes
+  to the inbox of everyone already in the thread (no email).
+- `GET /api/workspaces/{id}/inbox` (`?count=true` for the badge) and `POST
+  /inbox/read` (ids, a thread, or everything). Opening a thread marks its
+  entries read. The app checks for new comments every 15 seconds on an open
+  page and the badge every minute; there is no push over the socket yet.
+- The side panel lists open threads in the order of the text, then those
+  whose text is gone; resolved ones on demand. Below 960px it is a sheet at
+  the bottom of the screen. In a read-only editor the selection bubble shows
+  only the app's buttons (here, Comment).
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
@@ -486,8 +525,9 @@ One protocol, with no Redis dependency. Schema:
    narrow screens (below 720px the sidebar is an overlay opened from a top bar,
    and touch screens show row actions on the selected row); Android and iOS
    builds in CI; version history for pages.
-5. **Collaboration.** To do: comments and @mentions with an inbox, links
-   between pages and backlinks, OAuth sign-in (Google, GitHub).
+5. **Collaboration.** Done: comments on text, @mentions, an inbox and mention
+   emails. To do: links between pages and backlinks, OAuth sign-in (Google,
+   GitHub).
 6. **AI (last).** Done: writer actions in the editor, and "Ask your
    workspace" over the full-text index. To do, after everything else: more AI
    features, and pgvector if questions need it.

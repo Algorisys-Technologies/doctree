@@ -133,6 +133,53 @@ export interface PageAccess {
   invites: Array<{ email: string; can_write: boolean; expires_at: string }>;
 }
 
+/** One comment of a thread. */
+export interface CommentInfo {
+  id: string;
+  authorId: string | null;
+  body: string;
+  /** The people mentioned, by id. */
+  mentions: string[];
+  createdAt: string;
+  editedAt: string | null;
+}
+
+/** A comment thread on a range of a page's text. */
+export interface ThreadInfo {
+  id: string;
+  /** Yjs relative positions, hex-encoded. */
+  anchorStart: string;
+  anchorEnd: string;
+  /** The text commented on, when the thread started. */
+  quote: string;
+  createdBy: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  comments: CommentInfo[];
+}
+
+export interface PageComments {
+  threads: ThreadInfo[];
+  /** Names of everyone who wrote, resolved or was mentioned. */
+  people: Record<string, string>;
+}
+
+/** An entry of a person's inbox. */
+export interface InboxEntry {
+  id: number;
+  kind: "mention" | "reply";
+  oid: string;
+  threadId: string;
+  commentId: string;
+  actorId: string | null;
+  actorName: string | null;
+  body: string;
+  quote: string;
+  createdAt: string;
+  read: boolean;
+}
+
 /**
  * A signed-in account. Access tokens live in memory and are renewed with the
  * refresh token (which rotates on every use) shortly before they expire.
@@ -387,6 +434,59 @@ export class Session {
   /** Save the page as it is now as a version. */
   saveVersion(workspaceId: string, pageId: string) {
     return this.authed<{ id: number | null }>(`/api/workspaces/${workspaceId}/docs/${pageId}/versions`, { method: "POST" });
+  }
+
+  /** Every comment thread on a page. */
+  comments(workspaceId: string, pageId: string) {
+    return this.authed<PageComments>(`/api/workspaces/${workspaceId}/docs/${pageId}/comments`);
+  }
+
+  startThread(
+    workspaceId: string,
+    pageId: string,
+    t: { anchorStart: string; anchorEnd: string; quote: string; body: string; mentions: string[] },
+  ) {
+    return this.authed<{ thread: string; comment: string }>(`/api/workspaces/${workspaceId}/docs/${pageId}/comments`, {
+      method: "POST",
+      body: JSON.stringify(t),
+    });
+  }
+
+  reply(workspaceId: string, threadId: string, body: string, mentions: string[]) {
+    return this.authed<{ thread: string; comment: string }>(`/api/workspaces/${workspaceId}/comments/${threadId}`, {
+      method: "POST",
+      body: JSON.stringify({ body, mentions }),
+    });
+  }
+
+  resolveThread(workspaceId: string, threadId: string, resolved: boolean) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/comments/${threadId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ resolved }),
+    });
+  }
+
+  editComment(workspaceId: string, threadId: string, commentId: string, body: string, mentions: string[]) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/comments/${threadId}/${commentId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ body, mentions }),
+    });
+  }
+
+  deleteComment(workspaceId: string, threadId: string, commentId: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/comments/${threadId}/${commentId}`, { method: "DELETE" });
+  }
+
+  /** The inbox, newest first; with `countOnly`, just the number unread. */
+  inbox(workspaceId: string, countOnly = false) {
+    return this.authed<{ notifications: InboxEntry[]; unread: number }>(
+      `/api/workspaces/${workspaceId}/inbox${countOnly ? "?count=true" : ""}`,
+    );
+  }
+
+  /** Mark inbox entries read: these ids, a thread's, or (with neither) all. */
+  markRead(workspaceId: string, which: { ids?: number[]; thread?: string } = {}) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/inbox/read`, { method: "POST", body: JSON.stringify(which) });
   }
 
   published(workspaceId: string) {

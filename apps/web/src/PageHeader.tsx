@@ -1,4 +1,4 @@
-import { Show, createResource, createSignal } from "solid-js";
+import { Show, createResource, createSignal, type JSX } from "solid-js";
 import {
   Button,
   DropdownMenu,
@@ -25,6 +25,8 @@ export function PageHeader(props: {
   /** Enter or ↓ in the title: move into the page. */
   onLeaveTitle?(): void;
   titleRef?(el: HTMLInputElement): void;
+  /** More buttons for the top row, before the page menu. */
+  actions?: JSX.Element;
 }) {
   const isGuest = props.ws.role === "guest";
   const [sharing, setSharing] = createSignal(false);
@@ -112,6 +114,7 @@ export function PageHeader(props: {
             onOpenChange={setSharing}
           />
         </Show>
+        {props.actions}
         <DropdownMenu open={menuOpen()} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger class="dt-icon-btn" aria-label="More page actions" title="More">
             <Icon name="more-vertical" size={16} />

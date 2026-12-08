@@ -232,6 +232,9 @@ export function BlockEditor(props: BlockEditorProps) {
     const onBlur = () => setFocused(false);
     v.dom.addEventListener("focus", onFocus);
     v.dom.addEventListener("blur", onBlur);
+    // A read-only editor never has focus: its bubble follows the page's selection.
+    const onSelection = () => !v.editable && setVersion((n) => n + 1);
+    document.addEventListener("selectionchange", onSelection);
     props.onReady?.(core);
     // Editable can change later (e.g. someone's access to the page changed).
     createEffect(
@@ -244,6 +247,7 @@ export function BlockEditor(props: BlockEditorProps) {
     onCleanup(() => {
       v.dom.removeEventListener("focus", onFocus);
       v.dom.removeEventListener("blur", onBlur);
+      document.removeEventListener("selectionchange", onSelection);
       core?.destroy();
     });
   });

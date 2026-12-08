@@ -4,11 +4,12 @@ import { ApiError, Session, defaultServer } from "./api";
 import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
 import { DatabasePage } from "./database/DatabasePage";
-import { route } from "./route";
+import { linkedWorkspace, route, withoutWorkspace } from "./route";
 import { Sidebar } from "./Sidebar";
 import { MobileBar } from "./MobileBar";
 import { AiPanel } from "./ai/assist";
 import { AskPanel, canAsk, useAskShortcut } from "./ai/AskPanel";
+import { InboxPanel } from "./comments/Inbox";
 import { QuickFind, findOpen, openQuickFind, setFindOpen, useQuickFindShortcut } from "./QuickFind";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
@@ -61,6 +62,12 @@ async function open(mode: Mode): Promise<Workspace | null> {
     if (err instanceof ApiError && err.status === 401) throw err;
     // Offline: carry on with the workspaces we saw last time.
   }
+  // A link into another workspace (from an email) opens that one.
+  const linked = linkedWorkspace();
+  if (linked) {
+    if (session.workspaces.some((w) => w.id === linked)) session.select(linked);
+    location.replace(withoutWorkspace());
+  }
   const ws = session.current;
   if (!ws) throw new Error("This account has no workspace yet. Connect to the server once to download it.");
   return openCloudWorkspace(store, session, ws.id);
@@ -110,7 +117,15 @@ export function App() {
   // An email link pasted into (or opened in) a tab that is already running.
   const onHash = () => {
     const link = takeEmailLink();
-    if (link) switchTo({ kind: "link", link });
+    if (link) return switchTo({ kind: "link", link });
+    const linked = linkedWorkspace();
+    if (!linked) return;
+    const session = current?.session;
+    if (session && linked !== current!.id && session.workspaces.some((w) => w.id === linked)) {
+      // Open that workspace, keeping the link: `open` follows it.
+      closeCurrent();
+      setMode({ kind: "cloud", session });
+    } else location.replace(withoutWorkspace());
   };
   window.addEventListener("hashchange", onHash);
   onCleanup(() => window.removeEventListener("hashchange", onHash));
@@ -164,6 +179,9 @@ export function App() {
                     <AiPanel />
                     <Show when={canAsk(w)}>
                       <AskPanel ws={w} />
+                    </Show>
+                    <Show when={w.session}>
+                      <InboxPanel ws={w} />
                     </Show>
                     <Show when={w.status() === "unauthorized"}>
                       <div class="dt-banner">

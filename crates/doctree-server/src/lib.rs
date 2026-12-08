@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod ask;
 pub mod auth;
+pub mod comments;
 pub mod compactor;
 pub mod error;
 pub mod files;
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router, extract::State};
 use serde::Serialize;
 use tower_http::cors::{Any, CorsLayer};
@@ -133,6 +134,20 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
             "/workspaces/{id}/docs/{oid}/versions/{version}",
             get(versions::get),
         )
+        .route(
+            "/workspaces/{id}/docs/{oid}/comments",
+            get(comments::list).post(comments::create),
+        )
+        .route(
+            "/workspaces/{id}/comments/{thread}",
+            post(comments::reply).patch(comments::resolve),
+        )
+        .route(
+            "/workspaces/{id}/comments/{thread}/{comment}",
+            patch(comments::edit).delete(comments::delete),
+        )
+        .route("/workspaces/{id}/inbox", get(comments::inbox))
+        .route("/workspaces/{id}/inbox/read", post(comments::mark_read))
         .route("/workspaces/{id}/published", get(publish::list))
         .route(
             "/workspaces/{id}/pages/{page}/publish",

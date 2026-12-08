@@ -22,6 +22,7 @@ import { go, route } from "./route";
 import { ProfileDialog } from "./ProfileDialog";
 import { openQuickFind } from "./QuickFind";
 import { canAsk, setAskOpen } from "./ai/AskPanel";
+import { setInboxOpen, useUnread } from "./comments/Inbox";
 import { importMarkdown } from "./markdown";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -233,6 +234,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const allIds = (items: TreeItem[]): string[] => items.flatMap((i) => [i.id, ...allIds(i.children)]);
   const shownExpanded = () => (filter().trim() ? allIds(spaces()) : expanded());
 
+  const unread = useUnread(props.ws);
   return (
     <ZenSidebar class="dt-sidebar">
       <SidebarHeader>
@@ -265,6 +267,22 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               onClick={() => setAskOpen(true)}
             >
               <Icon name="star" size={15} />
+            </button>
+          </Show>
+          <Show when={props.ws.session}>
+            <button
+              type="button"
+              class="dt-row-btn dt-find-btn dt-inbox-btn"
+              aria-label={unread() ? `Inbox, ${unread()} unread` : "Inbox"}
+              title="Inbox: mentions and replies"
+              onClick={() => setInboxOpen(true)}
+            >
+              <Icon name="bell" size={15} />
+              <Show when={unread() > 0}>
+                <span class="dt-badge" aria-hidden="true">
+                  {unread() > 99 ? "99+" : unread()}
+                </span>
+              </Show>
             </button>
           </Show>
         </div>

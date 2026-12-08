@@ -1134,3 +1134,307 @@ pub async fn published_in(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Pu
     .fetch_all(pool)
     .await
 }
+
+// ---------------------------------------------------------------------------
+// Comments and the inbox
+
+/// How people are named to others: their name, or the part of their email
+/// before the @ (guests do not get to see members' addresses).
+const DISPLAY_NAME: &str =
+    "CASE WHEN u.name <> '' THEN u.name ELSE split_part(u.email, '@', 1) END";
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ThreadRow {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub oid: Uuid,
+    pub anchor_start: Vec<u8>,
+    pub anchor_end: Vec<u8>,
+    pub quote: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+    pub resolved_by: Option<Uuid>,
+}
+
+const THREAD_COLUMNS: &str = "id, workspace_id, oid, anchor_start, anchor_end, quote, created_by, created_at, resolved_at, resolved_by";
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CommentRow {
+    pub id: Uuid,
+    pub thread_id: Uuid,
+    pub author_id: Option<Uuid>,
+    pub body: String,
+    pub mentions: Vec<Uuid>,
+    pub created_at: OffsetDateTime,
+    pub edited_at: Option<OffsetDateTime>,
+}
+
+const COMMENT_COLUMNS: &str =
+    "c.id, c.thread_id, c.author_id, c.body, c.mentions, c.created_at, c.edited_at";
+
+pub struct NewThread<'a> {
+    pub id: Uuid,
+    pub workspace: Uuid,
+    pub oid: Uuid,
+    pub anchor_start: &'a [u8],
+    pub anchor_end: &'a [u8],
+    pub quote: &'a str,
+    pub created_by: Uuid,
+}
+
+pub async fn create_thread(
+    tx: &mut Transaction<'_, Postgres>,
+    t: NewThread<'_>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO comment_thread (id, workspace_id, oid, anchor_start, anchor_end, quote, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(t.id)
+    .bind(t.workspace)
+    .bind(t.oid)
+    .bind(t.anchor_start)
+    .bind(t.anchor_end)
+    .bind(t.quote)
+    .bind(t.created_by)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn add_comment(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    thread: Uuid,
+    author: Uuid,
+    body: &str,
+    mentions: &[Uuid],
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO comment (id, thread_id, author_id, body, mentions) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(thread)
+    .bind(author)
+    .bind(body)
+    .bind(mentions)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// The threads on a page, oldest first.
+pub async fn threads_of(pool: &PgPool, oid: Uuid) -> sqlx::Result<Vec<ThreadRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {THREAD_COLUMNS} FROM comment_thread WHERE oid = $1 ORDER BY created_at, id"
+    )))
+    .bind(oid)
+    .fetch_all(pool)
+    .await
+}
+
+/// Every comment on a page, oldest first.
+pub async fn comments_of(pool: &PgPool, oid: Uuid) -> sqlx::Result<Vec<CommentRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COMMENT_COLUMNS} FROM comment c JOIN comment_thread t ON t.id = c.thread_id
+         WHERE t.oid = $1 ORDER BY c.created_at, c.id"
+    )))
+    .bind(oid)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn thread(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<ThreadRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {THREAD_COLUMNS} FROM comment_thread WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn comment(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<CommentRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COMMENT_COLUMNS} FROM comment c WHERE c.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Resolve a thread (`by` is who did), or open it again (`None`).
+pub async fn set_resolved(pool: &PgPool, thread: Uuid, by: Option<Uuid>) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE comment_thread SET resolved_by = $2, resolved_at = CASE WHEN $2::uuid IS NULL THEN NULL ELSE now() END
+         WHERE id = $1",
+    )
+    .bind(thread)
+    .bind(by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn edit_comment(
+    pool: &PgPool,
+    id: Uuid,
+    body: &str,
+    mentions: &[Uuid],
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE comment SET body = $2, mentions = $3, edited_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(body)
+        .bind(mentions)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete a comment, and its thread once no comment is left. True when the thread went too.
+pub async fn delete_comment(pool: &PgPool, id: Uuid, thread: Uuid) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM comment WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let gone = sqlx::query(
+        "DELETE FROM comment_thread WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM comment WHERE thread_id = $1)",
+    )
+    .bind(thread)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    tx.commit().await?;
+    Ok(gone)
+}
+
+/// Everyone taking part in a thread: who started it, who wrote in it, and who was mentioned.
+pub async fn thread_participants(pool: &PgPool, thread: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT created_by FROM comment_thread WHERE id = $1 AND created_by IS NOT NULL
+         UNION SELECT author_id FROM comment WHERE thread_id = $1 AND author_id IS NOT NULL
+         UNION SELECT unnest(mentions) FROM comment WHERE thread_id = $1",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await
+}
+
+/// People's display names (see `DISPLAY_NAME`), for the ids that exist.
+pub async fn display_names(pool: &PgPool, ids: &[Uuid]) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT u.id, {DISPLAY_NAME} FROM app_user u WHERE u.id = ANY($1)"
+    )))
+    .bind(ids)
+    .fetch_all(pool)
+    .await
+}
+
+pub struct NewNotification {
+    pub user: Uuid,
+    pub kind: &'static str,
+}
+
+/// Tell `to` about comment `comment` (in `thread` on page `oid`), written by `actor`.
+pub async fn notify(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: Uuid,
+    oid: Uuid,
+    thread: Uuid,
+    comment: Uuid,
+    actor: Uuid,
+    to: &[NewNotification],
+) -> sqlx::Result<()> {
+    for n in to {
+        sqlx::query(
+            "INSERT INTO notification (user_id, workspace_id, kind, oid, thread_id, comment_id, actor_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(n.user)
+        .bind(workspace)
+        .bind(n.kind)
+        .bind(oid)
+        .bind(thread)
+        .bind(comment)
+        .bind(actor)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notification {
+    pub id: i64,
+    pub kind: String,
+    pub oid: Uuid,
+    pub thread_id: Uuid,
+    pub comment_id: Uuid,
+    pub actor_id: Option<Uuid>,
+    pub actor_name: Option<String>,
+    pub body: String,
+    pub quote: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    pub read: bool,
+}
+
+/// A person's latest notifications in a workspace, newest first.
+pub async fn notifications(
+    pool: &PgPool,
+    user: Uuid,
+    workspace: Uuid,
+    limit: i64,
+) -> sqlx::Result<Vec<Notification>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT n.id, n.kind, n.oid, n.thread_id, n.comment_id, n.actor_id,
+                (SELECT {DISPLAY_NAME} FROM app_user u WHERE u.id = n.actor_id) AS actor_name,
+                c.body, t.quote, n.created_at, n.read_at IS NOT NULL AS read
+         FROM notification n
+         JOIN comment c ON c.id = n.comment_id
+         JOIN comment_thread t ON t.id = n.thread_id
+         WHERE n.user_id = $1 AND n.workspace_id = $2
+         ORDER BY n.created_at DESC, n.id DESC LIMIT $3"
+    )))
+    .bind(user)
+    .bind(workspace)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn unread_count(pool: &PgPool, user: Uuid, workspace: Uuid) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM notification WHERE user_id = $1 AND workspace_id = $2 AND read_at IS NULL",
+    )
+    .bind(user)
+    .bind(workspace)
+    .fetch_one(pool)
+    .await
+}
+
+/// Mark notifications read: those given, or all of them (`None`). Also by thread.
+pub async fn mark_read(
+    pool: &PgPool,
+    user: Uuid,
+    workspace: Uuid,
+    ids: Option<&[i64]>,
+    thread: Option<Uuid>,
+) -> sqlx::Result<u64> {
+    let done = sqlx::query(
+        "UPDATE notification SET read_at = now()
+         WHERE user_id = $1 AND workspace_id = $2 AND read_at IS NULL
+           AND ($3::bigint[] IS NULL OR id = ANY($3))
+           AND ($4::uuid IS NULL OR thread_id = $4)",
+    )
+    .bind(user)
+    .bind(workspace)
+    .bind(ids)
+    .bind(thread)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected())
+}

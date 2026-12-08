@@ -19,11 +19,20 @@ export interface FormatToolbarProps {
   version: number;
   focused: boolean;
   messages: BlockEditorMessages;
-  /** More buttons at the end of the bubble, from the app. */
+  /**
+   * More buttons at the end of the bubble, from the app. In a read-only editor
+   * the bubble shows only these (for actions that do not change the text).
+   */
   extra?: (view: EditorView) => JSX.Element;
 }
 
-/** The bubble over a text selection: marks and links. */
+/** Whether the page's own selection (the DOM's) lies in `view`: read-only editors never take focus. */
+function selectedIn(view: EditorView): boolean {
+  const sel = view.dom.ownerDocument.getSelection();
+  return !!sel && !sel.isCollapsed && !!sel.anchorNode && view.dom.contains(sel.anchorNode) && !!sel.focusNode && view.dom.contains(sel.focusNode);
+}
+
+/** The bubble over a text selection: marks and links (and the app's buttons). */
 export function FormatToolbar(props: FormatToolbarProps) {
   const [linking, setLinking] = createSignal(false);
   let input: HTMLInputElement | undefined;
@@ -31,13 +40,15 @@ export function FormatToolbar(props: FormatToolbarProps) {
   const info = createMemo(() => {
     props.version;
     const view = props.view;
-    if (!view || !view.editable) return null;
+    if (!view) return null;
+    const editable = view.editable;
+    if (!editable && !props.extra) return null;
     const sel = view.state.selection;
-    if (!(sel instanceof TextSelection) || sel.empty || sel.$from.parent.type.spec.code) return null;
-    if (!props.focused && !linking()) return null;
+    if (!(sel instanceof TextSelection) || sel.empty || (editable && sel.$from.parent.type.spec.code)) return null;
+    if (editable ? !props.focused && !linking() : !selectedIn(view)) return null;
     const start = view.coordsAtPos(sel.from);
     const end = view.coordsAtPos(sel.to);
-    return { left: (start.left + end.left) / 2, top: Math.min(start.top, end.top), state: view.state };
+    return { left: (start.left + end.left) / 2, top: Math.min(start.top, end.top), state: view.state, editable };
   });
 
   const m = schema.marks;
@@ -97,37 +108,41 @@ export function FormatToolbar(props: FormatToolbarProps) {
                 />
               }
             >
-              <For each={buttons()}>
-                {(b) => (
-                  <button
-                    type="button"
-                    class={`zbe-fmt ${b.cls}`}
-                    aria-label={b.label}
-                    title={b.label}
-                    aria-pressed={markActive(i().state, b.mark)}
-                    onClick={() => run(b.mark)}
-                  >
-                    {b.text}
-                  </button>
-                )}
-              </For>
-              <span class="zbe-toolbar-sep" />
-              <Show
-                when={markActive(i().state, m.link!)}
-                fallback={
-                  <button type="button" class="zbe-fmt" title={props.messages.link} onClick={() => setLinking(true)}>
+              <Show when={i().editable}>
+                <For each={buttons()}>
+                  {(b) => (
+                    <button
+                      type="button"
+                      class={`zbe-fmt ${b.cls}`}
+                      aria-label={b.label}
+                      title={b.label}
+                      aria-pressed={markActive(i().state, b.mark)}
+                      onClick={() => run(b.mark)}
+                    >
+                      {b.text}
+                    </button>
+                  )}
+                </For>
+                <span class="zbe-toolbar-sep" />
+                <Show
+                  when={markActive(i().state, m.link!)}
+                  fallback={
+                    <button type="button" class="zbe-fmt" title={props.messages.link} onClick={() => setLinking(true)}>
+                      {props.messages.link}
+                    </button>
+                  }
+                >
+                  <button type="button" class="zbe-fmt" aria-pressed="true" title={props.messages.removeLink} onClick={() => applyLink("")}>
                     {props.messages.link}
                   </button>
-                }
-              >
-                <button type="button" class="zbe-fmt" aria-pressed="true" title={props.messages.removeLink} onClick={() => applyLink("")}>
-                  {props.messages.link}
-                </button>
+                </Show>
               </Show>
               <Show when={props.extra}>
                 {(extra) => (
                   <>
-                    <span class="zbe-toolbar-sep" />
+                    <Show when={i().editable}>
+                      <span class="zbe-toolbar-sep" />
+                    </Show>
                     {extra()(props.view!)}
                   </>
                 )}

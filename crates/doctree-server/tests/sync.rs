@@ -2468,3 +2468,304 @@ async fn pages_keep_versions() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// Join `workspace` through an emailed invitation (to the workspace, or with `page` to one page).
+async fn join(server: &Server, workspace: &str, inviter: &str, page: Option<Uuid>) -> Value {
+    let email = new_email(if page.is_some() { "guest" } else { "member" });
+    let mark = server.sent();
+    let path = match page {
+        Some(p) => format!("/api/workspaces/{workspace}/pages/{p}/invites"),
+        None => format!("/api/workspaces/{workspace}/invites"),
+    };
+    let (status, body) = server
+        .call("POST", &path, Some(inviter), json!({"email": email}))
+        .await;
+    assert!(status.is_success(), "{status} {body}");
+    let token = server.token_from_email(mark, &email, "/#/invite/").await;
+    let (status, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
+    joined
+}
+
+#[tokio::test]
+async fn comments_mentions_and_the_inbox() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let owner_id = owner["user"]["id"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+
+    // Two pages: "Plans" (to be shared with a guest) and "Salaries".
+    let (plans, salaries) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        use yrs::{Array, MapPrelim, WriteTxn};
+        let pages = txn.get_or_insert_map("pages");
+        for (id, name) in [(plans, "Plans"), (salaries, "Salaries")] {
+            pages.insert(
+                txn,
+                id.to_string(),
+                MapPrelim::from([
+                    ("name", yrs::Any::from(name)),
+                    ("kind", yrs::Any::from("document")),
+                ]),
+            );
+        }
+        let children = txn.get_or_insert_map("children");
+        let yrs::Out::YArray(top) = children.get(txn, workspace).unwrap() else {
+            panic!("root list")
+        };
+        top.push_back(txn, plans.to_string());
+        top.push_back(txn, salaries.to_string());
+    })
+    .await;
+    for page in [plans, salaries] {
+        let doc = yrs::Doc::new();
+        attach(&mut a, page, CollabKind::Document, &doc).await;
+        write_paragraph(&mut a, page, &doc, "Ship it in March").await;
+    }
+
+    let member = join(&server, workspace, owner_token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let member_id = member["user"]["id"].as_str().unwrap();
+    let guest = join(&server, workspace, owner_token, Some(plans)).await;
+    let guest_token = guest["access_token"].as_str().unwrap();
+    let guest_id = guest["user"]["id"].as_str().unwrap();
+
+    let comments = |page: Uuid| format!("/api/workspaces/{workspace}/docs/{page}/comments");
+
+    // The owner comments on Plans, mentioning the member (and a stranger, who is dropped).
+    let mark = server.sent();
+    let (status, created) = server
+        .call(
+            "POST",
+            &comments(plans),
+            Some(owner_token),
+            json!({
+                "anchorStart": "0a0b", "anchorEnd": "0c0d", "quote": "March",
+                "body": "Can we make it?", "mentions": [member_id, Uuid::new_v4()],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let thread = created["thread"].as_str().unwrap().to_owned();
+    let first = created["comment"].as_str().unwrap().to_owned();
+    let (status, _) = server
+        .call(
+            "POST",
+            &comments(plans),
+            Some(owner_token),
+            json!({"anchorStart": "zz", "anchorEnd": "0c", "body": "x"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "bad anchor");
+    let (status, _) = server
+        .call(
+            "POST",
+            &comments(plans),
+            Some(owner_token),
+            json!({"anchorStart": "0a", "anchorEnd": "0c", "body": "   "}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "empty comment");
+
+    // The member is emailed a link to the thread.
+    let member_email = member["user"]["email"].as_str().unwrap();
+    let mut mail = None;
+    for _ in 0..100 {
+        mail = server
+            .outbox
+            .lock()
+            .unwrap()
+            .iter()
+            .skip(mark)
+            .find(|e| e.to == member_email)
+            .cloned();
+        if mail.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mail = mail.expect("a mention email");
+    assert!(mail.subject.contains("\"Plans\""), "{}", mail.subject);
+    assert!(mail.body.contains("> Can we make it?"));
+    assert!(
+        mail.body
+            .contains(&format!("/#/w/{workspace}/p/{plans}?thread={thread}"))
+    );
+
+    // The guest reads the thread, with names, and replies.
+    let (status, list) = server
+        .call("GET", &comments(plans), Some(guest_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["threads"][0]["anchorStart"], "0a0b");
+    assert_eq!(list["threads"][0]["quote"], "March");
+    assert_eq!(
+        list["threads"][0]["comments"][0]["mentions"],
+        json!([member_id])
+    );
+    assert!(list["people"][owner_id].is_string());
+    assert!(list["people"][member_id].is_string());
+    let reply_path = format!("/api/workspaces/{workspace}/comments/{thread}");
+    let (status, reply) = server
+        .call(
+            "POST",
+            &reply_path,
+            Some(guest_token),
+            json!({"body": "Yes!"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let reply_id = reply["comment"].as_str().unwrap().to_owned();
+
+    // The guest sees nothing of Salaries, and cannot be mentioned there.
+    let (status, _) = server
+        .call("GET", &comments(salaries), Some(guest_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = server
+        .call(
+            "POST",
+            &comments(salaries),
+            Some(owner_token),
+            json!({"anchorStart": "01", "anchorEnd": "02", "body": "Hm", "mentions": [guest_id]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = server
+        .call("GET", &comments(salaries), Some(owner_token), Value::Null)
+        .await;
+    assert_eq!(list["threads"][0]["comments"][0]["mentions"], json!([]));
+
+    // Inboxes: the member has the mention and the reply; the owner the reply.
+    let inbox = format!("/api/workspaces/{workspace}/inbox");
+    let (_, member_inbox) = server
+        .call("GET", &inbox, Some(member_token), Value::Null)
+        .await;
+    assert_eq!(member_inbox["unread"], 2, "{member_inbox}");
+    let kinds: Vec<&str> = member_inbox["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["reply", "mention"]);
+    assert_eq!(member_inbox["notifications"][0]["body"], "Yes!");
+    assert_eq!(member_inbox["notifications"][0]["quote"], "March");
+    let (_, owner_inbox) = server
+        .call(
+            "GET",
+            &format!("{inbox}?count=true"),
+            Some(owner_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(owner_inbox["unread"], 1);
+    let (_, guest_inbox) = server
+        .call("GET", &inbox, Some(guest_token), Value::Null)
+        .await;
+    assert_eq!(guest_inbox["unread"], 0, "nothing about Salaries");
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("{inbox}/read"),
+            Some(member_token),
+            json!({"thread": thread}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, member_inbox) = server
+        .call("GET", &inbox, Some(member_token), Value::Null)
+        .await;
+    assert_eq!(member_inbox["unread"], 0);
+    assert_eq!(member_inbox["notifications"][0]["read"], true);
+
+    // Only authors change their comments.
+    let first_path = format!("{reply_path}/{first}");
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &first_path,
+            Some(guest_token),
+            json!({"body": "mine now"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &first_path,
+            Some(owner_token),
+            json!({"body": "Can we make it, really?"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Resolving, and a reply opening the thread again.
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &reply_path,
+            Some(member_token),
+            json!({"resolved": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = server
+        .call("GET", &comments(plans), Some(owner_token), Value::Null)
+        .await;
+    assert!(list["threads"][0]["resolvedAt"].is_string());
+    assert_eq!(list["threads"][0]["resolvedBy"], member_id);
+    assert!(list["threads"][0]["comments"][0]["editedAt"].is_string());
+    server
+        .call(
+            "POST",
+            &reply_path,
+            Some(owner_token),
+            json!({"body": "One more thing"}),
+        )
+        .await;
+    let (_, list) = server
+        .call("GET", &comments(plans), Some(owner_token), Value::Null)
+        .await;
+    assert!(list["threads"][0]["resolvedAt"].is_null());
+    assert_eq!(list["threads"][0]["comments"].as_array().unwrap().len(), 3);
+
+    // A thread goes with its last comment.
+    for (path, token) in [
+        (first_path.clone(), owner_token),
+        (format!("{reply_path}/{reply_id}"), guest_token),
+    ] {
+        let (status, _) = server.call("DELETE", &path, Some(token), Value::Null).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let (_, list) = server
+        .call("GET", &comments(plans), Some(owner_token), Value::Null)
+        .await;
+    assert_eq!(list["threads"][0]["comments"].as_array().unwrap().len(), 1);
+    let last = list["threads"][0]["comments"][0]["id"].as_str().unwrap();
+    server
+        .call(
+            "DELETE",
+            &format!("{reply_path}/{last}"),
+            Some(owner_token),
+            Value::Null,
+        )
+        .await;
+    let (_, list) = server
+        .call("GET", &comments(plans), Some(owner_token), Value::Null)
+        .await;
+    assert_eq!(list["threads"], json!([]));
+}

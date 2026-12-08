@@ -1,5 +1,7 @@
-import { Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
+import { Show, createEffect, createMemo, createResource, createSignal, on, onCleanup } from "solid-js";
 import { Alert, AlertDescription } from "@algorisys/zen-ui-solid";
+import { TextSelection } from "prosemirror-state";
+import type { EditorView } from "prosemirror-view";
 import { ApiError } from "./api";
 import { PageHeader } from "./PageHeader";
 import { BlockEditor, type BlockEditorHandle } from "@doctree/block-editor-solid";
@@ -8,6 +10,12 @@ import { useFolderVersion } from "./reactive";
 import { contentOf, type Workspace } from "./workspace";
 import { databaseEmbeds, documentBlockItems } from "./database/InlineDatabase";
 import { AiToolbarButton, aiBlockItems } from "./ai/assist";
+import type { ThreadInfo } from "./api";
+import { route } from "./route";
+import { anchorOf, resolveAnchor } from "./comments/anchors";
+import { CommentsPanel } from "./comments/CommentsPanel";
+import { commentsPlugin, refreshComments } from "./comments/plugin";
+import { createCommentStore, threadAnchor } from "./comments/store";
 
 /** One page: its title (stored in the folder) and its blocks (stored in its own doc). */
 export function PageView(props: { ws: Workspace; pageId: string }) {
@@ -22,7 +30,70 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   onCleanup(() => void page.destroy());
   const [loaded] = createResource(() => page.ready.then(() => true));
 
+
   let editor: BlockEditorHandle | undefined;
+  const [view, setView] = createSignal<EditorView>();
+  const [editVersion, setEditVersion] = createSignal(0);
+
+  // Comments: for pages of a cloud workspace.
+  const comments = props.ws.session ? createCommentStore(props.ws, props.pageId, () => {
+    const v = view();
+    if (v) refreshComments(v);
+  }) : null;
+  const marks = comments
+    ? commentsPlugin({
+        threads: () => {
+          const shown = comments.data().threads.filter((t) => !t.resolvedAt || t.id === comments.active());
+          const list = shown.map((t) => ({ id: t.id, anchor: threadAnchor(t) }));
+          const d = comments.draft();
+          if (d) list.push({ id: "draft", anchor: d.anchor });
+          return list;
+        },
+        active: () => (comments.draft() ? "draft" : comments.active()),
+        onPick(id) {
+          if (id === "draft") return;
+          comments.setActive(id);
+          comments.setOpen(true);
+        },
+        onUpdate: () => setEditVersion((n) => n + 1),
+      })
+    : null;
+  const openCount = () => comments?.data().threads.filter((t) => !t.resolvedAt).length ?? 0;
+
+  /** Select a thread's text in the page and bring it into view. */
+  const jumpTo = (t: ThreadInfo) => {
+    const v = view();
+    if (!v) return;
+    const range = resolveAnchor(v.state, threadAnchor(t));
+    if (!range) return;
+    v.dispatch(v.state.tr.setSelection(TextSelection.create(v.state.doc, range.from, range.to)));
+    const dom = v.domAtPos(range.from).node;
+    (dom instanceof Element ? dom : dom.parentElement)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+
+  const startComment = (v: EditorView) => {
+    if (!comments) return;
+    const { from, to } = v.state.selection;
+    const anchor = anchorOf(v.state, from, to);
+    if (!anchor || from === to) return;
+    comments.setActive(null);
+    comments.setDraft({ anchor, quote: v.state.doc.textBetween(from, to, " ", " ").slice(0, 1000) });
+    comments.setOpen(true);
+  };
+
+  // A link to a thread (from the inbox or an email) opens it.
+  if (comments) {
+    createEffect(
+      on([() => route(), loaded, comments.loaded, view] as const, ([r, isLoaded, threadsLoaded, v]) => {
+        if (r.name !== "page" || !r.thread || !isLoaded || !threadsLoaded || !v) return;
+        const t = comments.data().threads.find((x) => x.id === r.thread);
+        if (!t) return;
+        comments.setOpen(true);
+        comments.setActive(t.id);
+        jumpTo(t);
+      }),
+    );
+  }
   const isGuest = props.ws.role === "guest";
   const canEdit = () => props.ws.canEdit(props.pageId);
 
@@ -57,13 +128,33 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   return (
     <Show when={meta()} fallback={<p class="dt-empty">{isGuest ? "This page is not shared with you." : "This page does not exist."}</p>}>
       {(m) => (
+        <div class="dt-page-wrap" classList={{ "dt-with-comments": !!comments?.open() }}>
         <article class="dt-page" on:zbe-upload-error={onUploadError}>
           <Show when={uploadError()}>
             <Alert color="error" variant="soft" class="dt-upload-error">
               <AlertDescription>{uploadError()}</AlertDescription>
             </Alert>
           </Show>
-          <PageHeader ws={props.ws} pageId={props.pageId} name={m().name} onLeaveTitle={focusEditorStart} />
+          <PageHeader
+            ws={props.ws}
+            pageId={props.pageId}
+            name={m().name}
+            onLeaveTitle={focusEditorStart}
+            actions={
+              comments ? (
+                <button
+                  type="button"
+                  class="dt-icon-btn dt-comments-btn"
+                  aria-pressed={comments.open()}
+                  aria-label={`Comments (${openCount()} open)`}
+                  title="Comments"
+                  onClick={() => comments.setOpen(!comments.open())}
+                >
+                  💬<Show when={openCount() > 0}> {openCount()}</Show>
+                </button>
+              ) : undefined
+            }
+          />
           <Show when={loaded()}>
             <BlockEditor
               class="dt-editor"
@@ -71,15 +162,37 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               files={props.ws.files}
               embeds={databaseEmbeds(props.ws)}
               items={[...documentBlockItems(props.ws, props.pageId), ...aiBlockItems(props.ws)]}
-              toolbarExtra={props.ws.ai() ? (view) => <AiToolbarButton ws={props.ws} view={view} /> : undefined}
+              plugins={marks ? [marks] : undefined}
+              toolbarExtra={
+                props.ws.ai() || comments
+                  ? (v) => (
+                      <>
+                        <Show when={props.ws.ai() && canEdit()}>
+                          <AiToolbarButton ws={props.ws} view={v} />
+                        </Show>
+                        <Show when={comments}>
+                          <button type="button" class="zbe-fmt" title="Comment on this text" onClick={() => startComment(v)}>
+                            💬 Comment
+                          </button>
+                        </Show>
+                      </>
+                    )
+                  : undefined
+              }
               editable={canEdit()}
               onReady={(ed) => {
                 editor = ed;
+                setView(ed.view);
+                if (comments) refreshComments(ed.view);
                 if (focusWhenReady) ed.view.focus();
               }}
             />
           </Show>
         </article>
+        <Show when={comments?.open()}>
+          <CommentsPanel ws={props.ws} store={comments!} view={view} version={editVersion} onJump={jumpTo} />
+        </Show>
+        </div>
       )}
     </Show>
   );
