@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, on, untrack } from "solid-js";
+import { For, Show, createMemo, createSignal, on, untrack, type Accessor, type Setter } from "solid-js";
 import {
   ContextMenuItem,
   DataTable,
@@ -28,8 +28,18 @@ type Column = DataTableProps<GridRow>["columns"][number];
 /** Above this many rows a table draws only the rows in view. */
 const VIRTUALIZE_ABOVE = 100;
 
+/** Same rows in the same order (their cells may differ). */
+const sameRows = (a: GridRow[], b: GridRow[]) => a.length === b.length && a.every((r, i) => r.id === b[i]!.id);
+
 const ADD_FIELD = "__add_field";
 const ROW_MENU = "__row_menu";
+
+/**
+ * Each open database's rows with their cells, kept until `cellKey` says they
+ * may read differently. An edit then recomputes one row, not all of them, and
+ * unchanged rows stay the same objects, so tables keep their DOM.
+ */
+const cellCache = new WeakMap<OpenDatabase, Map<string, { key: string; row: GridRow }>>();
 
 /** The rows of a view, filtered and sorted as the view says. */
 export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]): GridRow[] {
@@ -37,13 +47,29 @@ export function viewRows(open: OpenDatabase, viewId: string, fields: FieldInfo[]
   const all = db.fieldOrder(viewId).map((id) => db.field(id)!);
   const byId = new Map(all.map((f) => [f.id, f]));
   // Filters and sorts may use hidden fields too.
-  const needed = new Map([...fields, ...all].map((f) => [f.id, f]));
-  let rows = db.rowOrder(viewId).map((id) => {
+  const needed = [...new Map([...fields, ...all].map((f) => [f.id, f])).values()];
+  // Rollups and formulas read other rows (here or in other databases).
+  const wide = needed.some((f) => f.type === "rollup" || f.type === "formula");
+  const shape = needed.map((f) => f.id).join(",");
+  let cache = cellCache.get(open);
+  if (!cache) cellCache.set(open, (cache = new Map()));
+  const order = db.rowOrder(viewId);
+  let rows = order.map((id) => {
+    const key = `${shape}|${open.cellKey(id, wide)}`;
+    const hit = cache.get(id);
+    if (hit?.key === key) return hit.row;
     const row = open.row(id);
     const cells: Record<string, CellValue> = {};
-    for (const f of needed.values()) cells[f.id] = db.cell(f, id, row, open.ctx);
-    return { id, cells };
+    for (const f of needed) cells[f.id] = db.cell(f, id, row, open.ctx);
+    const fresh = { id, cells };
+    cache.set(id, { key, row: fresh });
+    return fresh;
   });
+  // Forget deleted rows now and then.
+  if (cache.size > order.length * 2 + 100) {
+    const live = new Set(db.rowIds());
+    for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+  }
   const filters = db.filters(viewId);
   if (filters.length)
     rows = rows.filter((r) => filters.every((flt) => matchesFilter(byId.get(flt.fieldId)!, r.cells[flt.fieldId] ?? null, flt)));
@@ -98,6 +124,35 @@ export function Grid(props: {
     version();
     return viewRows(props.open, props.viewId, fields());
   });
+  // What the table gets: one lasting object per row, whose cells are always the
+  // latest, in a list that changes only when rows come, go or move. An edit
+  // then redraws the cells of its row (they read `current`), not every row in
+  // view: zen-ui's DataTable rebuilds all its rows when `data` changes.
+  const live = new Map<string, { row: Accessor<GridRow>; set: Setter<GridRow>; handle: GridRow }>();
+  const tableRows = createMemo(
+    () => {
+      const list = rows();
+      const out = list.map((r) => {
+        let e = live.get(r.id);
+        if (!e) {
+          const [row, set] = createSignal(r);
+          e = { row, set, handle: { id: r.id, get cells() { return row().cells; } } };
+          live.set(r.id, e);
+        } else if (untrack(e.row) !== r) e.set(() => r);
+        return e.handle;
+      });
+      if (live.size > list.length * 2 + 100) {
+        const keep = new Set(list.map((r) => r.id));
+        for (const id of live.keys()) if (!keep.has(id)) live.delete(id);
+      }
+      return out;
+    },
+    [],
+    { equals: sameRows },
+  );
+  /** A row's latest cells, tracked per row. */
+  const current = (r: GridRow) => live.get(r.id)?.row() ?? r;
+
   // Dragging rows changes the manual order, which only shows unsorted and unfiltered.
   const canReorder = () => (
     version(),
@@ -241,7 +296,7 @@ export function Grid(props: {
             )}
           </Show>
         ),
-        cell: (ctx: { row: { original: GridRow } }) => <>{render(fieldMap().get(f.id) ?? f, ctx.row.original)}</>,
+        cell: (ctx: { row: { original: GridRow } }) => <>{render(fieldMap().get(f.id) ?? f, current(ctx.row.original))}</>,
         size: db.width(props.viewId, f.id) ?? (f.primary ? 260 : 170),
         enableSorting: false,
         meta:
@@ -413,12 +468,12 @@ export function Grid(props: {
       {/* DataTable reads which columns are editable when it mounts: remount when fields change shape. */}
       <Show when={shape()} keyed>
         {(_) => (
-          <Show when={groupField()} fallback={table(rows)}>
+          <Show when={groupField()} fallback={table(tableRows)}>
             {(f) => (
               <For each={groupIds()}>
                 {(g) => {
                   const option = () => f().options.find((o) => o.id === g);
-                  const data = createMemo(() => rows().filter((r) => groupOf(r) === g));
+                  const data = createMemo(() => tableRows().filter((r) => groupOf(r) === g), [], { equals: sameRows });
                   return (
                     <section class="dt-group" aria-label={option()?.name ?? "No value"}>
                       <header class="dt-group-head">
