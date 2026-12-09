@@ -22,6 +22,11 @@ web, the desktop and mobile.
   to-dos, toggles, quotes, callouts, code blocks, dividers, tables, columns,
   images, file attachments, and equations (block and inline, written in TeX and
   drawn with KaTeX).
+- A table of contents block that lists the page's headings and stays up to date.
+- Bookmarks: a card with the linked page's title, description and picture.
+  The server reads these. It only fetches public http(s) addresses.
+- Embeds: YouTube, Vimeo, Loom, Figma, CodePen, Spotify, Google Docs and
+  Google Maps, in a sandboxed frame. Other links become bookmarks.
 - Type `/` for the block menu. Markdown shortcuts work as you type
   (`#`, `-`, `1.`, `[]`).
 - Drag blocks by their handle to move them. Tab and Shift+Tab nest them.

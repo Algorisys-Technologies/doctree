@@ -1141,3 +1141,58 @@ async fn reminders_follow_their_dates_and_fire_once() {
         )
         .await;
 }
+
+#[tokio::test]
+async fn link_previews_refuse_private_addresses() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "read").await;
+    let preview = |url: &str| {
+        format!(
+            "/api/v1/workspaces/{ws}/link-preview?url={}",
+            urlencode(url)
+        )
+    };
+    // The cloud's metadata service, and loopback by address and by name.
+    for url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1/",
+        "http://localhost/",
+    ] {
+        let (status, body) = server.call("GET", &preview(url), &token, Value::Null).await;
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("blocked_url")),
+            "{url}"
+        );
+    }
+    // The server itself is on an unusual port: refused before any lookup.
+    let own = format!("http://{}/health", server.addr);
+    let (status, body) = server
+        .call("GET", &preview(&own), &token, Value::Null)
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_url"))
+    );
+    let (status, body) = server
+        .call("GET", &preview("file:///etc/passwd"), &token, Value::Null)
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_url"))
+    );
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

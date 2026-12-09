@@ -12,6 +12,7 @@ argon2 = "0.6"
 axum.workspace = true
 doctree-db.workspace = true
 futures-util = "0.3"
+regex = "1"
 getrandom = "0.4"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 prost.workspace = true

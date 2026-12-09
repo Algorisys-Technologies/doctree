@@ -696,3 +696,21 @@ endpoints with its session token.
 6. **AI (last).** Done: writer actions in the editor, and "Ask your
    workspace" over the full-text index. To do, after everything else: more AI
    features, and pgvector if questions need it.
+
+## Link previews
+
+Bookmark blocks show a card for a web page. The client asks
+`GET /api/v1/workspaces/{id}/link-preview?url=` and the server reads the page
+(`crates/doctree-server/src/preview.rs`). Because the server fetches addresses
+that people give it, it guards against SSRF:
+
+- Only http and https on ports 80 and 443, with no user name or password.
+- Every address the host name resolves to must be public. The connection goes
+  to the address that was checked, so the name cannot change in between.
+- Redirects are followed by hand (three at most), each checked the same way.
+- Five seconds, and the first 512 KB of HTML at most.
+- 60 previews a minute per person. Results are cached for six hours.
+
+Embeds (`apps/web/src/blocks/providers.ts`) turn links from known sites into
+their player addresses. Only those addresses go into an iframe, which is
+sandboxed. Markdown writes both blocks as links.

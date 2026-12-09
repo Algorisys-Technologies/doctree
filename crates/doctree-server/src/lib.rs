@@ -13,6 +13,7 @@ pub mod guests;
 pub mod hub;
 pub mod llm;
 pub mod mail;
+pub mod preview;
 pub mod private;
 pub mod publish;
 pub mod ratelimit;

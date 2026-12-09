@@ -138,6 +138,17 @@ test("a table of contents is written as the headings, nested by level", () => {
   expect(toMarkdown(doc)).toBe("- Plan\n  - Week 1\n- Budget\n\n## Plan\n\n### Week 1\n\n## \n\n## Budget\n");
 });
 
+test("bookmarks and web embeds are written as links", () => {
+  const n = (name: string) => schema.nodes[name]!;
+  const doc = n("doc").create(null, [
+    n("embed").create({ kind: "bookmark", ref: "https://example.com/a_b" }),
+    n("embed").create({ kind: "web", ref: "https://www.youtube.com/watch?v=x" }),
+    n("embed").create({ kind: "bookmark", ref: "javascript:alert(1)" }),
+    n("embed").create({ kind: "bookmark", ref: "" }),
+  ]);
+  expect(toMarkdown(doc)).toBe("[https://example.com/a\\_b](https://example.com/a_b)\n\n[https://www.youtube.com/watch?v=x](https://www.youtube.com/watch?v=x)\n");
+});
+
 test("line breaks inside a block", () => {
   const doc = fromMarkdown("> one<br>two\n\nthree\\\nfour  \nfive\nsix");
   expect(doc.child(0).textContent).toBe("one\ntwo");

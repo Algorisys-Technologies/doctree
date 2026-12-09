@@ -1078,6 +1078,16 @@ pub fn content_markdown<T: ReadTxn>(
             "embed" if str_attr(&block.attrs, "kind") == "toc" => toc
                 .get_or_insert_with(|| toc_markdown(&blocks, txn, opts))
                 .clone(),
+            // Bookmarks and embedded web pages: their address, as a link.
+            "embed" if matches!(str_attr(&block.attrs, "kind"), "bookmark" | "web") => {
+                let url = str_attr(&block.attrs, "ref");
+                let lower = url.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") {
+                    format!("[{}]({})", escape_text(url), link_target(url))
+                } else {
+                    String::new()
+                }
+            }
             "embed" => (opts.embed)(
                 str_attr(&block.attrs, "kind"),
                 str_attr(&block.attrs, "ref"),
@@ -1187,6 +1197,36 @@ mod tests {
         assert_eq!(
             md,
             "- Plan\n  - Week **1**\n- Budget\n\n## Plan\n\n### Week **1**\n\n## Budget\n"
+        );
+    }
+
+    #[test]
+    fn bookmarks_and_web_embeds_are_links() {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        let embed = |kind: &str, url: &str| Block {
+            kind: "embed".into(),
+            indent: 0,
+            attrs: vec![
+                ("kind".into(), Any::from(kind)),
+                ("ref".into(), Any::from(url)),
+            ],
+            inline: vec![],
+            code: None,
+            rows: None,
+        };
+        let blocks = vec![
+            embed("bookmark", "https://example.com/a_b"),
+            embed("web", "https://www.youtube.com/watch?v=x"),
+            embed("bookmark", "javascript:alert(1)"),
+            embed("bookmark", ""),
+        ];
+        write_blocks(&mut doc.transact_mut(), &content, 0, &blocks);
+        let md = content_markdown(&content, &doc.transact(), &MarkdownOptions::default());
+        // As the editor's own writer gives it.
+        assert_eq!(
+            md,
+            "[https://example.com/a\\_b](https://example.com/a_b)\n\n[https://www.youtube.com/watch?v=x](https://www.youtube.com/watch?v=x)\n"
         );
     }
 

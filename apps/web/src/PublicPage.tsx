@@ -2,6 +2,7 @@ import { Match, Switch, createResource } from "solid-js";
 import { jsonAdapter, type EmbedRenderer, type FileHandler, type JSONDoc } from "@doctree/block-editor-core";
 import { BlockEditor } from "@doctree/block-editor-solid";
 import { tocEmbeds } from "./blocks/Toc";
+import { linkEmbeds } from "./blocks/Links";
 import { FILE_SCHEME } from "./files";
 import { renderMath } from "./math";
 
@@ -31,8 +32,9 @@ export function PublicPage(props: { slug: string }) {
     resolve: (src) => (src.startsWith(FILE_SCHEME) ? `${base}/files/${src.split("/").pop()}` : src),
   };
   const embeds: EmbedRenderer = (host, attrs, ctx) => {
-    const toc = tocEmbeds(host, attrs, ctx);
-    if (toc) return toc;
+    // Readers have no account: bookmarks show their address, without a preview.
+    const drawn = tocEmbeds(host, attrs, ctx) ?? linkEmbeds(undefined, "")(host, attrs, ctx);
+    if (drawn) return drawn;
     host.textContent = attrs.kind === "page" ? "📄 A page that is not published." : "A database that is not published.";
     host.classList.add("dt-pub-embed");
     return { destroy: () => {} };

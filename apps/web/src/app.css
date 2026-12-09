@@ -620,3 +620,22 @@ button.dt-subpage:hover { background: var(--zen-color-muted, #f3f4f6); }
 .dt-toc-link:hover { color: var(--zen-color-foreground); }
 .dt-toc-target { animation: dt-toc-flash 1.2s ease-out; border-radius: 4px; }
 @keyframes dt-toc-flash { from { background: color-mix(in srgb, var(--zen-color-primary) 20%, transparent); } to { background: transparent; } }
+/* Bookmarks and web embeds */
+.dt-link-input { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px dashed var(--zen-color-border); border-radius: 8px; color: var(--zen-color-muted-fg); }
+.dt-link-input input { flex: 1; }
+.dt-bookmark {
+  display: flex; align-items: stretch; gap: 12px; min-height: 88px; border: 1px solid var(--zen-color-border); border-radius: 8px;
+  overflow: hidden; color: inherit; text-decoration: none; background: var(--zen-color-background);
+}
+.dt-bookmark:hover { background: color-mix(in srgb, var(--zen-color-muted) 50%, var(--zen-color-background)); }
+.dt-bookmark-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; }
+.dt-bookmark-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-bookmark-desc { font-size: 0.8125rem; color: var(--zen-color-muted-fg); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dt-bookmark-site { display: flex; align-items: center; gap: 6px; margin-top: auto; font-size: 0.75rem; color: var(--zen-color-muted-fg); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dt-bookmark-image { width: 30%; max-width: 220px; object-fit: cover; border-left: 1px solid var(--zen-color-border); }
+.dt-web-embed { margin: 0; width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.zbe-embed-body:has(> .dt-web-embed, > .dt-bookmark, > .dt-link-input) { width: 100%; }
+.dt-bookmark, .dt-bookmark:hover, .dt-bookmark:visited { color: var(--zen-color-foreground); text-decoration: none; }
+.dt-web-frame { width: 100%; border: 1px solid var(--zen-color-border); border-radius: 8px; overflow: hidden; background: var(--zen-color-muted); }
+.dt-web-frame iframe { display: block; width: 100%; height: 100%; border: 0; }
+.dt-web-embed figcaption a { color: inherit; }

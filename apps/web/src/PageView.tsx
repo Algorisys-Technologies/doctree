@@ -10,6 +10,7 @@ import { useFolderVersion } from "./reactive";
 import { contentOf, type Workspace } from "./workspace";
 import { databaseEmbeds, documentBlockItems } from "./database/InlineDatabase";
 import { tocBlockItem, tocEmbeds } from "./blocks/Toc";
+import { linkBlockItems, linkEmbeds } from "./blocks/Links";
 import { AiToolbarButton, aiBlockItems } from "./ai/assist";
 import type { ThreadInfo } from "./api";
 import { route } from "./route";
@@ -49,7 +50,9 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
   });
   const databases = databaseEmbeds(props.ws);
   const subPages = pageEmbeds(props.ws);
-  const embeds: EmbedRenderer = (host, attrs, ctx) => databases(host, attrs, ctx) ?? subPages(host, attrs, ctx) ?? tocEmbeds(host, attrs, ctx);
+  const links = linkEmbeds(props.ws.session, props.ws.id);
+  const embeds: EmbedRenderer = (host, attrs, ctx) =>
+    databases(host, attrs, ctx) ?? subPages(host, attrs, ctx) ?? tocEmbeds(host, attrs, ctx) ?? links(host, attrs, ctx);
 
 
   let editor: BlockEditorHandle | undefined;
@@ -186,7 +189,7 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
               files={props.ws.files}
               embeds={embeds}
               math={renderMath}
-              items={[...documentBlockItems(props.ws, props.pageId), subPageBlockItem(props.ws, props.pageId), linkBlockItem(), tocBlockItem, ...aiBlockItems(props.ws)]}
+              items={[...documentBlockItems(props.ws, props.pageId), subPageBlockItem(props.ws, props.pageId), linkBlockItem(), tocBlockItem, ...linkBlockItems, ...aiBlockItems(props.ws)]}
               mentions={pageMentions(props.ws, props.pageId)}
               plugins={marks ? [marks] : undefined}
               toolbarExtra={

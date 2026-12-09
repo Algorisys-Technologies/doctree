@@ -177,6 +177,63 @@ pub async fn search(
     Ok(Json(SearchResults { hits }))
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct PreviewQuery {
+    /// An http(s) address.
+    pub url: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{workspace}/link-preview",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path), PreviewQuery),
+    responses(
+        (status = 200, body = crate::preview::LinkPreview),
+        (status = 400, body = ErrorBody, description = "Not a public http(s) address"),
+        (status = 502, body = ErrorBody, description = "The site did not answer well")
+    ),
+    security(("token" = []))
+)]
+/// A web page's title, description, picture and icon, for bookmarks.
+pub async fn link_preview(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(workspace): Path<Uuid>,
+    Query(q): Query<PreviewQuery>,
+) -> ApiResult<Json<crate::preview::LinkPreview>> {
+    use crate::error::ApiError;
+    use crate::preview::PreviewError;
+    caller.check(&state, workspace).await?;
+    if !state.limits.allow(
+        &format!("preview:{}", caller.user),
+        60,
+        std::time::Duration::from_secs(60),
+    ) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Too many previews. Wait a little and try again.",
+        ));
+    }
+    match crate::preview::preview(&q.url).await {
+        Ok(p) => Ok(Json(p)),
+        Err(PreviewError::BadUrl) => Err(ApiError::bad_request(
+            "bad_url",
+            "Give an http or https address (on the usual ports).",
+        )),
+        Err(PreviewError::Blocked) => Err(ApiError::bad_request(
+            "blocked_url",
+            "That address is not a public web site.",
+        )),
+        Err(PreviewError::Unreachable(why)) => Err(ApiError::new(
+            axum::http::StatusCode::BAD_GATEWAY,
+            "unreachable",
+            format!("Could not read the page: {why}."),
+        )),
+    }
+}
+
 struct TokenAuth;
 
 impl Modify for TokenAuth {
@@ -208,6 +265,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         me,
         members,
         search,
+        link_preview,
         pages::list,
         pages::get,
         pages::create,
@@ -254,6 +312,7 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
         .route(&format!("{ws}/members"), get(members))
         .route(&format!("{ws}/search"), get(search))
+        .route(&format!("{ws}/link-preview"), get(link_preview))
         .route(&format!("{ws}/pages"), get(pages::list).post(pages::create))
         .route(
             &format!("{ws}/pages/{{page}}"),

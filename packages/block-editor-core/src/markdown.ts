@@ -95,7 +95,9 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
         md =
           block.attrs.kind === "toc"
             ? tocMarkdown(blocks, opts)
-            : (opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "");
+            : WEB_EMBEDS.has(String(block.attrs.kind))
+              ? webLink(String(block.attrs.ref))
+              : (opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "");
         break;
       default:
         md = text;
@@ -134,6 +136,10 @@ function tocMarkdown(blocks: PMNode[], opts: ToMarkdownOptions): string {
   for (const h of headings) lines.push(`${"  ".repeat(headingLevel(h) - top)}- ${inlineMarkdown(h, opts)}`);
   return lines.join("\n");
 }
+
+/** Bookmarks and embedded web pages: their address, as a link. */
+const WEB_EMBEDS = new Set(["bookmark", "web"]);
+const webLink = (url: string) => (/^https?:\/\//i.test(url) ? `[${escapeText(url)}](${linkTarget(url)})` : "");
 
 const headingLevel = (h: PMNode) => Math.min(Math.max(Number(h.attrs.level) || 1, 1), 3);
 

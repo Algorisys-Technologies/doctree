@@ -42,6 +42,16 @@ export interface ApiToken {
   last_used_at: string | null;
 }
 
+/** What a bookmark shows of a web page. */
+export interface LinkPreview {
+  url: string;
+  title: string | null;
+  description: string | null;
+  site_name: string | null;
+  image: string | null;
+  icon: string | null;
+}
+
 /** A reminder about a page, or about a row a while before one of its dates. */
 export interface Reminder {
   id: string;
@@ -435,6 +445,11 @@ export class Session {
 
   invite(workspaceId: string, email: string) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/invites`, { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  /** A web page's title, description, picture and icon (the server reads it). */
+  linkPreview(workspaceId: string, url: string) {
+    return this.authed<LinkPreview>(`/api/v1/workspaces/${workspaceId}/link-preview?url=${encodeURIComponent(url)}`);
   }
 
   /** Your reminders, optionally about one page or row. */

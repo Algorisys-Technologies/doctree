@@ -18,6 +18,8 @@ export interface EmbedContext {
   editable: boolean;
   /** Remove the embed block from the document. */
   remove(): void;
+  /** Change the block's `kind` or `ref` (a new kind draws the block again). */
+  set(attrs: Partial<EmbedAttrs>): void;
 }
 
 /** What the app returns for one embed it has drawn. */
@@ -84,6 +86,11 @@ export class EmbedView implements NodeView {
         const pos = this.getPos();
         if (pos === undefined) return;
         this.view.dispatch(this.view.state.tr.delete(pos, pos + this.node.nodeSize));
+      },
+      set: (attrs) => {
+        const pos = this.getPos();
+        if (pos === undefined || !this.view.editable) return;
+        this.view.dispatch(this.view.state.tr.setNodeMarkup(pos, undefined, { ...this.node.attrs, ...attrs }));
       },
     };
   }
