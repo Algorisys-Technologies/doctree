@@ -1196,3 +1196,99 @@ fn urlencode(s: &str) -> String {
         })
         .collect()
 }
+
+#[tokio::test]
+async fn pages_export_as_safe_html_or_markdown() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "read").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let tree = server
+        .ok("GET", &pages, &session, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let md = "## Agenda\n\n- [x] Rooms\n\nTry <script>alert(1)</script> and [this](javascript:alert(1)).\n";
+    let page = server
+        .ok(
+            "POST",
+            &pages,
+            &session,
+            json!({"parent_id": general, "name": "Offsite: day 1", "markdown": md}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let id = page["id"].as_str().unwrap();
+
+    let get = |format: &str| {
+        let req = Request::builder()
+            .uri(format!("{pages}/{id}/export?format={format}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let app = server.app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let h = |k: &str| {
+                res.headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let (kind, disposition) = (h("content-type"), h("content-disposition"));
+            let body =
+                String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec())
+                    .unwrap();
+            (status, kind, disposition, body)
+        }
+    };
+    let (status, kind, disposition, html) = get("html").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_eq!(kind, "text/html; charset=utf-8");
+    assert_eq!(disposition, "attachment; filename=\"Offsite_ day 1.html\"");
+    assert!(
+        html.contains("<title>Offsite: day 1</title>") && html.contains("<h2>Agenda</h2>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("<script") && !html.contains("javascript:"),
+        "{html}"
+    );
+
+    let (status, kind, _, text) = get("markdown").await;
+    assert_eq!(
+        (status, kind.as_str()),
+        (StatusCode::OK, "text/markdown; charset=utf-8")
+    );
+    assert!(
+        text.starts_with("# Offsite: day 1\n\n## Agenda\n"),
+        "{text}"
+    );
+
+    assert_eq!(get("pdf").await.0, StatusCode::BAD_REQUEST);
+    // Databases are read as rows, not exported this way.
+    let db = server
+        .ok(
+            "POST",
+            &pages,
+            &session,
+            json!({"parent_id": general, "name": "Tasks", "kind": "database"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let (status, body) = server
+        .call(
+            "GET",
+            &format!("{pages}/{}/export", db["id"].as_str().unwrap()),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("not_a_document"))
+    );
+}

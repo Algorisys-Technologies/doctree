@@ -301,6 +301,112 @@ pub async fn get(
     Ok(Json(view))
 }
 
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct ExportQuery {
+    /// `html` (a standalone page, pictures included) or `markdown`.
+    pub format: Option<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{workspace}/pages/{page}/export",
+    tag = "pages",
+    params(("workspace" = Uuid, Path), ("page" = Uuid, Path), ExportQuery),
+    responses(
+        (status = 200, description = "The page as a file to save", content_type = "text/html"),
+        (status = 400, body = ErrorBody, description = "Not a document, or an unknown format"),
+        (status = 404, body = ErrorBody)
+    ),
+    security(("token" = []))
+)]
+/// A document as a file: standalone HTML (to read, print or save as PDF) or Markdown.
+pub async fn export(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, page)): Path<(Uuid, Uuid)>,
+    axum::extract::Query(q): axum::extract::Query<ExportQuery>,
+) -> ApiResult<axum::response::Response> {
+    use axum::http::{HeaderValue, header};
+    use axum::response::IntoResponse;
+    caller.check(&state, workspace).await?;
+    let html = match q.format.as_deref().unwrap_or("html") {
+        "html" => true,
+        "markdown" | "md" => false,
+        _ => {
+            return Err(ApiError::bad_request(
+                "bad_format",
+                "Ask for format=html or format=markdown.",
+            ));
+        }
+    };
+    let store = Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    let folders = Folders::load(&store).await?;
+    let (_, _, meta) = folders.live(page)?;
+    if meta.kind != "document" {
+        return Err(ApiError::bad_request(
+            "not_a_document",
+            "Only documents are exported this way: read a database's rows instead.",
+        ));
+    }
+    let name = folders.name_of(&meta.id).unwrap_or_default().to_owned();
+    let md = match store.read(page).await? {
+        Some(l) => page_markdown(&store, &l.doc, &folders).await?,
+        None => String::new(),
+    };
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    let stem = if stem.is_empty() {
+        "Untitled".to_owned()
+    } else {
+        stem
+    };
+    let (body, kind, ext) = if html {
+        let pictures =
+            crate::export::stored_pictures(&state, workspace, &crate::export::pictures(&md)).await;
+        (
+            crate::export::page_html(&name, &md, &pictures),
+            "text/html; charset=utf-8",
+            "html",
+        )
+    } else {
+        (
+            format!("# {}\n\n{md}", escape_text(&name)),
+            "text/markdown; charset=utf-8",
+            "md",
+        )
+    };
+    let mut res = body.into_response();
+    let headers = res.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{stem}.{ext}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    // Opened from the API's address, it must not run as the app's page.
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; sandbox",
+        ),
+    );
+    Ok(res)
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct NewPageBody {
     /// The page to put it under. Without one it goes at the top: of the

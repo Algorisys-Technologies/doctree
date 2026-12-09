@@ -268,6 +268,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         link_preview,
         pages::list,
         pages::get,
+        pages::export,
         pages::create,
         pages::update,
         pages::trash,
@@ -318,6 +319,7 @@ pub fn routes() -> Router<AppState> {
             &format!("{ws}/pages/{{page}}"),
             get(pages::get).patch(pages::update).delete(pages::trash),
         )
+        .route(&format!("{ws}/pages/{{page}}/export"), get(pages::export))
         .route(
             &format!("{ws}/pages/{{page}}/restore"),
             post(pages::restore),

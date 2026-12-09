@@ -740,3 +740,18 @@ serve the pictures in them. A synced block inside another one is not followed.
 Block docs are not searched by full-text search, and a synced block made on a
 private page is not private: anyone in the workspace who has its id can open
 it.
+
+## HTML and PDF export
+
+Both come from a page's Markdown export. In the app, that Markdown already
+has pictures as data URLs, databases as tables and synced blocks in place.
+`apps/web/src/html.ts` turns it into one standalone HTML file with `marked`
+(math as MathML, with KaTeX). "Print or save as PDF" prints that HTML from a
+hidden frame, so there is no pop-up to block and no server is needed.
+
+The API's export (`crates/doctree-server/src/export.rs`, with
+`pulldown-cmark`) does the same on the server. It inlines stored pictures as
+data URLs (5 MB each, 25 MB in all). Both follow the same rules: raw HTML in
+the Markdown shows as text, links keep only http(s), mailto and in-page
+targets, and pictures only web and inlined ones. The API's response is a
+download with a sandboxing CSP.

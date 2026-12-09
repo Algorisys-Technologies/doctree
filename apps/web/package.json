@@ -17,6 +17,7 @@
     "@doctree/sync": "workspace:*",
     "@tauri-apps/api": "2.13.0",
     "katex": "0.16.47",
+    "marked": "18.4.1",
     "prosemirror-model": "1.25.13",
     "prosemirror-state": "1.4.4",
     "prosemirror-view": "1.44.1",

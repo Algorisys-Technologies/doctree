@@ -8,6 +8,7 @@ pub mod auth;
 pub mod comments;
 pub mod compactor;
 pub mod error;
+pub mod export;
 pub mod files;
 pub mod guests;
 pub mod hub;

@@ -42,6 +42,9 @@ web, the desktop and mobile.
 - Version history for every page.
 - Duplicate a page, save it as a template, or start a new page from one.
 - Markdown export and import. The sidebar's import also takes CSV files.
+- HTML export, and "Print or save as PDF" through the browser's print dialog.
+  The HTML is one file, with pictures inside. The API exports documents too
+  (`GET /api/v1/workspaces/{id}/pages/{page}/export?format=html|markdown`).
 
 | Block menu | Quick find and full-text search |
 | --- | --- |

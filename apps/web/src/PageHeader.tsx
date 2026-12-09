@@ -10,6 +10,7 @@ import {
   toast,
 } from "@algorisys/zen-ui-solid";
 import { download, fileName, pageMarkdown } from "./markdown";
+import { pageHtml, printPage } from "./export";
 import { duplicatePage } from "./duplicate";
 import { go } from "./route";
 import { PageShareDialog } from "./PageShareDialog";
@@ -85,9 +86,11 @@ export function PageHeader(props: {
     }
   };
 
-  const exportPage = async () => {
+  const exportPage = async (as: "md" | "html" | "pdf") => {
     try {
-      download(fileName(props.name, "md"), await pageMarkdown(props.ws, props.pageId));
+      if (as === "md") download(fileName(props.name, "md"), await pageMarkdown(props.ws, props.pageId));
+      else if (as === "html") download(fileName(props.name, "html"), await pageHtml(props.ws, props.pageId), "text/html");
+      else await printPage(props.ws, props.pageId);
     } catch (e) {
       toast.error(`Could not export the page: ${(e as Error).message}`);
     }
@@ -135,8 +138,14 @@ export function PageHeader(props: {
                 <Icon name="bell" size={14} /> Remind me…
               </DropdownMenuItem>
             </Show>
-            <DropdownMenuItem onSelect={() => void exportPage()}>
+            <DropdownMenuItem onSelect={() => void exportPage("md")}>
               <Icon name="download" size={14} /> Export as Markdown
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void exportPage("html")}>
+              <Icon name="download" size={14} /> Export as HTML
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void exportPage("pdf")}>
+              <Icon name="file" size={14} /> Print or save as PDF…
             </DropdownMenuItem>
             <Show when={hasHistory()}>
               <DropdownMenuItem onSelect={() => setHistory(true)}>
