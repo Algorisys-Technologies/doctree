@@ -13,6 +13,7 @@ import { InboxPanel } from "./comments/Inbox";
 import { QuickFind, findOpen, openQuickFind, setFindOpen, useQuickFindShortcut } from "./QuickFind";
 import { createStore } from "./storage";
 import { TrashView } from "./TrashView";
+import { useFolderVersion } from "./reactive";
 import { openCloudWorkspace, openLocalWorkspace, type Workspace } from "./workspace";
 
 type Mode =
@@ -199,11 +200,7 @@ export function App() {
                         })()}
                         keyed
                       >
-                        {(id) => (
-                          <Show when={w.folder.meta(id)?.kind === "database"} fallback={<PageView ws={w} pageId={id} />}>
-                            <DatabasePage ws={w} pageId={id} />
-                          </Show>
-                        )}
+                        {(id) => <PageRoute ws={w} id={id} />}
                       </Match>
                       <Match when={route().name === "trash"}>
                         <TrashView ws={w} />
@@ -222,5 +219,27 @@ export function App() {
         </Match>
       </Switch>
     </>
+  );
+}
+
+/**
+ * A page, once it is in the tree and the server lets us open it: its doc is
+ * not opened (or synced) before, and a page we lost is closed, not left empty.
+ */
+function PageRoute(props: { ws: Workspace; id: string }) {
+  const version = useFolderVersion(props.ws.folder);
+  const kind = () => (version(), props.ws.folder.meta(props.id)?.kind);
+  const open = () => kind() !== undefined && !props.ws.closed(props.id);
+  return (
+    <Show
+      when={open()}
+      fallback={
+        <p class="dt-empty">{props.ws.role === "guest" ? "This page is not shared with you." : "This page does not exist, or you cannot open it."}</p>
+      }
+    >
+      <Show when={kind() === "database"} fallback={<PageView ws={props.ws} pageId={props.id} />}>
+        <DatabasePage ws={props.ws} pageId={props.id} />
+      </Show>
+    </Show>
   );
 }

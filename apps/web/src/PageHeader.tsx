@@ -14,6 +14,7 @@ import { pageHtml, printPage } from "./export";
 import { duplicatePage } from "./duplicate";
 import { go } from "./route";
 import { PageShareDialog } from "./PageShareDialog";
+import { PermissionsDialog } from "./PermissionsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 import { VersionHistory } from "./VersionHistory";
@@ -35,8 +36,13 @@ export function PageHeader(props: {
   const version = useFolderVersion(props.ws.folder);
   // Private pages are mine alone: they cannot be shared with guests (move them to a space first).
   const isPrivate = () => (version(), props.ws.folder.isPrivate(props.pageId));
+  const canEdit = () => props.ws.canEdit(props.pageId);
+  // In a restricted page's subtree: only the people and groups on its list see it.
+  const restrictedBy = () => (version(), props.ws.folder.sectionOf(props.pageId)?.pageId);
+  const hasPermissions = () => !!props.ws.session && !isGuest && !isPrivate();
+  const [permissions, setPermissions] = createSignal(false);
   // Publishing: for members of a cloud workspace, on pages of text that are not private.
-  const canPublish = () => !!props.ws.session && !isGuest && !isPrivate() && props.ws.folder.meta(props.pageId)?.kind === "document";
+  const canPublish = () => !!props.ws.session && !isGuest && !isPrivate() && canEdit() && props.ws.folder.meta(props.pageId)?.kind === "document";
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [reminding, setReminding] = createSignal(false);
   const [slug, { mutate: setSlug }] = createResource(
@@ -98,15 +104,25 @@ export function PageHeader(props: {
   return (
     <>
       <div class="dt-page-head">
-        <Show when={!props.ws.canEdit(props.pageId)}>
-          <span class="dt-readonly-tag">View only</span>
+        <Show when={!canEdit()}>
+          <span class="dt-readonly-tag">{!isGuest && props.ws.canComment(props.pageId) ? "Can comment" : "View only"}</span>
+        </Show>
+        <Show when={restrictedBy()}>
+          <button
+            type="button"
+            class="dt-readonly-tag dt-tag-btn"
+            title="Only the people and groups on its list can open this page"
+            onClick={() => setPermissions(true)}
+          >
+            <Icon name="lock" size={12} /> Restricted
+          </button>
         </Show>
         <Show when={isPrivate()}>
           <span class="dt-readonly-tag" title="Only you can see this page">
             <Icon name="lock" size={12} /> Private
           </span>
         </Show>
-        <Show when={props.ws.session && !isGuest && !isPrivate()}>
+        <Show when={props.ws.session && !isGuest && !isPrivate() && canEdit()}>
           <Button variant="ghost" size="sm" aria-label="Share this page" onClick={() => setSharing(true)}>
             <Icon name="users" size={14} /> Share
           </Button>
@@ -125,7 +141,12 @@ export function PageHeader(props: {
             <Icon name="more-vertical" size={16} />
           </DropdownMenuTrigger>
           <DropdownMenuContent>
-            <Show when={!isGuest}>
+            <Show when={hasPermissions()}>
+              <DropdownMenuItem onSelect={() => setPermissions(true)}>
+                <Icon name="lock" size={14} /> Permissions…
+              </DropdownMenuItem>
+            </Show>
+            <Show when={!isGuest && canEdit()}>
               <DropdownMenuItem onSelect={() => void duplicate()}>
                 <Icon name="file" size={14} /> Duplicate
               </DropdownMenuItem>
@@ -180,12 +201,15 @@ export function PageHeader(props: {
       <Show when={props.ws.session && !isGuest}>
         <PageReminderDialog ws={props.ws} pageId={props.pageId} open={reminding()} onOpenChange={setReminding} />
       </Show>
+      <Show when={hasPermissions()}>
+        <PermissionsDialog ws={props.ws} pageId={props.pageId} pageName={props.name} open={permissions()} onOpenChange={setPermissions} />
+      </Show>
       <Show when={hasHistory()}>
         <VersionHistory ws={props.ws} pageId={props.pageId} open={history()} onOpenChange={setHistory} />
       </Show>
       <input
         ref={(el) => props.titleRef?.(el)}
-        readOnly={isGuest}
+        readOnly={isGuest || !canEdit()}
         class="dt-title"
         value={props.name}
         placeholder="Untitled"

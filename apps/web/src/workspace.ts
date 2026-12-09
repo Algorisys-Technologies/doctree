@@ -1,11 +1,11 @@
-import { CollabKind, Database, Folder, Pages, rowBodyId, uuidv5, type PrivacyChange } from "@doctree/model";
+import { CollabKind, Database, Folder, Pages, rowBodyId, uuidv5, type PrivacyChange, type Section } from "@doctree/model";
 import { ChangedTopic, LocalDirtyStore, SyncClient, TabChannel, electLeader, openDoc, type DocStore, type SyncStatus } from "@doctree/sync";
 import { COMMENTS_CHANGED } from "./comments/live";
 import { createSignal, type Accessor } from "solid-js";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import type { FileHandler } from "@doctree/block-editor-core";
-import { colorFor, type Session, type SharedPage } from "./api";
+import { colorFor, type ScopeInfo, type Session, type SharedPage } from "./api";
 import { fileHandler, startUploads, type RemoteFiles } from "./files";
 import { fillWelcome } from "./seed";
 
@@ -30,6 +30,10 @@ export interface Workspace {
   role: "owner" | "admin" | "member" | "guest" | "local";
   /** Whether we may edit this page's content (reactive). */
   canEdit(pageId: string): boolean;
+  /** Whether we may comment on this page (reactive). */
+  canComment(pageId: string): boolean;
+  /** Fetch the restricted pages we may open again (after changing a list). */
+  refreshSections?(): Promise<void>;
   session?: Session;
   /** Open a page's document. The caller destroys it when done. */
   openPage(pageId: string): PageHandle;
@@ -132,6 +136,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     status: () => "local",
     role: "local",
     canEdit: () => true,
+    canComment: () => true,
     people: () => [{ id: userId, name: "You" }],
     ai: () => false,
     files: fileHandler(workspaceId),
@@ -350,6 +355,22 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     });
   }
 
+  /**
+   * Docs the server refused that are in the tree again (a list changed, or a
+   * page was opened to everyone): sync them again.
+   */
+  function reopenKnown(known: (oid: string) => boolean) {
+    for (const oid of closedDocs()) {
+      if (!known(oid)) continue;
+      markClosed(oid, false);
+      const e = docs.get(oid);
+      if (!e || !sync) continue;
+      e.detachSync?.();
+      e.detachSync = undefined;
+      connect(oid, e);
+    }
+  }
+
   // Copies being closed: a new copy of the same doc loads after they are saved.
   const closing = new Map<string, Promise<void>>();
 
@@ -439,10 +460,9 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
           void flushDeletes();
           void flushPrivacy();
           void refreshPeople();
-          if (isGuest) {
-            void refreshShared();
-            tell({ treeChanged: true });
-          }
+          // Guests' shared pages, members' restricted pages: either may have changed.
+          void refreshShared();
+          tell({ treeChanged: true });
         }
       },
       onChanged(change) {
@@ -557,6 +577,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         folder.children.set(workspaceId, Y.Array.from([SHARED]));
       });
       setWritable(rights);
+      reopenKnown((oid) => folder.pages.has(oid));
     };
     refreshShared = async () => {
       try {
@@ -582,7 +603,60 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     await privateEntry.loaded;
     mine = new Folder(privateEntry.doc, privateId);
   }
-  const pages = new Pages(folder, mine, queuePrivacy);
+  // A restricted page moves by its place, which the server keeps.
+  const moveSection = (pageId: string, parentId: string) => {
+    void session
+      .movePage(workspaceId, pageId, parentId === workspaceId ? null : parentId)
+      .then(() => refreshShared())
+      .catch((e: unknown) => console.warn("move", e));
+  };
+  const pages = new Pages(folder, mine, queuePrivacy, moveSection);
+  // Restricted pages we may open: each a folder doc of its own, mounted in the tree.
+  const [sectionsSeen, setSectionsSeen] = createSignal(0);
+  if (!isGuest) {
+    const sectionsKey = `doctree.sections.${workspaceId}`;
+    const open = new Map<string, { entry: OpenEntry; folder: Folder }>();
+    let latest = 0;
+    const apply = async (list: ScopeInfo[]) => {
+      const run = ++latest;
+      const keep = new Set(list.map((s) => s.folder_id));
+      for (const [id, o] of open) {
+        if (keep.has(id)) continue;
+        open.delete(id);
+        release(id, o.entry);
+      }
+      for (const s of list) {
+        if (open.has(s.folder_id)) continue;
+        const entry = acquire(s.folder_id, CollabKind.Folder);
+        open.set(s.folder_id, { entry, folder: new Folder(entry.doc, s.folder_id) });
+      }
+      await Promise.all(list.map((s) => open.get(s.folder_id)?.entry.loaded));
+      if (run !== latest) return; // a newer list came meanwhile
+      const sections: Section[] = list.flatMap((s) => {
+        const o = open.get(s.folder_id);
+        return o
+          ? [{ pageId: s.page_id, folder: o.folder, parentFolder: s.parent_folder, parentId: s.parent_id, position: s.position, access: s.access }]
+          : [];
+      });
+      pages.setSections(sections);
+      setSectionsSeen((n) => n + 1);
+      reopenKnown((oid) => !!pages.meta(oid));
+    };
+    refreshShared = async () => {
+      try {
+        const list = await session.scopes(workspaceId);
+        localStorage.setItem(sectionsKey, JSON.stringify(list));
+        await apply(list);
+      } catch {
+        /* offline: the saved list stays */
+      }
+    };
+    const saved = localStorage.getItem(sectionsKey);
+    if (saved) {
+      await apply(JSON.parse(saved) as ScopeInfo[]);
+      void refreshShared();
+    } else await refreshShared();
+  }
   if (!(await leadership.leadsNow)) tell({ askStatus: true });
   // First time on this device: there is nothing to show until the server (or the leader) answers.
   if (folderEntry && folder.pages.size === 0) await folderEntry.synced;
@@ -633,7 +707,18 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     status,
     closed: (oid) => closedDocs().has(oid),
     role,
-    canEdit: (pageId) => !isGuest || writable().get(pageId) === true,
+    canEdit: (pageId) => {
+      if (closedDocs().has(pageId)) return false;
+      if (isGuest) return writable().get(pageId) === true;
+      sectionsSeen();
+      return pages.access(pageId) === "edit";
+    },
+    canComment: (pageId) => {
+      if (isGuest) return true;
+      sectionsSeen();
+      return pages.access(pageId) !== "view";
+    },
+    refreshSections: () => refreshShared(),
     session,
     openPage(pageId) {
       const e = acquire(pageId, CollabKind.Document);

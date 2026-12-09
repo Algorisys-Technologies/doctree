@@ -201,7 +201,7 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
                         <Show when={props.ws.ai() && canEdit()}>
                           <AiToolbarButton ws={props.ws} view={v} />
                         </Show>
-                        <Show when={comments}>
+                        <Show when={comments && props.ws.canComment(props.pageId)}>
                           <button type="button" class="zbe-fmt" title="Comment on this text" onClick={() => startComment(v)}>
                             💬 Comment
                           </button>
@@ -224,7 +224,7 @@ export function PageView(props: { ws: Workspace; pageId: string }) {
           </Show>
         </article>
         <Show when={comments?.open()}>
-          <CommentsPanel ws={props.ws} store={comments!} view={view} version={editVersion} onJump={jumpTo} />
+          <CommentsPanel ws={props.ws} store={comments!} view={view} version={editVersion} onJump={jumpTo} canComment={() => props.ws.canComment(props.pageId)} />
         </Show>
         </div>
       )}

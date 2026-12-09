@@ -248,7 +248,12 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
 
   /** Move a page to the top level of another space (Private included). */
   const moveTo = (id: string, spaceId: string) => {
-    folder.move(id, spaceId);
+    try {
+      folder.move(id, spaceId);
+    } catch (e) {
+      toast.error(folder.isRestricted(id) ? "A restricted page moves among the pages it is shown with. Change its permissions to share it elsewhere." : `Could not move the page: ${(e as Error).message}`);
+      return;
+    }
     setExpanded((e) => (e.includes(spaceId) ? e : [...e, spaceId]));
   };
   const spaceOf = (id: string): string | undefined => {
@@ -347,7 +352,12 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               {item.icon ? `${item.icon} ` : ""}
               {item.name || "Untitled"}
             </span>
-            <Show when={canArrange}>
+            <Show when={item.restricted}>
+              <span class="dt-tree-lock" title="Restricted: only the people and groups on its list see it">
+                <Icon name="lock" size={11} aria-label="Restricted" />
+              </span>
+            </Show>
+            <Show when={canArrange && props.ws.canEdit(item.id)}>
               <span class="dt-row-actions">
                 <RowButton label="Add a page inside" icon="plus" onClick={() => addPage(item.id)} />
                 <RowButton label="Add a database inside" icon="chart" onClick={() => void addDatabase(item.id)} />
@@ -454,11 +464,14 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <div class="dt-space-head">
                 <h2 class="dt-space-title" title={space.id === folder.privateRootId ? "Only you can see these pages" : undefined}>
                   {space.name}
+                  <Show when={space.restricted}>
+                    <Icon name="lock" size={11} aria-label="Restricted: only the people and groups on its list see it" />
+                  </Show>
                   <Show when={space.id === folder.privateRootId}>
                     <Icon name="lock" size={11} aria-label="Only you can see these pages" />
                   </Show>
                 </h2>
-                <Show when={canArrange}>
+                <Show when={canArrange && props.ws.canEdit(space.id)}>
                   <span class="dt-space-actions">
                     <RowButton label={`New page from a template in ${space.name}`} icon="book" onClick={() => setTemplateFor(space.id)} />
                     <RowButton label={`Import Markdown, CSV or a Notion export into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />

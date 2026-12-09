@@ -78,3 +78,91 @@ test("templates from both folders, and not from the trash", () => {
   expect(pages.meta(a)?.template).toBe(false);
   expect(pages.templates().map((t) => t.name)).toEqual(["Diary"]);
 });
+
+/** A section as the server makes it: the page's subtree moved to a folder doc of its own. */
+function section(shared: Folder, pageId: string, access: "view" | "comment" | "edit", position = 1) {
+  const parentId = shared.parentOf(pageId)!;
+  const folder = new Folder(new Y.Doc(), `scope:${pageId}`);
+  const ids = shared.subtree(pageId);
+  folder.doc.transact(() => {
+    for (const x of ids) {
+      const props = new Y.Map<unknown>();
+      for (const [k, v] of shared.pages.get(x)!) props.set(k, v);
+      folder.pages.set(x, props);
+      const kids = shared.children.get(x)?.toArray() ?? [];
+      if (kids.length) folder.children.set(x, Y.Array.from(kids));
+    }
+    folder.children.set(folder.rootId, Y.Array.from([pageId]));
+  });
+  shared.removeForever(pageId);
+  return { pageId, folder, parentFolder: shared.rootId, parentId: parentId === shared.rootId ? null : parentId, position, access };
+}
+
+test("sections show under their page, after its own children, with their access", () => {
+  const { shared, pages, general } = setup();
+  const budget = pages.addPage(general, { name: "Budget", kind: "document" }, "me");
+  const q1 = pages.addPage(budget, { name: "Q1", kind: "document" }, "me");
+  pages.addPage(general, { name: "Notes", kind: "document" }, "me");
+  const top = pages.addPage("ws", { name: "HR", kind: "space" }, "me");
+  const sections = [section(shared, budget, "view"), section(shared, top, "edit")];
+  let fired = 0;
+  pages.observe(() => fired++);
+  pages.setSections(sections);
+  expect(fired).toBe(1);
+  const tree = pages.tree();
+  expect(tree.map((p) => [p.name, !!p.restricted])).toEqual([
+    ["General", false],
+    ["HR", true],
+  ]);
+  expect(tree[0]!.children.map((p) => [p.name, !!p.restricted, p.children.map((c) => c.name)])).toEqual([
+    ["Notes", false, []],
+    ["Budget", true, ["Q1"]],
+  ]);
+  expect([pages.access(budget), pages.access(q1), pages.access(general), pages.access(top)]).toEqual(["view", "view", "edit", "edit"]);
+  expect(pages.isRestricted(budget) && !pages.isRestricted(q1)).toBe(true);
+  expect(pages.parentOf(budget)).toBe(general);
+  expect(pages.parentOf(q1)).toBe(budget);
+  expect(pages.meta(q1)?.name).toBe("Q1");
+  // Edits in a section's folder reach observers.
+  pages.rename(top, "People");
+  expect(fired).toBe(2);
+  // Trash above a section hides it as trashed.
+  pages.moveToTrash(general, "me");
+  expect(pages.isTrashed(q1)).toBe(true);
+  pages.restore(general);
+  expect(pages.isTrashed(q1)).toBe(false);
+  // Gone (access taken away): no longer in the tree.
+  pages.setSections([]);
+  expect(pages.tree().map((p) => p.name)).toEqual(["General"]);
+});
+
+test("a section whose page is out of sight shows at the top", () => {
+  const { shared, pages, general } = setup();
+  const budget = pages.addPage(general, { name: "Budget", kind: "document" }, "me");
+  const s = section(shared, budget, "edit");
+  pages.setSections([{ ...s, parentId: crypto.randomUUID() }]);
+  expect(pages.tree().map((p) => p.name)).toEqual(["General", "Budget"]);
+});
+
+test("moving a section's page asks the server; nothing moves into a page you cannot edit", () => {
+  const shared = new Folder(new Y.Doc(), "ws");
+  const moves: Array<[string, string, string | undefined]> = [];
+  const pages = new Pages(shared, undefined, undefined, (id, parent, after) => moves.push([id, parent, after]));
+  const general = shared.addPage("ws", { name: "General", kind: "space" }, "me");
+  const other = shared.addPage("ws", { name: "Other", kind: "space" }, "me");
+  const budget = shared.addPage(general, { name: "Budget", kind: "document" }, "me");
+  const q1 = shared.addPage(budget, { name: "Q1", kind: "document" }, "me");
+  const locked = shared.addPage(other, { name: "Locked", kind: "document" }, "me");
+  pages.setSections([section(shared, budget, "edit"), section(shared, locked, "view", 2)]);
+  pages.move(budget, other);
+  expect(moves).toEqual([[budget, other, undefined]]);
+  expect(() => pages.move(budget, q1)).toThrow();
+  expect(() => pages.move(general, q1)).toThrow();
+  expect(() => pages.move(q1, locked)).toThrow();
+  expect(() => pages.move(locked, general)).toThrow();
+  // A page moved into a section is copied into its folder (the server re-tags it).
+  const loose = shared.addPage(general, { name: "Loose", kind: "document" }, "me");
+  pages.move(loose, q1);
+  expect(pages.sectionOf(loose)?.pageId).toBe(budget);
+  expect(shared.pages.has(loose)).toBe(false);
+});

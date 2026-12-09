@@ -46,6 +46,37 @@ export interface ApiToken {
 }
 
 /** A group of a workspace's members, given access to restricted pages together. */
+/** A restricted page the user may open (`GET /scopes`). */
+export interface ScopeInfo {
+  page_id: string;
+  folder_id: string;
+  parent_folder: string;
+  parent_id: string | null;
+  position: number;
+  access: AccessLevel;
+}
+
+export type AccessLevel = "view" | "comment" | "edit";
+
+/** Someone, or a group, on a restricted page's list. */
+export interface Grant {
+  kind: "person" | "group";
+  id: string;
+  name: string;
+  email: string | null;
+  level: AccessLevel;
+}
+
+export interface Permissions {
+  page_id: string;
+  restricted: boolean;
+  /** The restricted page above whose list applies. */
+  restricted_by: string | null;
+  access: Grant[];
+  your_access: AccessLevel;
+  can_manage: boolean;
+}
+
 export interface Group {
   id: string;
   name: string;
@@ -569,6 +600,36 @@ export class Session {
   setInGroup(workspaceId: string, groupId: string, userId: string, member: boolean) {
     return this.authed<Group>(`/api/v1/workspaces/${workspaceId}/groups/${groupId}/members/${userId}`, {
       method: member ? "PUT" : "DELETE",
+    });
+  }
+
+  /** The restricted pages we may open. */
+  scopes(workspaceId: string) {
+    return this.authed<{ scopes: ScopeInfo[] }>(`/api/v1/workspaces/${workspaceId}/scopes`).then((r) => r.scopes);
+  }
+
+  permissions(workspaceId: string, pageId: string) {
+    return this.authed<Permissions>(`/api/v1/workspaces/${workspaceId}/pages/${pageId}/permissions`);
+  }
+
+  /** Restrict a page to people and groups (`restricted`), or open it again. */
+  setPermissions(
+    workspaceId: string,
+    pageId: string,
+    restricted: boolean,
+    access: Array<{ user_id?: string; group_id?: string; level: AccessLevel }>,
+  ) {
+    return this.authed<Permissions>(`/api/v1/workspaces/${workspaceId}/pages/${pageId}/permissions`, {
+      method: "PUT",
+      body: JSON.stringify({ restricted, access }),
+    });
+  }
+
+  /** Move a page under another (`null`: the top of the workspace). */
+  movePage(workspaceId: string, pageId: string, parentId: string | null) {
+    return this.authed<unknown>(`/api/v1/workspaces/${workspaceId}/pages/${pageId}`, {
+      method: "PATCH",
+      body: JSON.stringify(parentId ? { parent_id: parentId } : { to_top: true }),
     });
   }
 

@@ -53,6 +53,8 @@ export function CommentsPanel(props: {
   version: Accessor<number>;
   /** Select the thread's text in the page and scroll to it. */
   onJump(thread: ThreadInfo): void;
+  /** Whether we may comment (viewers of a restricted page only read). */
+  canComment: Accessor<boolean>;
 }) {
   const s = props.store;
   const [showResolved, setShowResolved] = createSignal(false);
@@ -112,17 +114,19 @@ export function CommentsPanel(props: {
         </Show>
         <Show when={s.loaded() && !s.draft() && open().length === 0}>
           <p class="dt-muted dt-small">
-            No open comments. Select some text and press <strong>Comment</strong> to start a thread.
+            <Show when={props.canComment()} fallback="No open comments. You can read this page but not comment on it.">
+              No open comments. Select some text and press <strong>Comment</strong> to start a thread.
+            </Show>
           </p>
         </Show>
-        <For each={open()}>{(x) => <Thread ws={props.ws} store={s} thread={x.t} orphan={x.at === null && !!props.view()} people={people()} onJump={props.onJump} />}</For>
+        <For each={open()}>{(x) => <Thread ws={props.ws} store={s} thread={x.t} orphan={x.at === null && !!props.view()} people={people()} onJump={props.onJump} canComment={props.canComment} />}</For>
         <Show when={resolved().length > 0}>
           <button type="button" class="dt-link-btn dt-small dt-comments-toggle" onClick={() => setShowResolved((v) => !v)}>
             {showResolved() ? "Hide" : "Show"} {resolved().length} resolved
           </button>
           <Show when={showResolved()}>
             <For each={resolved()}>
-              {(x) => <Thread ws={props.ws} store={s} thread={x.t} orphan={x.at === null && !!props.view()} people={people()} onJump={props.onJump} />}
+              {(x) => <Thread ws={props.ws} store={s} thread={x.t} orphan={x.at === null && !!props.view()} people={people()} onJump={props.onJump} canComment={props.canComment} />}
             </For>
           </Show>
         </Show>
@@ -138,6 +142,7 @@ function Thread(props: {
   orphan: boolean;
   people: Mentionable[];
   onJump(thread: ThreadInfo): void;
+  canComment: Accessor<boolean>;
 }) {
   const s = props.store;
   const t = () => props.thread;
@@ -160,6 +165,7 @@ function Thread(props: {
           </Show>
           {t().quote || "…"}
         </blockquote>
+        <Show when={props.canComment()}>
         <Button
           size="sm"
           variant="ghost"
@@ -169,12 +175,13 @@ function Thread(props: {
         >
           <Icon name={t().resolvedAt ? "repeat" : "check"} size={14} />
         </Button>
+        </Show>
       </div>
       <Show when={t().resolvedAt}>
         <p class="dt-muted dt-small">Resolved by {s.nameOf(t().resolvedBy)}</p>
       </Show>
       <For each={t().comments}>{(c) => <Comment ws={props.ws} store={s} thread={t()} comment={c} people={props.people} />}</For>
-      <Show when={isActive()}>
+      <Show when={isActive() && props.canComment()}>
         <Composer people={props.people} placeholder="Reply… (@ to mention)" submitLabel="Reply" onSubmit={(body, mentions) => s.reply(t().id, body, mentions)} />
       </Show>
     </section>

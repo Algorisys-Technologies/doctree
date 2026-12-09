@@ -20,7 +20,7 @@ export const auditFilters: [string, string][] = [
   ["member", "Members"],
   ["guest", "Guests"],
   ["group", "Groups"],
-  ["page", "Publishing and privacy"],
+  ["page", "Publishing, privacy and permissions"],
   ["token", "API tokens"],
   ["workspace", "Backups and imports"],
   ["docs", "Deleted for good"],
@@ -84,6 +84,12 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
       const what = pages.length === 1 ? page(pages[0]) : plural(pages.length, "page");
       return d.private ? `made ${what} private` : `shared ${what} with the workspace`;
     }
+    case "page.restricted":
+      return `restricted ${page(d.page)} to ${plural(num(d.entries), "person or group", "people and groups")}`;
+    case "page.access_changed":
+      return `changed who can open ${page(d.page)} (${plural(num(d.entries), "person or group", "people and groups")})`;
+    case "page.unrestricted":
+      return `opened ${page(d.page)} to everyone again`;
     case "workspace.imported":
       return `imported ${plural(num(d.pages), "page")}, ${plural(num(d.databases), "database")} and ${plural(num(d.rows), "row")} from ${d.source === "notion" ? "Notion" : "a file"}`;
     case "docs.deleted":

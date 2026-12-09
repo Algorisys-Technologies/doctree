@@ -26,6 +26,8 @@ export interface TreeItem {
   name: string;
   kind: PageKind;
   icon: string;
+  /** A restricted page: only the people and groups on its list see it. */
+  restricted?: boolean;
   children: TreeItem[];
 }
 

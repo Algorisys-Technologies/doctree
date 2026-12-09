@@ -25,6 +25,11 @@ describe("audit events", () => {
     );
     expect(describeAudit(event("page.privacy_changed", { private: true, pages: ["p1"] }), names)).toBe('made "Handbook" private');
     expect(describeAudit(event("page.privacy_changed", { private: false, pages: ["a", "b"] }), names)).toBe("shared 2 pages with the workspace");
+    expect(describeAudit(event("page.restricted", { page: "p1", entries: 2 }), names)).toBe('restricted "Handbook" to 2 people and groups');
+    expect(describeAudit(event("page.access_changed", { page: "gone", page_name: "Pay", entries: 1 }), names)).toBe(
+      'changed who can open "Pay" (1 person or group)',
+    );
+    expect(describeAudit(event("page.unrestricted", { page: "p1" }), names)).toBe('opened "Handbook" to everyone again');
     expect(describeAudit(event("token.created", { name: "CI", kind: "bot", access: "read" }))).toBe('made the bot API token "CI" (read only)');
     expect(describeAudit(event("docs.deleted", { count: 1 }))).toBe("deleted 1 doc for good");
     expect(describeAudit(event("workspace.imported", { source: "notion", pages: 2, databases: 1, rows: 4 }))).toBe(
