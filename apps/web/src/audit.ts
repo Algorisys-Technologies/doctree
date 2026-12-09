@@ -24,6 +24,7 @@ export const auditFilters: [string, string][] = [
   ["workspace", "Backups"],
   ["docs", "Deleted for good"],
   ["ai", "AI settings"],
+  ["webhook", "Webhooks"],
 ];
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -80,6 +81,12 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
       return `set the workspace's AI to ${str(d.provider)} ${str(d.model)}`;
     case "ai.settings_cleared":
       return "removed the workspace's AI key";
+    case "webhook.created":
+      return `added a webhook to ${str(d.url)}`;
+    case "webhook.updated":
+      return d.active === false ? `turned off the webhook to ${str(d.url)}` : `changed the webhook to ${str(d.url)}`;
+    case "webhook.deleted":
+      return `deleted the webhook to ${str(d.url)}`;
     default:
       return e.action;
   }

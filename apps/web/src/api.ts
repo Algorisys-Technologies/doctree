@@ -1,4 +1,5 @@
 import type { AuditPage } from "./audit";
+import type { Delivery, Webhook } from "./webhooks";
 import { inTauri } from "./storage";
 
 /** What the server tells us about the signed-in user. */
@@ -407,6 +408,39 @@ export class Session {
     const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files/${id}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) throw new ApiError(res.status, "http_error", `The server answered ${res.status}.`);
     return res.blob();
+  }
+
+  /** The workspace's webhooks (owners only). */
+  webhooks(workspaceId: string) {
+    return this.authed<Webhook[]>(`/api/v1/workspaces/${workspaceId}/webhooks`);
+  }
+
+  /** Add a webhook; its signing secret comes back this once. */
+  createWebhook(workspaceId: string, hook: { url: string; events: string[] }) {
+    return this.authed<Webhook & { secret: string }>(`/api/v1/workspaces/${workspaceId}/webhooks`, {
+      method: "POST",
+      body: JSON.stringify(hook),
+    });
+  }
+
+  updateWebhook(workspaceId: string, id: string, change: { url?: string; events?: string[]; active?: boolean }) {
+    return this.authed<Webhook>(`/api/v1/workspaces/${workspaceId}/webhooks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(change),
+    });
+  }
+
+  deleteWebhook(workspaceId: string, id: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/webhooks/${id}`, { method: "DELETE" });
+  }
+
+  webhookDeliveries(workspaceId: string, id: string) {
+    return this.authed<Delivery[]>(`/api/v1/workspaces/${workspaceId}/webhooks/${id}/deliveries`);
+  }
+
+  /** Send a `webhook.ping` to it now. */
+  testWebhook(workspaceId: string, id: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/webhooks/${id}/test`, { method: "POST" });
   }
 
   /** The workspace's audit log, newest first (owners only). */

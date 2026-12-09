@@ -458,7 +458,36 @@ pub async fn create(
     )
     .await?;
     comments_changed(&state, workspace, oid);
+    comment_event(&state, workspace, oid, thread, comment, user, &body).await;
     Ok(Json(Created { thread, comment }))
+}
+
+/// Webhooks hear of comments on pages everyone in the workspace may open.
+async fn comment_event(
+    state: &AppState,
+    workspace: Uuid,
+    page: Uuid,
+    thread: Uuid,
+    comment: Uuid,
+    by: Uuid,
+    body: &str,
+) {
+    let Ok(db) = state.db() else {
+        return;
+    };
+    if doctree_db::shared_docs(db, &[page])
+        .await
+        .map_or(true, |d| d.is_empty())
+    {
+        return;
+    }
+    crate::webhooks::emit(
+        state,
+        workspace,
+        "comment.created",
+        serde_json::json!({"page": page, "thread": thread, "comment": comment, "by": by, "body": body}),
+    )
+    .await;
 }
 
 #[derive(Deserialize)]
@@ -502,6 +531,7 @@ pub async fn reply(
     )
     .await?;
     comments_changed(&state, workspace, t.oid);
+    comment_event(&state, workspace, t.oid, thread, comment, user, &body).await;
     Ok(Json(Created { thread, comment }))
 }
 

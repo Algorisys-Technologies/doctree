@@ -33,10 +33,18 @@ pub async fn record(
     {
         tracing::error!(%workspace, action, error = %e, "audit: could not record");
     }
+    // Webhooks get the same events.
+    crate::webhooks::emit(
+        state,
+        workspace,
+        action,
+        json!({"actor": actor, "detail": detail}),
+    )
+    .await;
 }
 
 /// Every action the log has, for filters and for clients to name.
-pub const ACTIONS: [&str; 16] = [
+pub const ACTIONS: [&str; 19] = [
     "workspace.created",
     "workspace.restored",
     "workspace.backed_up",
@@ -53,6 +61,9 @@ pub const ACTIONS: [&str; 16] = [
     "token.deleted",
     "ai.settings_changed",
     "ai.settings_cleared",
+    "webhook.created",
+    "webhook.updated",
+    "webhook.deleted",
 ];
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]

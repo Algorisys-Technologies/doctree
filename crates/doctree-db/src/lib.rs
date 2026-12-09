@@ -2322,3 +2322,292 @@ pub async fn prune_audit(pool: &PgPool, days: i64) -> sqlx::Result<u64> {
     .await?
     .rows_affected())
 }
+
+// ---- webhooks --------------------------------------------------------------
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Webhook {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub url: String,
+    pub secret: String,
+    pub events: Vec<String>,
+    pub active: bool,
+    pub failures: i32,
+    pub created_by: Option<Uuid>,
+    pub created_at: OffsetDateTime,
+}
+
+macro_rules! webhook_columns {
+    () => {
+        "id, workspace_id, url, secret, events, active, failures, created_by, created_at"
+    };
+}
+
+pub async fn webhooks(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Webhook>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        webhook_columns!(),
+        " FROM webhook WHERE workspace_id = $1 ORDER BY created_at"
+    ))
+    .bind(workspace)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn webhook(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Option<Webhook>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        webhook_columns!(),
+        " FROM webhook WHERE workspace_id = $1 AND id = $2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Workspaces with a webhook that is on.
+pub async fn webhook_workspaces(pool: &PgPool) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT DISTINCT workspace_id FROM webhook WHERE active")
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn create_webhook(
+    pool: &PgPool,
+    id: Uuid,
+    workspace: Uuid,
+    url: &str,
+    secret: &str,
+    events: &[String],
+    by: Uuid,
+) -> sqlx::Result<Webhook> {
+    sqlx::query_as(concat!(
+        "INSERT INTO webhook (id, workspace_id, url, secret, events, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ",
+        webhook_columns!(),
+        ""
+    ))
+    .bind(id)
+    .bind(workspace)
+    .bind(url)
+    .bind(secret)
+    .bind(events)
+    .bind(by)
+    .fetch_one(pool)
+    .await
+}
+
+/// Change what is given; turning a webhook on forgets its failures.
+pub async fn update_webhook(
+    pool: &PgPool,
+    workspace: Uuid,
+    id: Uuid,
+    url: Option<&str>,
+    events: Option<&[String]>,
+    active: Option<bool>,
+) -> sqlx::Result<Option<Webhook>> {
+    sqlx::query_as(concat!(
+        "UPDATE webhook SET url = COALESCE($3, url), events = COALESCE($4, events),
+                active = COALESCE($5, active),
+                failures = CASE WHEN $5 THEN 0 ELSE failures END
+         WHERE workspace_id = $1 AND id = $2 RETURNING ",
+        webhook_columns!(),
+        ""
+    ))
+    .bind(workspace)
+    .bind(id)
+    .bind(url)
+    .bind(events)
+    .bind(active)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn delete_webhook(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        sqlx::query("DELETE FROM webhook WHERE workspace_id = $1 AND id = $2")
+            .bind(workspace)
+            .bind(id)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}
+
+/// Queue an event for each of the workspace's webhooks that is on and wants
+/// it (`wants` decides from the webhook's events). `payload(delivery id)`
+/// makes the body. Returns how many were queued.
+pub async fn queue_deliveries(
+    pool: &PgPool,
+    workspace: Uuid,
+    event: &str,
+    wants: impl Fn(&[String]) -> bool,
+    payload: impl Fn(Uuid) -> String,
+) -> sqlx::Result<usize> {
+    let hooks: Vec<(Uuid, Vec<String>)> =
+        sqlx::query_as("SELECT id, events FROM webhook WHERE workspace_id = $1 AND active")
+            .bind(workspace)
+            .fetch_all(pool)
+            .await?;
+    let mut queued = 0;
+    for (hook, events) in hooks {
+        if !wants(&events) {
+            continue;
+        }
+        let id = Uuid::new_v4();
+        queue_delivery(pool, id, hook, event, &payload(id)).await?;
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+/// Queue one delivery to one webhook.
+pub async fn queue_delivery(
+    pool: &PgPool,
+    id: Uuid,
+    webhook: Uuid,
+    event: &str,
+    payload: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO webhook_delivery (id, webhook_id, event, payload) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(webhook)
+    .bind(event)
+    .bind(payload)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A delivery to send now.
+#[derive(Debug, Clone, FromRow)]
+pub struct DueDelivery {
+    pub id: Uuid,
+    pub webhook_id: Uuid,
+    pub event: String,
+    pub payload: String,
+    pub attempts: i32,
+    pub url: String,
+    pub secret: String,
+}
+
+/// Take up to `limit` deliveries that are due, putting them off by `lease_secs`
+/// so no other worker takes them while they are sent.
+pub async fn claim_deliveries(
+    pool: &PgPool,
+    limit: i64,
+    lease_secs: f64,
+) -> sqlx::Result<Vec<DueDelivery>> {
+    sqlx::query_as(
+        "WITH due AS (
+            SELECT d.id FROM webhook_delivery d JOIN webhook w ON w.id = d.webhook_id
+            WHERE d.done_at IS NULL AND d.next_at <= now() AND w.active
+            ORDER BY d.next_at LIMIT $1 FOR UPDATE OF d SKIP LOCKED
+         )
+         UPDATE webhook_delivery d SET next_at = now() + make_interval(secs => $2),
+                attempts = d.attempts + 1
+         FROM due, webhook w
+         WHERE d.id = due.id AND w.id = d.webhook_id
+         RETURNING d.id, d.webhook_id, d.event, d.payload, d.attempts, w.url, w.secret",
+    )
+    .bind(limit)
+    .bind(lease_secs)
+    .fetch_all(pool)
+    .await
+}
+
+/// Note how a delivery went. With `retry_in`, it is tried again then;
+/// without, it is done (delivered, or given up on).
+pub async fn finish_delivery(
+    pool: &PgPool,
+    id: Uuid,
+    delivered: bool,
+    status: Option<i32>,
+    error: Option<&str>,
+    retry_in: Option<f64>,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    let hook: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE webhook_delivery SET delivered = $2, status = $3, error = $4,
+                next_at = CASE WHEN $5::float8 IS NULL THEN next_at ELSE now() + make_interval(secs => $5) END,
+                done_at = CASE WHEN $5::float8 IS NULL THEN now() ELSE NULL END
+         WHERE id = $1 RETURNING webhook_id",
+    )
+    .bind(id)
+    .bind(delivered)
+    .bind(status)
+    .bind(error)
+    .bind(retry_in)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(hook) = hook {
+        if delivered {
+            sqlx::query("UPDATE webhook SET failures = 0 WHERE id = $1 AND failures > 0")
+                .bind(hook)
+                .execute(&mut *tx)
+                .await?;
+        } else if retry_in.is_none() {
+            sqlx::query(
+                "UPDATE webhook SET failures = failures + 1,
+                        active = active AND failures + 1 < 20
+                 WHERE id = $1",
+            )
+            .bind(hook)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct Delivery {
+    pub id: Uuid,
+    pub event: String,
+    pub attempts: i32,
+    pub delivered: bool,
+    pub done: bool,
+    pub status: Option<i32>,
+    pub error: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub next_at: OffsetDateTime,
+}
+
+/// A webhook's latest deliveries, newest first.
+pub async fn deliveries(pool: &PgPool, webhook: Uuid, limit: i64) -> sqlx::Result<Vec<Delivery>> {
+    sqlx::query_as(
+        "SELECT id, event, attempts, delivered, done_at IS NOT NULL AS done, status, error,
+                created_at, next_at
+         FROM webhook_delivery WHERE webhook_id = $1 ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(webhook)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Forget deliveries finished more than `days` ago.
+pub async fn prune_deliveries(pool: &PgPool, days: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM webhook_delivery WHERE done_at < now() - make_interval(days => $1::int)",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// Of these docs, those anyone in their workspace may open (not private), with their kinds.
+pub async fn shared_docs(pool: &PgPool, oids: &[Uuid]) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query_as(
+        "SELECT oid, kind::text FROM collab WHERE oid = ANY($1) AND owner_id IS NULL AND deleted_at IS NULL",
+    )
+    .bind(oids)
+    .fetch_all(pool)
+    .await
+}

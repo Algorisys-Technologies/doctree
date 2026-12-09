@@ -70,9 +70,11 @@ async fn main() -> anyhow::Result<()> {
     let state = doctree_server::AppState::new(db, keys, mailer)
         .with_file_settings(files)
         .with_ai(ai)
-        .with_ai_setup(ai_setup);
+        .with_ai_setup(ai_setup)
+        .with_webhook_settings(doctree_server::webhooks::Settings::from_env());
     if state.db().is_ok() {
         doctree_server::reminders::spawn(state.clone());
+        doctree_server::webhooks::spawn(state.clone());
     }
     let app = doctree_server::router(state, web_dir);
     let listener = tokio::net::TcpListener::bind(bind).await?;

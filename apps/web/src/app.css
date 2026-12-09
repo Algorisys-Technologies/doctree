@@ -672,3 +672,86 @@ button.dt-subpage:hover { background: var(--zen-color-muted, #f3f4f6); }
   color: var(--zen-color-muted-fg);
   font-variant-numeric: tabular-nums;
 }
+
+/* Webhooks */
+.dt-webhooks {
+  max-width: 680px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.dt-webhook-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.dt-webhook-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.875rem;
+}
+.dt-webhook-groups legend {
+  margin-bottom: 0.4rem;
+  font-weight: 500;
+}
+.dt-webhook-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.dt-webhook-list > li {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--zen-color-border);
+}
+.dt-webhook-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.dt-webhook-what {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  font-size: 0.875rem;
+}
+.dt-webhook-url {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--zen-font-mono, monospace);
+}
+.dt-webhook-actions {
+  display: flex;
+  gap: 0.25rem;
+  margin-top: 0.4rem;
+}
+.dt-deliveries {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  font-size: 0.8125rem;
+}
+.dt-deliveries li {
+  display: grid;
+  grid-template-columns: 11rem 9rem 1fr;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+.dt-deliveries time {
+  color: var(--zen-color-muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+.dt-deliveries li[data-state="delivered"] .dt-delivery-state {
+  color: var(--zen-color-success);
+}
+.dt-deliveries li[data-state="failed"] .dt-delivery-state,
+.dt-deliveries li[data-state="retrying"] .dt-delivery-state {
+  color: var(--zen-color-error);
+}
+.dt-secret {
+  word-break: break-all;
+}

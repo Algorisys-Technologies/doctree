@@ -4215,3 +4215,249 @@ async fn the_audit_log_tells_owners_who_did_what() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// A web server that keeps what is POSTed to it: (event header, signature header, body).
+async fn hook_receiver() -> (
+    String,
+    tokio::sync::mpsc::UnboundedReceiver<(String, String, String)>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().route(
+        "/hook",
+        axum::routing::post(move |headers: axum::http::HeaderMap, body: String| {
+            let tx = tx.clone();
+            async move {
+                let h = |n: &str| {
+                    headers
+                        .get(n)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let _ = tx.send((h("doctree-event"), h("doctree-signature"), body));
+                StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/hook"), rx)
+}
+
+/// The next delivery of `event`, skipping others: its signature header, body, and body as JSON.
+async fn next_hook(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String, String)>,
+    event: &str,
+) -> (String, String, Value) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (name, signature, body) = rx.recv().await.unwrap();
+            if name == event {
+                let json = serde_json::from_str(&body).unwrap();
+                return (signature, body, json);
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no {event} delivery"))
+}
+
+#[tokio::test]
+async fn webhooks_send_signed_events() {
+    let Some(server) = start_tweaked(|s| {
+        let s = s.with_webhook_settings(doctree_server::webhooks::Settings {
+            allow_private: true,
+            debounce: Duration::from_millis(200),
+        });
+        doctree_server::webhooks::spawn(s.clone());
+        s
+    })
+    .await
+    else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (url, mut rx) = hook_receiver().await;
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let hooks = format!("/api/v1/workspaces/{workspace}/webhooks");
+
+    let (status, _) = server
+        .call("POST", &hooks, Some(token), json!({"url": "ftp://x.test/"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = server
+        .call(
+            "POST",
+            &hooks,
+            Some(token),
+            json!({"url": url, "events": ["nope"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, made) = server
+        .call("POST", &hooks, Some(token), json!({"url": url}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let secret = made["secret"].as_str().unwrap().to_owned();
+    let id = made["id"].as_str().unwrap().to_owned();
+    let (_, list) = server.call("GET", &hooks, Some(token), Value::Null).await;
+    assert!(
+        !list.to_string().contains(&secret),
+        "the secret is shown once"
+    );
+
+    // A ping, signed.
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("{hooks}/{id}/test"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (signature, body, ping) = next_hook(&mut rx, "webhook.ping").await;
+    assert_eq!(ping["workspace_id"], workspace);
+    let (t, v1) = signature.split_once(',').unwrap();
+    let (t, v1) = (
+        t.strip_prefix("t=").unwrap(),
+        v1.strip_prefix("v1=").unwrap(),
+    );
+    assert_eq!(
+        doctree_server::webhooks::sign(&secret, &format!("{t}.{body}")),
+        v1
+    );
+    assert_ne!(
+        doctree_server::webhooks::sign("whsec_wrong", &format!("{t}.{body}")),
+        v1
+    );
+
+    // Audit events go out too (an API token was made).
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/api-tokens"),
+            Some(token),
+            json!({"name": "CI", "kind": "personal", "access": "read"}),
+        )
+        .await;
+    let (_, _, made_token) = next_hook(&mut rx, "token.created").await;
+    assert_eq!(made_token["data"]["detail"]["name"], "CI");
+    assert_eq!(made_token["data"]["actor"], owner["user"]["id"]);
+
+    // Edits to shared pages are told; to private ones, not.
+    let (page, secret_page) = (Uuid::new_v4(), Uuid::new_v4());
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(token),
+            json!({"docs": [{"oid": secret_page, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let hidden = yrs::Doc::new();
+    attach(&mut a, secret_page, CollabKind::Document, &hidden).await;
+    write_paragraph(&mut a, secret_page, &hidden, "Nobody else's business.").await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    write_paragraph(&mut a, page, &doc, "Hello, webhooks.").await;
+    let mut seen = Vec::new();
+    let found = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (name, _, body) = rx.recv().await.unwrap();
+            if name == "content.changed" {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                seen.push(v["data"]["doc"].as_str().unwrap().to_owned());
+                if v["data"]["doc"] == page.to_string() {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .expect("a content.changed for the page");
+    assert_eq!(
+        (
+            found["data"]["kind"].as_str(),
+            found["data"]["by"][0].as_str()
+        ),
+        (Some("document"), owner["user"]["id"].as_str())
+    );
+    // Both were edited before the same gathering; give a late one a moment anyway.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    while let Ok((name, _, body)) = rx.try_recv() {
+        if name == "content.changed" {
+            seen.push(
+                serde_json::from_str::<Value>(&body).unwrap()["data"]["doc"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+    }
+    assert!(
+        !seen.contains(&secret_page.to_string()),
+        "a private page's edits stay private"
+    );
+
+    // A webhook that fails is tried again later, and says why.
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &format!("{hooks}/{id}"),
+            Some(token),
+            json!({"url": "http://127.0.0.1:9/hook"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    server
+        .call(
+            "POST",
+            &format!("{hooks}/{id}/test"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let failed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let (_, list) = server
+                .call(
+                    "GET",
+                    &format!("{hooks}/{id}/deliveries"),
+                    Some(token),
+                    Value::Null,
+                )
+                .await;
+            if let Some(d) = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["state"] == "retrying" && d["event"] == "webhook.ping")
+            {
+                return d.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a delivery to retry");
+    assert_eq!(failed["event"], "webhook.ping");
+    assert!(failed["error"].as_str().is_some_and(|e| !e.is_empty()));
+
+    // Owners only; deleting it stops it.
+    let member = join(&server, workspace, token, None).await;
+    let (status, _) = server
+        .call("GET", &hooks, member["access_token"].as_str(), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call("DELETE", &format!("{hooks}/{id}"), Some(token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, list) = server.call("GET", &hooks, Some(token), Value::Null).await;
+    assert_eq!(list, json!([]));
+}

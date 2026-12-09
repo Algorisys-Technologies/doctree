@@ -66,7 +66,7 @@ fn notice(level: Level, code: &str, message: &str) -> Message {
     }))
 }
 
-fn kind_name(kind: CollabKind) -> Option<&'static str> {
+pub fn kind_name(kind: CollabKind) -> Option<&'static str> {
     Some(match kind {
         CollabKind::Folder => "folder",
         CollabKind::User => "user",
@@ -684,6 +684,11 @@ impl Conn<'_> {
                     to: None,
                 },
             );
+            if let Some(name) = kind_name(kind) {
+                self.state
+                    .webhooks
+                    .changed(self.workspace, oid, name, self.user);
+            }
             out.push(frame(Body::Ack(Ack {
                 oid: update.oid,
                 seq: seq as u64,

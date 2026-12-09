@@ -98,7 +98,7 @@ fn checked_url(url: &str) -> Result<Url, PreviewError> {
 }
 
 /// The address to connect to: every address of the host must be public.
-async fn public_address(url: &Url) -> Result<SocketAddr, PreviewError> {
+pub async fn public_address(url: &Url) -> Result<SocketAddr, PreviewError> {
     let host = url.host_str().ok_or(PreviewError::BadUrl)?;
     let port = url.port_or_known_default().ok_or(PreviewError::BadUrl)?;
     let host = host.trim_start_matches('[').trim_end_matches(']');

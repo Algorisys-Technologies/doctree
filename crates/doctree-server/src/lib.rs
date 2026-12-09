@@ -26,6 +26,7 @@ pub mod sync;
 pub mod tokens;
 pub mod vault;
 pub mod versions;
+pub mod webhooks;
 pub mod workspaces;
 
 use std::path::PathBuf;
@@ -59,6 +60,7 @@ pub struct AppState {
     pub ai: Option<Arc<llm::Llm>>,
     /// Workspaces' own AI keys, and how to reach each provider.
     pub ai_setup: Arc<ai_settings::AiSetup>,
+    pub webhooks: Arc<webhooks::Webhooks>,
 }
 
 impl AppState {
@@ -73,7 +75,13 @@ impl AppState {
             max_upload_bytes: files::DEFAULT_MAX_UPLOAD_MB * 1024 * 1024,
             ai: None,
             ai_setup: Arc::default(),
+            webhooks: Arc::default(),
         }
+    }
+
+    pub fn with_webhook_settings(mut self, settings: webhooks::Settings) -> Self {
+        self.webhooks = Arc::new(webhooks::Webhooks::new(settings));
+        self
     }
 
     pub fn with_ai_setup(mut self, setup: ai_settings::AiSetup) -> Self {

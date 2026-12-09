@@ -138,6 +138,11 @@ impl Store<'_> {
             doctree_db::append_update(self.state.db()?, self.workspace, oid, &update, self.user)
                 .await?;
         self.relay(oid, kind, seq, update);
+        if let Some(name) = crate::sync::kind_name(kind) {
+            self.state
+                .webhooks
+                .changed(self.workspace, oid, name, self.user);
+        }
         Ok(())
     }
 

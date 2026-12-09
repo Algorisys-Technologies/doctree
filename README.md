@@ -141,6 +141,10 @@ web, the desktop and mobile.
 - Make tokens in Settings → API tokens: personal tokens act as you; bots are
   members of their own. Read-only or read and write.
 - What the API writes shows at once to everyone who has the page open.
+- Webhooks (workspace menu, owners): Doctree POSTs the workspace's events to
+  a URL as signed JSON. Events include pages and rows edited, comments, members
+  joining, pages shared or published, and API tokens. Failed deliveries are
+  tried again for about 7 hours. Edits to private pages are not sent.
 
 ### AI (optional)
 
@@ -245,6 +249,11 @@ as you would for any server. A workspace's owner can also download a backup of
 the workspace alone, and restore it on another server. Restoring takes uploads
 of up to 8 GB; raise the reverse proxy's limit for
 `/api/v1/workspaces/restore` to match.
+
+### Webhooks
+
+Webhooks call public addresses only. On a private network, set
+`DOCTREE_WEBHOOKS_ALLOW_PRIVATE=1` to let them call addresses there too.
 
 ## Licence
 

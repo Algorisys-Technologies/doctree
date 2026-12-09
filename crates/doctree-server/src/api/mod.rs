@@ -12,7 +12,7 @@ pub mod reminders;
 pub mod store;
 
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
@@ -268,6 +268,12 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         link_preview,
         crate::backup::backup,
         crate::audit::list,
+        crate::webhooks::list,
+        crate::webhooks::create,
+        crate::webhooks::update,
+        crate::webhooks::delete,
+        crate::webhooks::deliveries,
+        crate::webhooks::test,
         crate::backup::restore,
         pages::list,
         pages::get,
@@ -319,6 +325,22 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{ws}/link-preview"), get(link_preview))
         .route(&format!("{ws}/backup"), get(crate::backup::backup))
         .route(&format!("{ws}/audit"), get(crate::audit::list))
+        .route(
+            &format!("{ws}/webhooks"),
+            get(crate::webhooks::list).post(crate::webhooks::create),
+        )
+        .route(
+            &format!("{ws}/webhooks/{{webhook}}"),
+            patch(crate::webhooks::update).delete(crate::webhooks::delete),
+        )
+        .route(
+            &format!("{ws}/webhooks/{{webhook}}/deliveries"),
+            get(crate::webhooks::deliveries),
+        )
+        .route(
+            &format!("{ws}/webhooks/{{webhook}}/test"),
+            post(crate::webhooks::test),
+        )
         .route(
             "/workspaces/restore",
             post(crate::backup::restore).layer(axum::extract::DefaultBodyLimit::disable()),

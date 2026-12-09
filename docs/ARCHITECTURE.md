@@ -821,3 +821,44 @@ Owners read it with `GET /api/v1/workspaces/{id}/audit`, newest first, with
 background task removes events older than `DOCTREE_AUDIT_DAYS` (365) every six
 hours. Events go with their workspace when it is deleted. They stay when the
 actor's account is deleted, with no actor.
+
+## Webhooks
+
+`crates/doctree-server/src/webhooks.rs`, tables `webhook` and
+`webhook_delivery` (migration 0016). The API is under
+`/api/v1/workspaces/{id}/webhooks`, for owners only (a session or a personal
+token).
+
+Events:
+
+- Every audit log action (`member.joined`, `page.published`, …), with
+  `{actor, detail}`.
+- `comment.created`, for pages anyone in the workspace may open.
+- `content.changed`: `{doc, kind, by}`. The socket and the API note each
+  stored update in memory (`Webhooks::changed`). This costs nothing for
+  workspaces without a webhook. Every 10 seconds, the edits gathered become
+  one event per doc. Private docs are dropped.
+- `webhook.ping`, from "Send a test".
+
+A webhook takes every event, or the names or prefixes it lists (`member`,
+`content.changed`).
+
+Each event for each webhook is a `webhook_delivery` row. The worker claims due
+rows with `FOR UPDATE SKIP LOCKED`, and moves `next_at` two minutes ahead
+while it sends them. Each request is a POST of
+`{id, event, workspace_id, created_at, data}` with these headers:
+
+- `Doctree-Event`.
+- `Doctree-Delivery`.
+- `Doctree-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "t.body">`,
+  signed with the webhook's secret (`whsec_…`, shown once).
+
+A 2xx answer is delivered. Anything else is tried again after 30 s, 2 min,
+10 min, 1 h and 6 h, then given up on. Twenty deliveries given up on in a row
+turn the webhook off; turning it on again resets the count. Redirects are not
+followed. Unless `DOCTREE_WEBHOOKS_ALLOW_PRIVATE` is set, every address of the
+host must be public, and the request goes to the address that was checked (as
+for link previews). Finished deliveries are kept for 30 days.
+
+The secret is stored as it is, because it is needed to sign. Whoever can read
+the database can sign requests as this server.
