@@ -821,6 +821,14 @@ Rows' bodies are made, but the API cannot read them back yet.
 - `docs/<id>`: each doc's state as one Yjs update (the stored state merged
   with its updates that are not compacted yet).
 - `files/<id>`: each stored file, as uploaded.
+- `records.json` (version 2 on): the rest, as Postgres writes it
+  (`doctree_db::backup_records`, `json_agg`): the people (id, email, name,
+  bot), members and their roles, page grants, comment threads and comments,
+  saved versions (their states in `versions/<id>`), published pages,
+  reminders, and synced blocks' homes, for the docs in the backup.
+
+API tokens, webhooks (their secrets), the AI key (sealed with the server's
+key), pending invitations, the inbox and the audit log stay behind.
 
 Only the owner makes one. It has every doc they may open: everyone's pages,
 and their own private pages, but not other members' private pages. The ZIP is
@@ -834,9 +842,20 @@ the server. The upload goes to a temporary file (8 GB at most). Everything is
 read and checked before anything is written. Files are stored first, then the
 workspace, its docs and files go in one transaction; if that fails, the stored
 files are removed. The person restoring becomes the owner. The backup's private
-pages come back only for whoever made it. Members, guests, comments, versions,
-published links, reminders and API tokens are not in a backup. Search and
-backlinks are rebuilt from the docs in the background.
+pages come back only for whoever made it. Search and backlinks are rebuilt
+from the docs in the background.
+
+The records go in the same transaction (`doctree_db::restore_records`, with
+`json_populate_recordset`), for the docs restored. A restore makes nobody a
+member and makes no account: adding people to a workspace takes their
+agreement, and an account made for an email would block its owner's sign-up.
+So the restore answers with the former members, and the app offers to invite
+them again (guests: share pages with them again). People are matched by
+email only to the person restoring, whose comments and reminders stay
+theirs; other people's comments keep their text and lose their author, and
+their reminders are left out. Published pages are the restorer's, at the
+same address unless it is taken on this server. Saved versions come back
+with their dates. Backups of version 1 restore as before.
 
 ## Audit log
 

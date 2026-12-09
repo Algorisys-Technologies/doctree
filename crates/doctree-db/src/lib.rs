@@ -2365,6 +2365,199 @@ pub async fn restore_file(
     Ok(())
 }
 
+/// What a backup carries besides docs and files, as JSON: the people of the
+/// workspace (members and whoever wrote what is kept), members, page grants,
+/// comment threads and comments, versions (without their states), published
+/// pages, reminders and synced blocks' homes, for the docs in `oids`.
+pub async fn backup_records(pool: &PgPool, workspace: Uuid, oids: &[Uuid]) -> sqlx::Result<String> {
+    sqlx::query_scalar(
+        "WITH threads AS (
+             SELECT * FROM comment_thread WHERE workspace_id = $1 AND oid = ANY($2)
+         ), comments AS (
+             SELECT c.* FROM comment c JOIN threads t ON t.id = c.thread_id
+         ), grants AS (
+             SELECT * FROM page_grant WHERE workspace_id = $1 AND page_id = ANY($2)
+         ), published AS (
+             SELECT * FROM published_page WHERE workspace_id = $1 AND oid = ANY($2)
+         ), reminders AS (
+             SELECT * FROM reminder WHERE workspace_id = $1 AND page_id = ANY($2) AND oid = ANY($2)
+         ), people AS (
+             SELECT user_id AS id FROM workspace_member WHERE workspace_id = $1
+             UNION SELECT created_by FROM threads UNION SELECT resolved_by FROM threads
+             UNION SELECT author_id FROM comments UNION SELECT unnest(mentions) FROM comments
+             UNION SELECT user_id FROM grants UNION SELECT published_by FROM published
+             UNION SELECT user_id FROM reminders
+         )
+         SELECT json_build_object(
+             'people', (SELECT coalesce(json_agg(json_build_object(
+                            'id', u.id, 'email', u.email, 'name', u.name, 'bot', u.bot) ORDER BY u.id), '[]')
+                        FROM app_user u WHERE u.id IN (SELECT id FROM people)),
+             'members', (SELECT coalesce(json_agg(json_build_object('user_id', user_id, 'role', role) ORDER BY user_id), '[]')
+                         FROM workspace_member WHERE workspace_id = $1),
+             'grants', (SELECT coalesce(json_agg(g), '[]') FROM grants g),
+             'threads', (SELECT coalesce(json_agg(t ORDER BY t.created_at), '[]') FROM threads t),
+             'comments', (SELECT coalesce(json_agg(c ORDER BY c.created_at), '[]') FROM comments c),
+             'versions', (SELECT coalesce(json_agg(json_build_object('id', id, 'oid', oid, 'created_at', created_at) ORDER BY id), '[]')
+                          FROM collab_version WHERE workspace_id = $1 AND oid = ANY($2)),
+             'published', (SELECT coalesce(json_agg(p), '[]') FROM published p),
+             'reminders', (SELECT coalesce(json_agg(r), '[]') FROM reminders r),
+             'synced_homes', (SELECT coalesce(json_agg(h), '[]') FROM synced_home h
+                              WHERE workspace_id = $1 AND block_id = ANY($2))
+         )::text",
+    )
+    .bind(workspace)
+    .bind(oids)
+    .fetch_one(pool)
+    .await
+}
+
+/// Saved versions' states, by id.
+pub async fn version_states(pool: &PgPool, ids: &[i64]) -> sqlx::Result<Vec<(i64, Vec<u8>)>> {
+    sqlx::query_as("SELECT id, state FROM collab_version WHERE id = ANY($1) ORDER BY id")
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+}
+
+/// What restoring a backup's records brought back.
+#[derive(Debug, Default, Clone, Copy, serde::Serialize)]
+pub struct RestoredRecords {
+    pub comments: i64,
+    pub versions: i64,
+    pub published: i64,
+    /// Published pages whose address is taken on this server.
+    pub published_left_out: i64,
+    pub reminders: i64,
+}
+
+/// Restore `backup_records` (`records`, its JSON) for the docs in `kept`.
+/// No one is made a member and no account is made: people join again by
+/// invitation. Whoever restores it is matched by email, so their comments
+/// and reminders stay theirs; other people's comments lose their author.
+/// Published pages are the restorer's now.
+pub async fn restore_records(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: Uuid,
+    restorer: Uuid,
+    records: &str,
+    kept: &[Uuid],
+    versions: &[(Uuid, String, Vec<u8>)],
+) -> sqlx::Result<RestoredRecords> {
+    let mut out = RestoredRecords::default();
+    sqlx::query(
+        "CREATE TEMP TABLE restore_map (old uuid PRIMARY KEY, new uuid NOT NULL) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO restore_map (old, new)
+         SELECT DISTINCT p.id, u.id
+         FROM json_to_recordset($1::json->'people') AS p(id uuid, email text)
+         JOIN app_user u ON u.id = $2 AND lower(u.email) = lower(p.email)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(restorer)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO comment_thread (id, workspace_id, oid, anchor_start, anchor_end, quote,
+                                     created_by, created_at, resolved_at, resolved_by)
+         SELECT t.id, $2, t.oid, t.anchor_start, t.anchor_end, t.quote,
+                (SELECT new FROM restore_map WHERE old = t.created_by), t.created_at,
+                t.resolved_at, (SELECT new FROM restore_map WHERE old = t.resolved_by)
+         FROM json_populate_recordset(null::comment_thread, $1::json->'threads') t
+         WHERE t.oid = ANY($3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .execute(&mut **tx)
+    .await?;
+    out.comments = sqlx::query(
+        "INSERT INTO comment (id, thread_id, author_id, body, mentions, created_at, edited_at)
+         SELECT c.id, c.thread_id, (SELECT new FROM restore_map WHERE old = c.author_id), c.body,
+                ARRAY(SELECT coalesce((SELECT new FROM restore_map WHERE old = x), x)
+                      FROM unnest(c.mentions) AS x),
+                c.created_at, c.edited_at
+         FROM json_populate_recordset(null::comment, $1::json->'comments') c
+         WHERE c.thread_id IN (SELECT id FROM comment_thread WHERE workspace_id = $2)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as i64;
+    for (oid, created_at, state) in versions {
+        if !kept.contains(oid) {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO collab_version (oid, workspace_id, state, created_at)
+             VALUES ($1, $2, $3, $4::timestamptz)",
+        )
+        .bind(oid)
+        .bind(workspace)
+        .bind(state)
+        .bind(created_at)
+        .execute(&mut **tx)
+        .await?;
+        out.versions += 1;
+    }
+    let (published, left_out): (i64, i64) = sqlx::query_as(
+        "WITH wanted AS (
+             SELECT p.oid, p.slug, $4::uuid AS published_by, p.published_at
+             FROM json_populate_recordset(null::published_page, $1::json->'published') p
+             WHERE p.oid = ANY($3)
+         ), made AS (
+             INSERT INTO published_page (oid, workspace_id, slug, published_by, published_at)
+             SELECT oid, $2, slug, published_by, published_at FROM wanted
+             ON CONFLICT DO NOTHING
+             RETURNING 1
+         )
+         SELECT (SELECT count(*) FROM made), (SELECT count(*) FROM wanted) - (SELECT count(*) FROM made)",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .bind(restorer)
+    .fetch_one(&mut **tx)
+    .await?;
+    out.published = published;
+    out.published_left_out = left_out;
+    out.reminders = sqlx::query(
+        "INSERT INTO reminder (id, workspace_id, user_id, page_id, oid, field_id, before_minutes,
+                               at_minute, time_zone, note, remind_at, checked_at, fired_at, created_at)
+         SELECT r.id, $2, m.new, r.page_id, r.oid, r.field_id, r.before_minutes, r.at_minute,
+                r.time_zone, r.note, r.remind_at, r.checked_at, r.fired_at, r.created_at
+         FROM json_populate_recordset(null::reminder, $1::json->'reminders') r
+         JOIN restore_map m ON m.old = r.user_id
+         WHERE r.page_id = ANY($3) AND r.oid = ANY($3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as i64;
+    sqlx::query(
+        "INSERT INTO synced_home (block_id, page_id, workspace_id, created_at)
+         SELECT h.block_id, h.page_id, $2, h.created_at
+         FROM json_populate_recordset(null::synced_home, $1::json->'synced_homes') h
+         WHERE h.block_id = ANY($3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .execute(&mut **tx)
+    .await?;
+    Ok(out)
+}
+
 // ---- audit log -------------------------------------------------------------
 
 /// One thing done to a workspace, with who did it.

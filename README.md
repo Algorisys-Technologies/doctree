@@ -124,11 +124,12 @@ web, the desktop and mobile.
 - Sign in with email and password, or with a magic link sent by email.
 - Change your name and password in your profile.
 - Images and files go to a folder on the server, or to S3-compatible storage.
-- Backups: a workspace's owner downloads one ZIP with its pages, databases
-  and files (workspace menu, or `GET /api/v1/workspaces/{id}/backup`).
-  "Restore from a backup…" makes the workspace again on a server that does
-  not have it, for example after moving servers. Other members' private
-  pages are not in the owner's backup.
+- Backups: a workspace's owner downloads one ZIP with its pages, databases,
+  files, comments, saved versions, published pages and reminders (workspace
+  menu, or `GET /api/v1/workspaces/{id}/backup`). "Restore from a backup…"
+  makes the workspace again on a server that does not have it, for example
+  after moving servers, and offers to invite its members again. Other
+  members' private pages are not in the owner's backup.
 - Audit log: owners see who invited and joined, shared and published pages,
   changed privacy, made or deleted API tokens, deleted pages for good, changed
   the AI settings, and made backups (workspace menu, or

@@ -4004,6 +4004,33 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
         )
         .await;
 
+    // Comments by the owner and the member, a saved version, a published page and a reminder.
+    let member_id = Uuid::parse_str(member["user"]["id"].as_str().unwrap()).unwrap();
+    let member_email = member["user"]["email"].as_str().unwrap().to_owned();
+    let thread = Uuid::new_v4();
+    let slug = format!("handbook-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    for sql in [
+        "INSERT INTO comment_thread (id, workspace_id, oid, anchor_start, anchor_end, quote, created_by)
+         VALUES ($1, $2, $3, '\\x01', '\\x02', 'Hello', $4)",
+        "INSERT INTO comment (id, thread_id, author_id, body, mentions) VALUES (gen_random_uuid(), $1, $4, 'Owner says', ARRAY[$5::uuid])",
+        "INSERT INTO comment (id, thread_id, author_id, body) VALUES (gen_random_uuid(), $1, $5, 'Member says')",
+        "INSERT INTO collab_version (oid, workspace_id, state) VALUES ($3, $2, '\\x0000')",
+        "INSERT INTO published_page (oid, workspace_id, slug, published_by) VALUES ($3, $2, $6, $4)",
+        "INSERT INTO reminder (id, workspace_id, user_id, page_id, oid, time_zone, note) VALUES (gen_random_uuid(), $2, $4, $3, $3, 'UTC', 'Read it')",
+        "INSERT INTO reminder (id, workspace_id, user_id, page_id, oid, time_zone, note) VALUES (gen_random_uuid(), $2, $5, $3, $3, 'UTC', 'Theirs')",
+    ] {
+        doctree_db::sqlx::query(sql)
+            .bind(thread)
+            .bind(ws_id)
+            .bind(page)
+            .bind(owner_id)
+            .bind(member_id)
+            .bind(&slug)
+            .execute(&server.db)
+            .await
+            .unwrap();
+    }
+
     // Only the owner makes backups; theirs has everything but the member's private page.
     let backup = format!("/api/v1/workspaces/{workspace}/backup");
     assert_eq!(
@@ -4107,6 +4134,42 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
         .unwrap()
         .unwrap();
     assert_eq!(head.owner_id, Some(owner_id));
+    // Comments (the owner's still theirs; the member's without an author until they are back),
+    // the version, the published page and the owner's reminder. Nobody else is a member.
+    assert_eq!(
+        restored["records"],
+        json!({"comments": 2, "versions": 1, "published": 1, "published_left_out": 0, "reminders": 1})
+    );
+    assert_eq!(
+        restored["former_members"],
+        json!([{"email": member_email, "name": member["user"]["name"], "role": "member"}])
+    );
+    let authors: Vec<(String, Option<Uuid>, Vec<Uuid>)> = doctree_db::sqlx::query_as(
+        "SELECT body, author_id, mentions FROM comment WHERE thread_id = $1 ORDER BY body",
+    )
+    .bind(thread)
+    .fetch_all(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        authors,
+        vec![
+            ("Member says".into(), None, vec![]),
+            ("Owner says".into(), Some(owner_id), vec![member_id]),
+        ]
+    );
+    let members: i64 = doctree_db::sqlx::query_scalar(
+        "SELECT count(*) FROM workspace_member WHERE workspace_id = $1",
+    )
+    .bind(ws_id)
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(members, 1);
+    let (status, _) = server
+        .call("GET", &format!("/api/public/{slug}"), None, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "the page is published again");
 
     // Someone else restoring it does not get the owner's private pages.
     lose(&server).await;

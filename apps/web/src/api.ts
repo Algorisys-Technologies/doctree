@@ -53,6 +53,10 @@ export interface Restored {
   files: number;
   /** Private pages of whoever made the backup, left out (someone else restored it). */
   private_left_out: number;
+  /** Comments, saved versions, published pages and reminders brought back (servers before this have none). */
+  records?: { comments: number; versions: number; published: number; published_left_out: number; reminders: number };
+  /** The other people of the workspace when it was backed up: nobody is made a member by a restore. */
+  former_members: Array<{ email: string; name: string; role: "member" | "guest" }>;
 }
 
 /** What a bookmark shows of a web page. */

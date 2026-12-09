@@ -35,7 +35,8 @@ import { ShareDialog } from "./ShareDialog";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { AuditDialog } from "./AuditDialog";
 import { WebhooksDialog } from "./WebhooksDialog";
-import type { Session } from "./api";
+import type { Restored, Session } from "./api";
+import { RestoredDialog } from "./RestoredDialog";
 import { type Appearance, appearance, appearances, isAppearance, onAppearance, setAppearance } from "./theme";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
@@ -93,6 +94,12 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
       toast.dismiss(busy);
     }
   };
+  const [restored, setRestored] = createSignal<Restored | null>(null);
+  const closeRestored = () => {
+    const r = restored();
+    setRestored(null);
+    if (r) props.onSwitch(r.workspace_id);
+  };
   const restore = async (file: File) => {
     const session = props.ws.session;
     if (!session) return;
@@ -101,11 +108,8 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
       const r = await session.restoreBackup(file);
       await session.refreshMe();
       setList(session.workspaces);
-      toast.success(
-        `Restored ${r.name}: ${r.docs} docs and ${r.files} files.` +
-          (r.private_left_out ? ` ${r.private_left_out} private pages of whoever made the backup were left out.` : ""),
-      );
-      props.onSwitch(r.workspace_id);
+      // Show what came back and who to invite again; open it once that is closed.
+      setRestored(r);
     } catch (e) {
       toast.error(`Could not restore: ${(e as Error).message}`);
     } finally {
@@ -164,7 +168,12 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
       </DropdownMenu>
       <AuditDialog ws={props.ws} open={auditOpen()} onOpenChange={setAuditOpen} />
       <Show when={props.ws.session}>
-        {(session) => <WebhooksDialog session={session()} workspaceId={props.ws.id} open={hooksOpen()} onOpenChange={setHooksOpen} />}
+        {(session) => (
+          <>
+            <WebhooksDialog session={session()} workspaceId={props.ws.id} open={hooksOpen()} onOpenChange={setHooksOpen} />
+            <RestoredDialog session={session()} restored={restored()} onClose={closeRestored} />
+          </>
+        )}
       </Show>
       <input
         ref={restorePicker}

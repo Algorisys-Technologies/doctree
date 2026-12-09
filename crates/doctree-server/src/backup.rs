@@ -1,7 +1,11 @@
 //! Backups of a workspace, and restoring one.
 //!
 //! A backup is a ZIP: `manifest.json`, each doc's state as one Yjs update
-//! (`docs/<id>`), and each stored file (`files/<id>`). The owner who makes it
+//! (`docs/<id>`), each stored file (`files/<id>`), and since version 2
+//! `records.json` (people, members, comments, saved versions, published pages,
+//! reminders, synced blocks' homes) with each saved version's state
+//! (`versions/<id>`). API tokens, webhooks (their secrets), AI keys (sealed
+//! with this server's key), invitations and the audit log stay behind. The owner who makes it
 //! gets every page but other members' private ones (those stay private even
 //! from the owner); their own private pages come along.
 //!
@@ -9,7 +13,8 @@
 //! new server, or after losing the database), with the same ids: pages, links
 //! and files refer to each other by id, inside the docs. The person restoring
 //! becomes its owner. Their private pages come back only if they made the
-//! backup.
+//! backup. Nobody else is made a member: the former members are listed, to
+//! be invited again (an invitation is how someone agrees to join).
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -29,7 +34,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 
 pub const FORMAT: &str = "doctree-backup";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The largest backup restored (the upload is written to disk as it comes).
 pub const MAX_RESTORE: u64 = 8 * 1024 * 1024 * 1024;
 /// The largest doc in a backup.
@@ -80,6 +85,51 @@ pub struct Restored {
     pub files: usize,
     /// Private pages of the person who made the backup, left out (someone else restored it).
     pub private_left_out: usize,
+    /// Comments, versions, published pages and reminders brought back.
+    #[schema(value_type = Object)]
+    pub records: doctree_db::RestoredRecords,
+    /// The workspace's other people when it was backed up: invite them again.
+    pub former_members: Vec<FormerMember>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct FormerMember {
+    pub email: String,
+    pub name: String,
+    /// member or guest (a former owner is a member now).
+    pub role: String,
+}
+
+/// The people to invite again: the members in `records` but whoever restores it, and bots.
+fn former_members(records: &serde_json::Value, restorer_email: &str) -> Vec<FormerMember> {
+    let people: std::collections::HashMap<&str, &serde_json::Value> = records["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["id"].as_str()?, p)))
+        .collect();
+    let mut out: Vec<FormerMember> = records["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let p = people.get(m["user_id"].as_str()?)?;
+            let email = p["email"].as_str()?;
+            if p["bot"].as_bool() == Some(true) || email.eq_ignore_ascii_case(restorer_email) {
+                return None;
+            }
+            Some(FormerMember {
+                email: email.to_owned(),
+                name: p["name"].as_str().unwrap_or("").to_owned(),
+                role: match m["role"].as_str() {
+                    Some("guest") => "guest".into(),
+                    _ => "member".into(),
+                },
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.email.cmp(&b.email));
+    out
 }
 
 fn zip_error(e: impl std::fmt::Display) -> ApiError {
@@ -177,6 +227,36 @@ pub async fn backup(
                 private: owner.is_some(),
             });
         }
+    }
+
+    // Everything else about the docs, and the saved versions' states.
+    let doc_ids: Vec<Uuid> = listed.iter().map(|d| d.oid).collect();
+    let records = doctree_db::backup_records(db, workspace, &doc_ids).await?;
+    let version_ids: Vec<i64> = serde_json::from_str::<serde_json::Value>(&records)
+        .map_err(zip_error)?["versions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_i64())
+        .collect();
+    let (z, ()) = blocking(zip, move |zip| {
+        zip.start_file("records.json", packed).map_err(zip_error)?;
+        zip.write_all(records.as_bytes()).map_err(zip_error)
+    })
+    .await?;
+    zip = z;
+    for chunk in version_ids.chunks(50) {
+        let states = doctree_db::version_states(db, chunk).await?;
+        let (z, ()) = blocking(zip, move |zip| {
+            for (id, state) in states {
+                zip.start_file(format!("versions/{id}"), packed)
+                    .map_err(zip_error)?;
+                zip.write_all(&state).map_err(zip_error)?;
+            }
+            Ok(())
+        })
+        .await?;
+        zip = z;
     }
 
     let mut listed_files = Vec::new();
@@ -362,7 +442,7 @@ pub async fn restore(
     file.seek(SeekFrom::Start(0)).map_err(ApiError::internal)?;
 
     // Read and check everything before anything is written.
-    let (archive, (manifest, docs)) = blocking(file, |file| {
+    let (archive, (manifest, docs, records, versions)) = blocking(file, |file| {
         let mut archive = zip::ZipArchive::new(file.try_clone().map_err(ApiError::internal)?)
             .map_err(|_| bad_backup("This is not a Doctree backup (not a ZIP file)."))?;
         let manifest: Manifest = serde_json::from_slice(&read_entry(
@@ -404,7 +484,28 @@ pub async fn restore(
                 return Err(bad_backup(format!("The file {} is damaged.", f.id)));
             }
         }
-        Ok((archive, (manifest, docs)))
+        // Version 2 on: the records, and the saved versions' states.
+        let mut records = None;
+        let mut versions = Vec::new();
+        if manifest.version >= 2 {
+            let text = String::from_utf8(read_entry(&mut archive, "records.json", MAX_DOC)?)
+                .map_err(|_| bad_backup("records.json is damaged."))?;
+            let json: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| bad_backup(format!("records.json is damaged: {e}")))?;
+            for v in json["versions"].as_array().into_iter().flatten() {
+                let (Some(id), Some(oid), Some(at)) = (
+                    v["id"].as_i64(),
+                    v["oid"].as_str().and_then(|o| o.parse::<Uuid>().ok()),
+                    v["created_at"].as_str(),
+                ) else {
+                    return Err(bad_backup("records.json lists a version it cannot."));
+                };
+                let state = read_entry(&mut archive, &format!("versions/{id}"), MAX_DOC)?;
+                versions.push((oid, at.to_owned(), state));
+            }
+            records = Some((text, json));
+        }
+        Ok((archive, (manifest, docs, records, versions)))
     })
     .await
     .map(|(_, (archive, out))| (archive, out))?;
@@ -428,7 +529,7 @@ pub async fn restore(
 
     // Files first: if anything fails later, they are removed again.
     let mut stored: Vec<StorePath> = Vec::new();
-    let result: ApiResult<()> = async {
+    let result: ApiResult<doctree_db::RestoredRecords> = async {
         for f in &manifest.files {
             let name = format!("files/{}", f.id);
             let (a, bytes) = blocking(archive, move |a| {
@@ -487,16 +588,32 @@ pub async fn restore(
             )
             .await?;
         }
+        let restored = match &records {
+            Some((text, _)) => {
+                doctree_db::restore_records(&mut tx, ws, user, text, &oids, &versions).await?
+            }
+            None => doctree_db::RestoredRecords::default(),
+        };
         tx.commit().await?;
-        Ok(())
+        Ok(restored)
     }
     .await;
-    if let Err(e) = result {
-        for path in stored {
-            let _ = state.files.delete(&path).await;
+    let restored = match result {
+        Ok(r) => r,
+        Err(e) => {
+            for path in stored {
+                let _ = state.files.delete(&path).await;
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
+    let me = doctree_db::user_by_id(db, user)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    let former = records
+        .as_ref()
+        .map(|(_, json)| former_members(json, &me.email))
+        .unwrap_or_default();
     crate::audit::record(
         &state,
         ws,
@@ -507,6 +624,10 @@ pub async fn restore(
             "docs": keep.len(),
             "files": manifest.files.len(),
             "private_left_out": manifest.docs.len() - keep.len(),
+            "comments": restored.comments,
+            "versions": restored.versions,
+            "published": restored.published,
+            "reminders": restored.reminders,
         }),
     )
     .await;
@@ -518,6 +639,8 @@ pub async fn restore(
             docs: keep.len(),
             files: manifest.files.len(),
             private_left_out: manifest.docs.len() - keep.len(),
+            records: restored,
+            former_members: former,
         }),
     ))
 }
