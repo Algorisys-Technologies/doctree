@@ -8,6 +8,7 @@
 pub mod caller;
 pub mod databases;
 pub mod pages;
+pub mod reminders;
 pub mod store;
 
 use axum::extract::{Path, Query, State};
@@ -227,12 +228,16 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         databases::create_view,
         databases::update_view,
         databases::delete_view,
+        reminders::list,
+        reminders::create,
+        reminders::delete,
     ),
     modifiers(&TokenAuth),
     tags(
         (name = "workspace", description = "Who you are, members and search"),
         (name = "pages", description = "The page tree and documents"),
         (name = "databases", description = "Fields, views and rows"),
+        (name = "reminders", description = "Your reminders about pages and dates in rows"),
     )
 )]
 pub struct ApiDoc;
@@ -288,5 +293,13 @@ pub fn routes() -> Router<AppState> {
         .route(
             &format!("{ws}/databases/{{database}}/views/{{view}}"),
             axum::routing::patch(databases::update_view).delete(databases::delete_view),
+        )
+        .route(
+            &format!("{ws}/reminders"),
+            get(reminders::list).post(reminders::create),
+        )
+        .route(
+            &format!("{ws}/reminders/{{reminder}}"),
+            axum::routing::delete(reminders::delete),
         )
 }

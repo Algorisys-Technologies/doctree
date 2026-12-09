@@ -23,6 +23,9 @@ use yrs::{GetString, StateVector, Transact, XmlFragment};
 struct Server {
     app: axum::Router,
     addr: std::net::SocketAddr,
+    state: AppState,
+    db: doctree_db::PgPool,
+    outbox: std::sync::Arc<std::sync::Mutex<Vec<doctree_server::mail::Email>>>,
 }
 
 async fn start() -> Option<Server> {
@@ -30,13 +33,20 @@ async fn start() -> Option<Server> {
     let db = doctree_db::connect_and_migrate(&url)
         .await
         .expect("database");
-    let (mailer, _) = doctree_server::mail::Mailer::memory("http://app.test");
-    let app = router(AppState::new(Some(db), Keys::random(), mailer), None);
+    let (mailer, outbox) = doctree_server::mail::Mailer::memory("http://app.test");
+    let state = AppState::new(Some(db.clone()), Keys::random(), mailer);
+    let app = router(state.clone(), None);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let served = app.clone();
     tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
-    Some(Server { app, addr })
+    Some(Server {
+        app,
+        addr,
+        state,
+        db,
+        outbox,
+    })
 }
 
 impl Server {
@@ -930,4 +940,204 @@ async fn views_of_every_layout_are_made_changed_and_deleted() {
         (status, body["error"].as_str()),
         (StatusCode::BAD_REQUEST, Some("last_view"))
     );
+}
+
+#[tokio::test]
+async fn reminders_follow_their_dates_and_fire_once() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let made = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Tasks", "kind": "database", "fields": [{"name": "Due", "type": "date"}]}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let db_id = made["id"].as_str().unwrap().to_owned();
+    let base = format!("/api/v1/workspaces/{ws}/databases/{db_id}");
+    let row = server
+        .ok(
+            "POST",
+            &format!("{base}/rows"),
+            &token,
+            json!({"cells": {"Name": "File taxes", "Due": "2030-04-15"}}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let row_id = row["rows"][0]["id"].as_str().unwrap().to_owned();
+    let reminders = format!("/api/v1/workspaces/{ws}/reminders");
+
+    // A day before, at 9:00 in Kolkata: 03:30 UTC on the 14th.
+    let r = server
+        .ok(
+            "POST",
+            &reminders,
+            &token,
+            json!({"oid": row_id, "database_id": db_id, "field_id": "Due", "before_minutes": 1440, "time_zone": "Asia/Kolkata", "note": "Gather receipts"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(r["remind_at"], "2030-04-14T03:30:00Z");
+    let (status, body) = server
+        .call("POST", &reminders, &token, json!({"oid": row_id, "database_id": db_id, "field_id": "Name", "time_zone": "Asia/Kolkata"}))
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_reminder"))
+    );
+    let (status, _) = server
+        .call("POST", &reminders, &token, json!({"oid": row_id, "database_id": db_id, "field_id": "Due", "time_zone": "Mars/Base"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The date moves (here through the API; the app's edits are updates too): so does the reminder.
+    server
+        .ok(
+            "PATCH",
+            &format!("{base}/rows/{row_id}"),
+            &token,
+            json!({"cells": {"Due": "2030-05-01"}}),
+            StatusCode::OK,
+        )
+        .await;
+    while doctree_server::reminders::refresh_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+    let list = server
+        .ok(
+            "GET",
+            &format!("{reminders}?oid={row_id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list["reminders"][0]["remind_at"], "2030-04-30T03:30:00Z");
+    // Emptied: no time, nothing fires.
+    server
+        .ok(
+            "PATCH",
+            &format!("{base}/rows/{row_id}"),
+            &token,
+            json!({"cells": {"Due": null}}),
+            StatusCode::OK,
+        )
+        .await;
+    while doctree_server::reminders::refresh_pass(&server.db)
+        .await
+        .unwrap()
+        > 0
+    {}
+    let list = server
+        .ok(
+            "GET",
+            &format!("{reminders}?oid={row_id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(list["reminders"][0]["remind_at"].is_null());
+
+    // A page reminder that is due now fires once: the inbox and an email.
+    let note = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Renew passport"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let page_id = note["id"].as_str().unwrap();
+    let past = time::OffsetDateTime::now_utc() - time::Duration::minutes(1);
+    let past = past
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let due = server
+        .ok("POST", &reminders, &token, json!({"oid": page_id, "remind_at": past, "time_zone": "UTC", "note": "Before the trip"}), StatusCode::CREATED)
+        .await;
+    let mails = server.outbox.lock().unwrap().len();
+    // Other tests' reminders may fire too; ours must be among them, and only once.
+    doctree_server::reminders::fire_pass(&server.state)
+        .await
+        .unwrap();
+    doctree_server::reminders::fire_pass(&server.state)
+        .await
+        .unwrap();
+    let (status, inbox) = {
+        let req = Request::get(format!("/api/workspaces/{ws}/inbox"))
+            .header("authorization", format!("Bearer {session}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = server.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    assert_eq!(status, StatusCode::OK);
+    let entries: Vec<&Value> = inbox["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["kind"] == "reminder")
+        .collect();
+    assert_eq!(entries.len(), 1, "{inbox}");
+    assert_eq!(entries[0]["oid"], page_id);
+    assert_eq!(entries[0]["body"], "Before the trip");
+    assert_eq!(entries[0]["reminderId"], due["id"]);
+    let sent: Vec<_> = server.outbox.lock().unwrap()[mails..]
+        .iter()
+        .filter(|m| m.subject == "Reminder: \"Renew passport\"")
+        .cloned()
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].body.contains("Before the trip")
+            && sent[0].body.contains(&format!("/w/{ws}/p/{page_id}"))
+    );
+    let list = server
+        .ok(
+            "GET",
+            &format!("{reminders}?oid={page_id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(list["reminders"][0]["fired_at"].is_string());
+
+    // Deleting one; someone else's cannot be deleted.
+    let rid = r["id"].as_str().unwrap();
+    let (other, other_ws, _) = server.sign_up().await;
+    let (status, _) = server
+        .call(
+            "DELETE",
+            &format!("/api/v1/workspaces/{other_ws}/reminders/{rid}"),
+            &other,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server
+        .ok(
+            "DELETE",
+            &format!("{reminders}/{rid}"),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
 }

@@ -16,6 +16,7 @@ import { PageShareDialog } from "./PageShareDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
 import { VersionHistory } from "./VersionHistory";
+import { PageReminderDialog } from "./reminders/Reminders";
 
 /** A page's top: "View only", the Share button, and the title (stored in the folder). */
 export function PageHeader(props: {
@@ -36,6 +37,7 @@ export function PageHeader(props: {
   // Publishing: for members of a cloud workspace, on pages of text that are not private.
   const canPublish = () => !!props.ws.session && !isGuest && !isPrivate() && props.ws.folder.meta(props.pageId)?.kind === "document";
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const [reminding, setReminding] = createSignal(false);
   const [slug, { mutate: setSlug }] = createResource(
     () => menuOpen() && canPublish(),
     async () => (await props.ws.session!.published(props.ws.id)).find((p) => p.oid === props.pageId)?.slug ?? null,
@@ -128,6 +130,11 @@ export function PageHeader(props: {
                 <Icon name="book" size={14} /> {isTemplate() ? "Stop using as a template" : "Use as a template"}
               </DropdownMenuItem>
             </Show>
+            <Show when={props.ws.session && !isGuest}>
+              <DropdownMenuItem onSelect={() => setReminding(true)}>
+                <Icon name="bell" size={14} /> Remind me…
+              </DropdownMenuItem>
+            </Show>
             <DropdownMenuItem onSelect={() => void exportPage()}>
               <Icon name="download" size={14} /> Export as Markdown
             </DropdownMenuItem>
@@ -161,6 +168,9 @@ export function PageHeader(props: {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <Show when={props.ws.session && !isGuest}>
+        <PageReminderDialog ws={props.ws} pageId={props.pageId} open={reminding()} onOpenChange={setReminding} />
+      </Show>
       <Show when={hasHistory()}>
         <VersionHistory ws={props.ws} pageId={props.pageId} open={history()} onOpenChange={setHistory} />
       </Show>

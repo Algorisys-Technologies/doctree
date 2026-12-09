@@ -39,7 +39,7 @@ export function useUnread(ws: Workspace): Accessor<number> {
   return unread;
 }
 
-/** Mentions of you, and replies in threads you take part in. */
+/** Mentions of you, replies in threads you take part in, and your reminders. */
 export function InboxPanel(props: { ws: Workspace }) {
   const session = props.ws.session!;
   const [list, { refetch, mutate }] = createResource(inboxOpen, async (open) => (open ? (await session.inbox(props.ws.id)).notifications : []));
@@ -69,7 +69,7 @@ export function InboxPanel(props: { ws: Workspace }) {
     }
     if (!n.read) void markRead({ ids: [n.id] });
     setInboxOpen(false);
-    go({ name: "page", id: n.oid, thread: n.threadId });
+    go({ name: "page", id: n.oid, thread: n.threadId ?? undefined, row: n.rowId ?? undefined });
   };
 
   const unread = () => (list() ?? []).some((n) => !n.read);
@@ -91,7 +91,7 @@ export function InboxPanel(props: { ws: Workspace }) {
               when={list()?.length}
               fallback={
                 <p class="dt-muted dt-small">
-                  {list.error ? "Could not load the inbox." : "Nothing here yet. When someone mentions you, or replies in a thread you are part of, it shows up here."}
+                  {list.error ? "Could not load the inbox." : "Nothing here yet. Mentions, replies in your threads and your reminders show up here."}
                 </p>
               }
             >
@@ -99,8 +99,18 @@ export function InboxPanel(props: { ws: Workspace }) {
                 {(n) => (
                   <button type="button" class="dt-inbox-item" classList={{ "dt-unread": !n.read }} onClick={() => openEntry(n)}>
                     <span class="dt-inbox-line">
-                      <strong>{n.actorName ?? "Someone"}</strong> {n.kind === "mention" ? "mentioned you" : "replied"} in{" "}
-                      <strong>{pageName(n.oid)}</strong>
+                      <Show
+                        when={n.kind !== "reminder"}
+                        fallback={
+                          <>
+                            Reminder: <strong>{pageName(n.oid)}</strong>
+                            {n.rowId ? " (a row)" : ""}
+                          </>
+                        }
+                      >
+                        <strong>{n.actorName ?? "Someone"}</strong> {n.kind === "mention" ? "mentioned you" : "replied"} in{" "}
+                        <strong>{pageName(n.oid)}</strong>
+                      </Show>
                     </span>
                     <Show when={n.quote}>
                       <span class="dt-inbox-quote">{n.quote}</span>

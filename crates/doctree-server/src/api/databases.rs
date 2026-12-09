@@ -191,13 +191,13 @@ fn database_view(id: Uuid, name: &str, db: &DatabaseSchema) -> Database {
 }
 
 /// A database the caller may read: its page name and schema.
-struct Opened {
-    name: String,
-    schema: DatabaseSchema,
-    owner: Option<Uuid>,
+pub(super) struct Opened {
+    pub(super) name: String,
+    pub(super) schema: DatabaseSchema,
+    pub(super) owner: Option<Uuid>,
 }
 
-async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
+pub(super) async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
     let folders = Folders::load(store).await?;
     let (_, _, meta) = folders.live(id).map_err(|_| no_database())?;
     if meta.kind != "database" {

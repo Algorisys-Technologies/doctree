@@ -212,7 +212,8 @@ erDiagram
 | `file_object` | uploads | The bytes are in the object store (a local folder or S3). |
 | `comment_thread`, `comment` | `comments.rs` | Anchors are opaque to the server. A thread is deleted with its last comment. |
 | `api_token` | Settings → API tokens (`tokens.rs`) | Stored only as a SHA-256 hash. A personal token acts as its maker; a bot token acts as its own `app_user` (`bot = true`), a member of the workspace, removed with the token. |
-| `notification` | `comments.rs` | Entries for pages the person can no longer open are hidden when the inbox is read. |
+| `reminder` | the reminders API (`api/reminders.rs`), the reminder worker | A page's reminder has a fixed `remind_at`. A row's follows a date cell: the worker reads the date again whenever the row changes (`checked_at`), in the person's IANA `time_zone`. `fired_at` is set in the same transaction that takes it, so it fires once. |
+| `notification` | `comments.rs`, the reminder worker | Entries for pages the person can no longer open are hidden when the inbox is read. |
 
 Foreign keys mostly cascade from `workspace` and `collab`. Rows that only
 point at a person (`author_id`, `actor_id`, `created_by`, …) become `NULL`

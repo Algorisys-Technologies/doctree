@@ -60,13 +60,14 @@ async fn main() -> anyhow::Result<()> {
         Some(ai) => tracing::info!("AI on: {} {}", ai.provider.as_str(), ai.model),
         None => tracing::info!("AI off (set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY)"),
     }
-    let app = doctree_server::router(
-        doctree_server::AppState::new(db, keys, mailer)
-            .with_file_settings(files)
-            .with_ai(ai)
-            .with_ai_setup(ai_setup),
-        web_dir,
-    );
+    let state = doctree_server::AppState::new(db, keys, mailer)
+        .with_file_settings(files)
+        .with_ai(ai)
+        .with_ai_setup(ai_setup);
+    if state.db().is_ok() {
+        doctree_server::reminders::spawn(state.clone());
+    }
+    let app = doctree_server::router(state, web_dir);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!("listening on http://{bind}");
     axum::serve(listener, app)

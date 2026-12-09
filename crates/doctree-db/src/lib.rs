@@ -1565,8 +1565,11 @@ pub struct Notification {
     pub id: i64,
     pub kind: String,
     pub oid: Uuid,
-    pub thread_id: Uuid,
-    pub comment_id: Uuid,
+    pub thread_id: Option<Uuid>,
+    pub comment_id: Option<Uuid>,
+    /// For reminders: the reminder, and the row it is about (if a row).
+    pub reminder_id: Option<Uuid>,
+    pub row_id: Option<Uuid>,
     pub actor_id: Option<Uuid>,
     pub actor_name: Option<String>,
     pub body: String,
@@ -1584,12 +1587,15 @@ pub async fn notifications(
     limit: i64,
 ) -> sqlx::Result<Vec<Notification>> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT n.id, n.kind, n.oid, n.thread_id, n.comment_id, n.actor_id,
+        "SELECT n.id, n.kind, n.oid, n.thread_id, n.comment_id, n.reminder_id,
+                CASE WHEN r.oid <> r.page_id THEN r.oid END AS row_id, n.actor_id,
                 (SELECT {DISPLAY_NAME} FROM app_user u WHERE u.id = n.actor_id) AS actor_name,
-                c.body, t.quote, n.created_at, n.read_at IS NOT NULL AS read
+                COALESCE(c.body, r.note, '') AS body, COALESCE(t.quote, '') AS quote,
+                n.created_at, n.read_at IS NOT NULL AS read
          FROM notification n
-         JOIN comment c ON c.id = n.comment_id
-         JOIN comment_thread t ON t.id = n.thread_id
+         LEFT JOIN comment c ON c.id = n.comment_id
+         LEFT JOIN comment_thread t ON t.id = n.thread_id
+         LEFT JOIN reminder r ON r.id = n.reminder_id
          WHERE n.user_id = $1 AND n.workspace_id = $2
          ORDER BY n.created_at DESC, n.id DESC LIMIT $3"
     )))
@@ -1907,4 +1913,184 @@ pub async fn api_token_by_hash(pool: &PgPool, hash: &str) -> sqlx::Result<Option
             .await?;
     }
     Ok(found)
+}
+
+// ---- Reminders ---------------------------------------------------------------
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct Reminder {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub user_id: Uuid,
+    pub page_id: Uuid,
+    pub oid: Uuid,
+    pub field_id: Option<String>,
+    pub before_minutes: i32,
+    pub at_minute: i32,
+    pub time_zone: String,
+    pub note: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub remind_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub fired_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+macro_rules! reminder_columns {
+    () => {
+        "id, workspace_id, user_id, page_id, oid, field_id, before_minutes, at_minute, time_zone, note, remind_at, fired_at, created_at"
+    };
+}
+
+pub struct NewReminder<'a> {
+    pub id: Uuid,
+    pub workspace: Uuid,
+    pub user: Uuid,
+    pub page: Uuid,
+    pub oid: Uuid,
+    pub field: Option<&'a str>,
+    pub before_minutes: i32,
+    pub at_minute: i32,
+    pub time_zone: &'a str,
+    pub note: &'a str,
+    pub remind_at: Option<OffsetDateTime>,
+}
+
+pub async fn create_reminder(pool: &PgPool, r: &NewReminder<'_>) -> sqlx::Result<Reminder> {
+    sqlx::query_as(concat!(
+        "INSERT INTO reminder (id, workspace_id, user_id, page_id, oid, field_id, before_minutes, at_minute, time_zone, note, remind_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING ",
+        reminder_columns!()
+    ))
+    .bind(r.id)
+    .bind(r.workspace)
+    .bind(r.user)
+    .bind(r.page)
+    .bind(r.oid)
+    .bind(r.field)
+    .bind(r.before_minutes)
+    .bind(r.at_minute)
+    .bind(r.time_zone)
+    .bind(r.note)
+    .bind(r.remind_at)
+    .fetch_one(pool)
+    .await
+}
+
+/// A person's reminders in a workspace (those still to come first), optionally about one page or row.
+pub async fn reminders(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    oid: Option<Uuid>,
+) -> sqlx::Result<Vec<Reminder>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        reminder_columns!(),
+        " FROM reminder WHERE workspace_id = $1 AND user_id = $2 AND ($3::uuid IS NULL OR oid = $3)
+         ORDER BY fired_at IS NOT NULL, remind_at NULLS LAST, created_at LIMIT 500"
+    ))
+    .bind(workspace)
+    .bind(user)
+    .bind(oid)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn delete_reminder(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let done =
+        sqlx::query("DELETE FROM reminder WHERE workspace_id = $1 AND user_id = $2 AND id = $3")
+            .bind(workspace)
+            .bind(user)
+            .bind(id)
+            .execute(pool)
+            .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Date reminders whose row changed since they last read its date: the row's
+/// state and pending updates, to read the date again.
+pub async fn reminders_to_refresh(
+    pool: &PgPool,
+    limit: i64,
+) -> sqlx::Result<Vec<(Reminder, Vec<u8>, Vec<Vec<u8>>)>> {
+    let due: Vec<Reminder> = sqlx::query_as(concat!(
+        "SELECT ",
+        reminder_columns!(),
+        " FROM reminder r WHERE r.fired_at IS NULL AND r.field_id IS NOT NULL
+           AND (EXISTS (SELECT 1 FROM collab c WHERE c.oid = r.oid AND c.updated_at > r.checked_at)
+             OR EXISTS (SELECT 1 FROM collab_update u WHERE u.oid = r.oid AND u.created_at > r.checked_at))
+         ORDER BY r.checked_at LIMIT $1"
+    ))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::with_capacity(due.len());
+    for r in due {
+        let state: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT state FROM collab WHERE oid = $1 AND deleted_at IS NULL")
+                .bind(r.oid)
+                .fetch_optional(pool)
+                .await?;
+        let updates = pending_updates(pool, r.oid)
+            .await?
+            .into_iter()
+            .map(|(_, u)| u)
+            .collect();
+        out.push((r, state.map(|s| s.0).unwrap_or_default(), updates));
+    }
+    Ok(out)
+}
+
+/// Store when a reminder is due (None: its date is empty), as read at `checked`.
+pub async fn set_remind_at(
+    pool: &PgPool,
+    id: Uuid,
+    remind_at: Option<OffsetDateTime>,
+    checked: OffsetDateTime,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE reminder SET remind_at = $2, checked_at = $3 WHERE id = $1")
+        .bind(id)
+        .bind(remind_at)
+        .bind(checked)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Reminders that are due, taken (marked fired) in `tx` so two servers never fire one twice.
+pub async fn take_due_reminders(
+    tx: &mut Transaction<'_, Postgres>,
+    limit: i64,
+) -> sqlx::Result<Vec<Reminder>> {
+    sqlx::query_as(concat!(
+        "UPDATE reminder SET fired_at = now() WHERE id IN (
+           SELECT id FROM reminder WHERE fired_at IS NULL AND remind_at <= now()
+           ORDER BY remind_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+         RETURNING ",
+        reminder_columns!()
+    ))
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+/// Put a fired reminder in its person's inbox.
+pub async fn notify_reminder(tx: &mut Transaction<'_, Postgres>, r: &Reminder) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO notification (user_id, workspace_id, kind, oid, reminder_id) VALUES ($1, $2, 'reminder', $3, $4)",
+    )
+    .bind(r.user_id)
+    .bind(r.workspace_id)
+    .bind(r.page_id)
+    .bind(r.id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

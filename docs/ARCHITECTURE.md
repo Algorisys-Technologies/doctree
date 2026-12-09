@@ -646,6 +646,26 @@ the handlers (utoipa) and served at `/api/v1/openapi.json`.
 - **The tree.** `folder.rs` reads and edits the folder doc: create, rename,
   move within a space, trash and restore.
 
+## Reminders
+
+A reminder is about a page at a time, or about a row a while before one of
+its date cells (`crates/doctree-server/src/reminders.rs`). Date cells hold a
+day without a time zone, so a reminder stores the person's IANA time zone and
+the time of day (9:00 by default), and the server works out the moment with
+`jiff`. The system's time-zone database is used first, then the copy built
+into the server: some systems leave out old names browsers still give
+(Chrome reports `Asia/Calcutta`).
+
+A worker runs every 15 seconds. It first re-reads the date of reminders whose
+row changed since they last looked (a newer `collab_update`, or a compaction),
+so a date moved on any device, offline, or through the API moves the
+reminder. Then it takes due reminders with `FOR UPDATE SKIP LOCKED`, marks
+them fired in the same transaction, and puts them in the inbox (a
+`notification` of kind `reminder`) and sends an email. So several servers
+never send one twice. A reminder about a page the person can no longer open
+is dropped. Reminders are part of the public API, and the app uses the same
+endpoints with its session token.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell

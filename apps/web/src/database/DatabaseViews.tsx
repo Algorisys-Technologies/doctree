@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createMemo, createResource, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, toast } from "@algorisys/zen-ui-solid";
 import type { Workspace } from "../workspace";
 import { isDateLike, parseCsv } from "@doctree/model";
@@ -12,6 +12,7 @@ import { CsvImportDialog } from "./CsvImportDialog";
 import { Grid } from "./Grid";
 import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
+import { go, route } from "../route";
 import { ViewBar } from "./ViewBar";
 
 const LAYOUT_ICON = { grid: "menu", board: "chart", calendar: "calendar", gallery: "eye", list: "file", timeline: "clock" } as const;
@@ -33,6 +34,11 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
   const [editingFilter, setEditingFilter] = createSignal<number | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [openRow, setOpenRow] = createSignal<string | null>(null);
+  // A link to a row (`#/p/<database>?row=<row>`, from a reminder) opens it.
+  createEffect(() => {
+    const r = route();
+    if (r.name === "page" && r.id === props.pageId && r.row && loaded()) setOpenRow(r.row);
+  });
 
   // CSV: the file being imported (the dialog is open while it is set).
   const [csvFile, setCsvFile] = createSignal<{ name: string; table: string[][] } | null>(null);
@@ -215,7 +221,12 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
                       viewId={id}
                       rowId={openRow()}
                       readOnly={readOnly()}
-                      onClose={() => setOpenRow(null)}
+                      onClose={() => {
+                        setOpenRow(null);
+                        // Forget a row link, so going back or reloading does not open it again.
+                        const r = route();
+                        if (r.name === "page" && r.id === props.pageId && r.row) go({ name: "page", id: props.pageId });
+                      }}
                     />
                   </>
                 )}

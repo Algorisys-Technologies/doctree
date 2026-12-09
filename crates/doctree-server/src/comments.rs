@@ -46,7 +46,7 @@ fn comments_changed(state: &AppState, workspace: Uuid, oid: Uuid) {
 }
 
 /// Tell a person's open sockets that their inbox changed.
-fn inbox_changed(state: &AppState, workspace: Uuid, user: Uuid) {
+pub(crate) fn inbox_changed(state: &AppState, workspace: Uuid, user: Uuid) {
     push_changed(state, workspace, Uuid::nil(), Topic::Inbox, Some(user));
 }
 
@@ -280,7 +280,7 @@ async fn valid_mentions(
 }
 
 /// The page's name in the workspace's tree, for emails.
-async fn page_name(state: &AppState, workspace: Uuid, oid: Uuid) -> String {
+pub(crate) async fn page_name(state: &AppState, workspace: Uuid, oid: Uuid) -> String {
     let view =
         crate::guests::view_for(state, workspace, HashMap::from([(oid.to_string(), true)])).await;
     match view.ok().and_then(|v| v.roots.into_iter().next()) {

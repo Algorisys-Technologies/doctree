@@ -42,6 +42,25 @@ export interface ApiToken {
   last_used_at: string | null;
 }
 
+/** A reminder about a page, or about a row a while before one of its dates. */
+export interface Reminder {
+  id: string;
+  page_id: string;
+  oid: string;
+  field_id: string | null;
+  before_minutes: number;
+  at_minute: number;
+  time_zone: string;
+  note: string;
+  /** null: the row's date is empty. */
+  remind_at: string | null;
+  fired_at: string | null;
+}
+
+export type NewReminder =
+  | { oid: string; remind_at: string; note?: string; time_zone: string }
+  | { oid: string; database_id: string; field_id: string; before_minutes: number; at_minute?: number; note?: string; time_zone: string };
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -188,10 +207,14 @@ export interface PageComments {
 /** An entry of a person's inbox. */
 export interface InboxEntry {
   id: number;
-  kind: "mention" | "reply";
+  kind: "mention" | "reply" | "reminder";
+  /** The page to open. */
   oid: string;
-  threadId: string;
-  commentId: string;
+  threadId: string | null;
+  commentId: string | null;
+  /** Reminders: which, and the row it is about (if a row). */
+  reminderId: string | null;
+  rowId: string | null;
   actorId: string | null;
   actorName: string | null;
   body: string;
@@ -412,6 +435,21 @@ export class Session {
 
   invite(workspaceId: string, email: string) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/invites`, { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  /** Your reminders, optionally about one page or row. */
+  reminders(workspaceId: string, oid?: string) {
+    return this.authed<{ reminders: Reminder[] }>(
+      `/api/v1/workspaces/${workspaceId}/reminders${oid ? `?oid=${oid}` : ""}`,
+    ).then((r) => r.reminders);
+  }
+
+  createReminder(workspaceId: string, reminder: NewReminder) {
+    return this.authed<Reminder>(`/api/v1/workspaces/${workspaceId}/reminders`, { method: "POST", body: JSON.stringify(reminder) });
+  }
+
+  deleteReminder(workspaceId: string, id: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/reminders/${id}`, { method: "DELETE" });
   }
 
   /** The workspace's bots and your own API tokens (never the secrets). */

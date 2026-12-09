@@ -16,6 +16,7 @@ pub mod mail;
 pub mod private;
 pub mod publish;
 pub mod ratelimit;
+pub mod reminders;
 pub mod search;
 pub mod sync;
 pub mod tokens;

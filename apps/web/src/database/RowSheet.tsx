@@ -10,6 +10,7 @@ import { PersonCell } from "./people";
 import { ComputedText, RelationCell } from "./relation";
 import { CheckboxCell, DateCell, LinkText, OptionCell, TYPE_ICON, formatDate } from "./cells";
 import type { OpenDatabase } from "./useDatabase";
+import { DateReminder } from "../reminders/Reminders";
 
 /**
  * A row opened as a page, beside the grid: its title, every field as a
@@ -70,7 +71,10 @@ function RowPage(props: { ws: Workspace; open: OpenDatabase; viewId: string; row
                     <CheckboxCell value={value(f)} readOnly={props.readOnly} label={f.name} onChange={(v) => set(f, v)} />
                   </Match>
                   <Match when={f.type === "date"}>
-                    <DateCell value={value(f)} readOnly={props.readOnly} label={f.name} onChange={(v) => set(f, v)} />
+                    <span class="dt-date-with-bell">
+                      <DateCell value={value(f)} readOnly={props.readOnly} label={f.name} onChange={(v) => set(f, v)} />
+                      <DateReminder ws={props.ws} databaseId={props.open.id} rowId={props.rowId} fieldId={f.id} fieldName={f.name} />
+                    </span>
                   </Match>
                   <Match when={f.type === "select" || f.type === "multiSelect"}>
                     <OptionCell

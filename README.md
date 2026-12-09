@@ -70,6 +70,9 @@ web, the desktop and mobile.
   page at the same time without losing changes.
 - Comments on selected text, with replies and @mentions.
 - An inbox for mentions and replies. Mentions are also sent by email.
+- Reminders: about a page at a time you pick, or about a row a while before
+  one of its dates. A row's reminder follows its date when the date moves.
+  Reminders arrive in the inbox and by email.
 - Workspaces with members, and email invitations.
 - Share one page with a guest, without giving them the whole workspace.
 - Private pages that only their owner can open.
