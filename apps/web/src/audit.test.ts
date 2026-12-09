@@ -27,6 +27,9 @@ describe("audit events", () => {
     expect(describeAudit(event("page.privacy_changed", { private: false, pages: ["a", "b"] }), names)).toBe("shared 2 pages with the workspace");
     expect(describeAudit(event("token.created", { name: "CI", kind: "bot", access: "read" }))).toBe('made the bot API token "CI" (read only)');
     expect(describeAudit(event("docs.deleted", { count: 1 }))).toBe("deleted 1 doc for good");
+    expect(describeAudit(event("workspace.imported", { source: "notion", pages: 2, databases: 1, rows: 4 }))).toBe(
+      "imported 2 pages, 1 database and 4 rows from Notion",
+    );
     expect(describeAudit(event("member.joined", { as: "member" }))).toBe("joined the workspace");
     expect(describeAudit(event("something.new", {}))).toBe("something.new");
   });

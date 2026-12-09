@@ -7,6 +7,7 @@
 
 pub mod caller;
 pub mod databases;
+pub mod notion;
 pub mod pages;
 pub mod reminders;
 pub mod store;
@@ -279,6 +280,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         pages::get,
         pages::export,
         pages::create,
+        notion::import,
         pages::update,
         pages::trash,
         pages::restore,
@@ -346,6 +348,10 @@ pub fn routes() -> Router<AppState> {
             post(crate::backup::restore).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route(&format!("{ws}/pages"), get(pages::list).post(pages::create))
+        .route(
+            &format!("{ws}/import/notion"),
+            post(notion::import).layer(axum::extract::DefaultBodyLimit::max(notion::MAX_EXPORT)),
+        )
         .route(
             &format!("{ws}/pages/{{page}}"),
             get(pages::get).patch(pages::update).delete(pages::trash),

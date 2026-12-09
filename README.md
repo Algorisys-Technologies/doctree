@@ -44,7 +44,8 @@ web, the desktop and mobile.
 - Markdown export and import. The sidebar's import also takes CSV files.
 - Notion import: pick a Notion export (Markdown & CSV, as a .zip) in the
   sidebar's import. Pages keep their nesting, pictures and links between
-  them. Databases keep their rows and the rows' pages.
+  them. Databases keep their rows and the rows' pages. Other apps can do the
+  same through the API (`POST /api/v1/workspaces/{id}/import/notion`).
 - HTML export, and "Print or save as PDF" through the browser's print dialog.
   The HTML is one file, with pictures inside. The API exports documents too
   (`GET /api/v1/workspaces/{id}/pages/{page}/export?format=html|markdown`).

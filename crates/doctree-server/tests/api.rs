@@ -1447,3 +1447,207 @@ async fn pages_export_as_safe_html_or_markdown() {
         (StatusCode::BAD_REQUEST, Some("not_a_document"))
     );
 }
+
+#[tokio::test]
+async fn notion_exports_are_imported_with_links_pictures_and_databases() {
+    use std::io::Write as _;
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+
+    // An export as Notion makes it: a page, a page in it, a database with a row's page, a picture.
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+    ];
+    let files: Vec<(String, Vec<u8>)> = vec![
+        (
+            format!("Home {ID}.md"),
+            format!(
+                "# Home\n\nWelcome.\n\n[Child](Home%20{ID}/Child%20{ID}.md)\n\nSee [the tasks](Home%20{ID}/Tasks%20{ID}.csv).\n\n![A dot](Home%20{ID}/dot.png)\n"
+            )
+            .into_bytes(),
+        ),
+        (format!("Home {ID}/Child {ID}.md"), b"# Child\n\nHi.\n".to_vec()),
+        (format!("Home {ID}/dot.png"), png.to_vec()),
+        (
+            format!("Home {ID}/Tasks {ID}_all.csv"),
+            b"Name,Status,Done\nShip,Done,Yes\nPlan,Open,No\nTest,Done,No\nLaunch,Open,No\n"
+                .to_vec(),
+        ),
+        (
+            format!("Home {ID}/Tasks {ID}/Ship {ID}.md"),
+            b"# Ship\n\nStatus: Done\n\nShip **it**.\n".to_vec(),
+        ),
+    ];
+    // Notion splits exports into ZIPs inside the ZIP.
+    let zip_of = |files: &[(String, Vec<u8>)]| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut out);
+        for (name, bytes) in files {
+            zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        out.into_inner()
+    };
+    let export = zip_of(&[("Export-Part-1.zip".to_owned(), zip_of(&files))]);
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/workspaces/{ws}/import/notion?parent_id={general}"
+        ))
+        .header("content-type", "application/zip")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(export))
+        .unwrap();
+    let res = server.app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let made: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        (
+            &made["pages"],
+            &made["databases"],
+            &made["rows"],
+            &made["missing_pictures"]
+        ),
+        (&json!(2), &json!(1), &json!(4), &json!(0))
+    );
+
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let find = |name: &str| {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no page {name}: {tree}"))
+            .clone()
+    };
+    let (home, child, tasks) = (find("Home"), find("Child"), find("Tasks"));
+    assert_eq!(made["first_id"], home["id"]);
+    assert_eq!(home["parent_id"], general);
+    assert_eq!(child["parent_id"], home["id"]);
+    assert_eq!(
+        (&tasks["parent_id"], &tasks["kind"]),
+        (&home["id"], &json!("database"))
+    );
+
+    // Links are page mentions (a lone one is the child page's block), the picture is stored.
+    let home_md = server
+        .ok(
+            "GET",
+            &format!("{pages}/{}", home["id"].as_str().unwrap()),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await["markdown"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tasks_id = tasks["id"].as_str().unwrap();
+    assert!(
+        home_md.contains("📄 Child") && home_md.contains("See Tasks."),
+        "{home_md}"
+    );
+    assert!(home_md.contains("![A dot](doctree-file:"), "{home_md}");
+    // In the doc itself: a page block for the child, and a mention of the database.
+    let stored: Vec<Vec<u8>> =
+        doctree_db::sqlx::query_scalar("SELECT update FROM collab_update WHERE oid = $1")
+            .bind(Uuid::parse_str(home["id"].as_str().unwrap()).unwrap())
+            .fetch_all(&server.db)
+            .await
+            .unwrap();
+    let stored = String::from_utf8_lossy(&stored.concat()).into_owned();
+    for id in [tasks_id, child["id"].as_str().unwrap()] {
+        assert!(stored.contains(id), "{id} is not in the page");
+    }
+    let files: i64 =
+        doctree_db::sqlx::query_scalar("SELECT count(*) FROM file_object WHERE workspace_id = $1")
+            .bind(Uuid::parse_str(&ws).unwrap())
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+    assert_eq!(files, 1);
+
+    // The database: typed fields, rows, and the row's page as its body.
+    let base = format!("/api/v1/workspaces/{ws}/databases/{tasks_id}");
+    let schema = server
+        .ok("GET", &base, &token, Value::Null, StatusCode::OK)
+        .await;
+    let kinds: Vec<(String, String)> = schema["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().into(),
+                f["type"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("Name".into(), "text".into()),
+            ("Status".into(), "select".into()),
+            ("Done".into(), "checkbox".into())
+        ]
+    );
+    let rows = server
+        .ok(
+            "GET",
+            &format!("{base}/rows?keys=name"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(rows["total"], 4);
+    let ship = &rows["rows"][0];
+    assert_eq!(
+        (
+            &ship["title"],
+            &ship["cells"]["Status"]["name"],
+            &ship["cells"]["Done"]
+        ),
+        (&json!("Ship"), &json!("Done"), &json!(true))
+    );
+    // (The API does not give rows' bodies yet: read the doc.)
+    let ship_id = Uuid::parse_str(ship["id"].as_str().unwrap()).unwrap();
+    let body: Vec<Vec<u8>> =
+        doctree_db::sqlx::query_scalar("SELECT update FROM collab_update WHERE oid = $1")
+            .bind(Uuid::new_v5(&ship_id, b"body"))
+            .fetch_all(&server.db)
+            .await
+            .unwrap();
+    let body = String::from_utf8_lossy(&body.concat()).into_owned();
+    assert!(
+        body.contains("Ship ") && !body.contains("Status: Done"),
+        "{body}"
+    );
+
+    // Not a ZIP.
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/workspaces/{ws}/import/notion"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from("hello"))
+        .unwrap();
+    let res = server.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}

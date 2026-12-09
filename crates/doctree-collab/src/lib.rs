@@ -5,6 +5,7 @@
 //! log into the state and to answer sync requests.
 
 mod awareness;
+pub mod csv;
 pub mod database;
 pub mod folder;
 pub mod formula;

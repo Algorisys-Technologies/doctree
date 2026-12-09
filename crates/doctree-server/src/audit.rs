@@ -44,10 +44,11 @@ pub async fn record(
 }
 
 /// Every action the log has, for filters and for clients to name.
-pub const ACTIONS: [&str; 19] = [
+pub const ACTIONS: [&str; 20] = [
     "workspace.created",
     "workspace.restored",
     "workspace.backed_up",
+    "workspace.imported",
     "member.invited",
     "member.invite_revoked",
     "member.joined",

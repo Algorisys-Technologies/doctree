@@ -21,7 +21,7 @@ export const auditFilters: [string, string][] = [
   ["guest", "Guests"],
   ["page", "Publishing and privacy"],
   ["token", "API tokens"],
-  ["workspace", "Backups"],
+  ["workspace", "Backups and imports"],
   ["docs", "Deleted for good"],
   ["ai", "AI settings"],
   ["webhook", "Webhooks"],
@@ -71,6 +71,8 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
       const what = pages.length === 1 ? page(pages[0]) : plural(pages.length, "page");
       return d.private ? `made ${what} private` : `shared ${what} with the workspace`;
     }
+    case "workspace.imported":
+      return `imported ${plural(num(d.pages), "page")}, ${plural(num(d.databases), "database")} and ${plural(num(d.rows), "row")} from ${d.source === "notion" ? "Notion" : "a file"}`;
     case "docs.deleted":
       return `deleted ${plural(num(d.count), "doc")} for good`;
     case "token.created":

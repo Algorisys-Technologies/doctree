@@ -333,7 +333,10 @@ impl CellContext for Ctx {
     }
 }
 
-async fn people(state: &AppState, workspace: Uuid) -> ApiResult<HashMap<String, (String, String)>> {
+pub(super) async fn people(
+    state: &AppState,
+    workspace: Uuid,
+) -> ApiResult<HashMap<String, (String, String)>> {
     Ok(doctree_db::members(state.db()?, workspace)
         .await?
         .into_iter()
@@ -817,7 +820,7 @@ pub struct RowList {
 }
 
 /// Cells given through the API, checked and turned into what row docs store.
-fn cells_input(
+pub(super) fn cells_input(
     schema: &DatabaseSchema,
     cells: &Map<String, Value>,
     people: &HashMap<String, (String, String)>,

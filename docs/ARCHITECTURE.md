@@ -797,8 +797,19 @@ works for local workspaces too:
    guesses each column's type.
 
 Parents are made before their pages. Each database page shows only once its
-rows are in. There is no import endpoint in the API: an API client can make
-the same pages and databases with the pages and databases endpoints.
+rows are in.
+
+The API does the same: `POST /api/v1/workspaces/{id}/import/notion`
+(`?parent_id=` or `?private=true`), the ZIP as the body, up to 256 MB.
+`crates/doctree-server/src/api/notion.rs` ports `notion.ts` and the import
+steps, and `doctree-collab/src/csv.rs` ports the CSV reading and type
+guessing (checkbox, number, date, url, select, multi-select, text). The
+server reads ZIPs inside the ZIP, refuses more than 50,000 files, a page or
+CSV over 10 MB, 256 MB of text in all, or 10,000 pages, and makes all the
+docs before it adds the pages to the tree, in one folder update. Pictures
+are stored as the caller's uploads (64 MB each at most, within the
+workspace's quota). The import is in the audit log (`workspace.imported`).
+Rows' bodies are made, but the API cannot read them back yet.
 
 ## Workspace backups
 

@@ -97,7 +97,7 @@ impl Folders {
         self.find(id).map(|(f, _)| f.pages[id].name.as_str())
     }
 
-    fn root_of(&self, private: bool) -> String {
+    pub(super) fn root_of(&self, private: bool) -> String {
         if private {
             self.private_root
         } else {
@@ -561,7 +561,7 @@ pub async fn create(
 }
 
 /// The caller's private folder doc, made if they never had one.
-async fn ensure_private_folder(store: &Store<'_>, folders: &Folders) -> ApiResult<Uuid> {
+pub(super) async fn ensure_private_folder(store: &Store<'_>, folders: &Folders) -> ApiResult<Uuid> {
     if folders.private.is_none() {
         let db = store.state.db()?;
         doctree_db::ensure_collab(db, folders.private_root, store.workspace, "folder").await?;
