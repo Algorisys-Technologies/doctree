@@ -84,6 +84,16 @@ plus `meta: Map` (title, cover, width, font).
   `SyncBatch` frames of up to 500, and the server reads each batch from
   Postgres in two queries. From an empty device, 3,000 rows show in about 3
   seconds and the page is usable in under 5 (a debug server on a laptop).
+- Opening many docs at once is batched at every step: IndexedDB loads and
+  appends asked for in one tick share a transaction; tabs send the
+  announcements of one tick as one message; loading a doc does not make Yjs
+  encode its content again (no `update` listener while it is applied, and the
+  database view listens to `afterTransaction`). The unacknowledged-docs list in
+  localStorage is written once per tick. A 10,000-row database opens in about
+  4 to 5 seconds, and imports in about 11 (December 2026, release server).
+- Views keep each row's computed cells until that row, the fields, or (for
+  rollups and formulas) a related database change, and hand the table the same
+  row objects; an edit redraws its own row only (`viewRows`, `Grid.tsx`).
 - Later, for databases far bigger than that: a derived `row_cell` table that
   the server updates when it compacts a row doc, so it can filter, sort and
   page a view without the client opening every row. A read-only cache; the
@@ -215,7 +225,14 @@ One protocol, with no Redis dependency. Schema:
   whole delete set in every update).
 - **Live updates.** Each client `Update` is validated, appended to Postgres,
   acknowledged (`Ack{oid, seq}`) and relayed to the other sockets attached to the
-  doc. `seq` is the workspace-wide position from `collab_update`. `Awareness`
+  doc. The hub knows which sockets have each doc attached and publishes only
+  when another one has: a client writing thousands of new rows fills no
+  socket's channel, so nobody lags and reconnects. A doc the client detaches
+  before its acks arrive still leaves the unacknowledged list when they do.
+  Updates already waiting on a socket are stored in one commit (up to 500) and
+  acknowledged in order, and the new docs of a `SyncBatch` are created with one
+  insert. A 10,000-row CSV import is all on the server about 40 seconds after
+  it starts (it took three minutes before, one commit and six queries a row). `seq` is the workspace-wide position from `collab_update`. `Awareness`
   (cursors) is relayed and never stored. `Detach{oid}` stops the relay.
 - **Doc ownership.** The first attach creates the `collab` row in the attaching
   workspace. A doc id from another workspace is refused, and only the workspace's
