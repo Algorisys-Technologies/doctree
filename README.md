@@ -93,6 +93,8 @@ web, the desktop and mobile.
   backups, webhooks, bots and AI settings
   (`PATCH /api/v1/workspaces/{id}/members/{user}`).
 - Groups of members, such as teams. Owners and admins make them.
+- Remove people from a workspace (owners anyone, admins members and guests),
+  or leave one yourself, from Share. Their open pages close at once.
 - Restricted pages: limit a page and everything under it (a whole space, or
   any page) to people and groups, who can view, comment or edit. Others do
   not see it at all. Owners and admins can always open it. Use

@@ -236,7 +236,7 @@ erDiagram
 | Table | Written by | Notes |
 |---|---|---|
 | `app_user`, `refresh_token`, `email_token` | `auth.rs`, `workspaces.rs`, `guests.rs` | Tokens are stored only as SHA-256 hashes. A refresh token rotates on every use. |
-| `workspace`, `workspace_member` | sign-up, invitations | The owner's role cannot be changed by an invitation (`upsert_member`). |
+| `workspace`, `workspace_member` | sign-up, invitations, removal | The owner's role cannot be changed by an invitation (`upsert_member`). Removing a member also deletes their groups' and restricted pages' entries, grants, personal tokens, reminders and inbox (`remove_member`). |
 | `page_grant` | page invitations | A grant covers the page and everything under it in the folder tree. Sharing again for editing upgrades a grant and never downgrades it. |
 | `collab` | the sync socket, the compactor | One row per Yjs doc. `state` plus the pending `collab_update` rows give the full doc. `owner_id` marks private docs. Deleting a page for good leaves a tombstone. |
 | `collab_update` | the sync socket | Append-only until the compactor folds it into `collab.state`. The compactor deletes exactly the rows it merged. |

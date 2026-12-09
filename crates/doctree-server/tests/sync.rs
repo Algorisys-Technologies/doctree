@@ -5475,3 +5475,171 @@ async fn restricted_pages_hold_their_rows_nest_and_show_to_admins() {
     let (status, _) = server.call("GET", &rows, Some(a_token), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn members_are_removed_by_owners_and_admins_or_leave() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let owner_id = owner["user"]["id"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let admin = join(&server, workspace, token, None).await;
+    let admin_token = admin["access_token"].as_str().unwrap();
+    let admin_id = admin["user"]["id"].as_str().unwrap();
+    let a = join(&server, workspace, token, None).await;
+    let a_token = a["access_token"].as_str().unwrap();
+    let a_id = a["user"]["id"].as_str().unwrap();
+    let b = join(&server, workspace, token, None).await;
+    let b_token = b["access_token"].as_str().unwrap();
+    let b_id = b["user"]["id"].as_str().unwrap();
+    server
+        .call(
+            "PATCH",
+            &format!("{v1}/members/{admin_id}"),
+            Some(token),
+            json!({"role": "admin"}),
+        )
+        .await;
+    // A is in a group, and on a restricted page's list.
+    let (_, group) = server
+        .call(
+            "POST",
+            &format!("{v1}/groups"),
+            Some(token),
+            json!({"name": "Ops", "members": [a["user"]["email"]]}),
+        )
+        .await;
+    let (_, tree) = server
+        .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let (_, page) = server
+        .call(
+            "POST",
+            &format!("{v1}/pages"),
+            Some(token),
+            json!({"parent_id": general, "name": "Runbook"}),
+        )
+        .await;
+    let page = page["id"].as_str().unwrap().to_owned();
+    let (status, _) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{page}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": [{"user_id": a_id, "level": "edit"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let remove = |who: &str| format!("{v1}/members/{who}");
+
+    // Members remove nobody else; nobody removes the owner; admins do not remove admins.
+    for (t, who, want) in [
+        (b_token, a_id, StatusCode::FORBIDDEN),
+        (admin_token, owner_id, StatusCode::BAD_REQUEST),
+        (token, owner_id, StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            server
+                .call("DELETE", &remove(who), Some(t), Value::Null)
+                .await
+                .0,
+            want,
+            "{who}"
+        );
+    }
+
+    // An admin removes A while A is connected: the connection ends, and what was A's goes.
+    let mut sock = server.socket(workspace, a_token).await;
+    ready(&mut sock).await;
+    let (status, body) = server
+        .call("DELETE", &remove(a_id), Some(admin_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let closed = loop {
+        match next(&mut sock).await {
+            Err(code) => break code,
+            Ok(_) => continue,
+        }
+    };
+    assert_eq!(closed, 4403);
+    let (status, _) = server
+        .call("GET", &format!("{v1}/pages"), Some(a_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, groups) = server
+        .call("GET", &format!("{v1}/groups"), Some(token), Value::Null)
+        .await;
+    assert_eq!(groups["groups"][0]["id"], group["id"]);
+    assert_eq!(groups["groups"][0]["members"], json!([]));
+    let (_, perms) = server
+        .call(
+            "GET",
+            &format!("{v1}/pages/{page}/permissions"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert!(
+        perms["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["id"] != a_id),
+        "{perms}"
+    );
+    assert_eq!(
+        server
+            .call("DELETE", &remove(a_id), Some(token), Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // B leaves; the owner removes the admin.
+    assert_eq!(
+        server
+            .call("DELETE", &remove(b_id), Some(b_token), Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        server
+            .call("DELETE", &remove(admin_id), Some(token), Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, members) = server
+        .call("GET", &format!("{v1}/members"), Some(token), Value::Null)
+        .await;
+    assert_eq!(members.as_array().unwrap().len(), 1, "{members}");
+    let (_, log) = server
+        .call(
+            "GET",
+            &format!("{v1}/audit?action=member."),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let actions: Vec<&str> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    assert_eq!(
+        actions.iter().filter(|a| **a == "member.removed").count(),
+        2,
+        "{actions:?}"
+    );
+    assert_eq!(
+        actions.iter().filter(|a| **a == "member.left").count(),
+        1,
+        "{actions:?}"
+    );
+}

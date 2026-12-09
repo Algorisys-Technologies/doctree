@@ -59,6 +59,10 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
       return d.as === "guest"
         ? `joined as a guest of ${page(d.page)}${d.can_write ? ", who may edit" : ""}`
         : "joined the workspace";
+    case "member.removed":
+      return `removed ${str(d.email)} from the workspace`;
+    case "member.left":
+      return "left the workspace";
     case "member.role_changed":
       return d.to === "admin" ? `made ${str(d.email)} an admin` : `made ${str(d.email)} a member (no longer an admin)`;
     case "group.created":

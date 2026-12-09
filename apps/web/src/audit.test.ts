@@ -43,6 +43,8 @@ describe("audit events", () => {
     expect(describeAudit(event("member.role_changed", { email: "a@b.c", to: "member" }))).toBe(
       "made a@b.c a member (no longer an admin)",
     );
+    expect(describeAudit(event("member.removed", { email: "a@b.c", role: "guest" }))).toBe("removed a@b.c from the workspace");
+    expect(describeAudit(event("member.left", { email: "a@b.c" }))).toBe("left the workspace");
     expect(describeAudit(event("something.new", {}))).toBe("something.new");
   });
 });

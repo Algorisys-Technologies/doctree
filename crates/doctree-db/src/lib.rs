@@ -596,6 +596,48 @@ pub async fn set_member_role(
     .await
 }
 
+/// Take someone out of a workspace, with what was theirs in it: groups,
+/// restricted pages' entries, page grants, personal API tokens, reminders
+/// and inbox entries. Their private pages stay, for if they come back.
+/// Returns their role, or None when they were not in it (or are its owner,
+/// or a bot: bots go with their token).
+pub async fn remove_member(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<Option<String>> {
+    let role: Option<String> = sqlx::query_scalar(
+        "DELETE FROM workspace_member m USING app_user u
+         WHERE m.workspace_id = $1 AND m.user_id = $2 AND u.id = m.user_id
+           AND m.role <> 'owner' AND NOT u.bot
+         RETURNING m.role::text",
+    )
+    .bind(workspace)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if role.is_none() {
+        return Ok(None);
+    }
+    for sql in [
+        "DELETE FROM group_member WHERE user_id = $2
+           AND group_id IN (SELECT id FROM user_group WHERE workspace_id = $1)",
+        "DELETE FROM scope_access WHERE user_id = $2
+           AND scope_id IN (SELECT page_id FROM page_scope WHERE workspace_id = $1)",
+        "DELETE FROM page_grant WHERE workspace_id = $1 AND user_id = $2",
+        "DELETE FROM api_token WHERE workspace_id = $1 AND user_id = $2 AND kind = 'personal'",
+        "DELETE FROM reminder WHERE workspace_id = $1 AND user_id = $2",
+        "DELETE FROM notification WHERE workspace_id = $1 AND user_id = $2",
+    ] {
+        sqlx::query(sql)
+            .bind(workspace)
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(role)
+}
+
 /// Add (or change the role of) a member. `role` is "member" or "guest".
 /// Owners and admins keep their role.
 pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(

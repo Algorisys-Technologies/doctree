@@ -69,6 +69,11 @@ body {
 .dt-heading { font-size: 2.25rem; margin: 0 0 24px; }
 .dt-muted, .dt-empty { color: var(--zen-color-muted-fg); }
 .dt-empty { padding: 72px 56px; }
+.dt-no-access { max-width: 560px; margin: 0 auto; }
+.dt-no-access h2 { font-size: 1.25rem; margin: 0 0 8px; }
+.dt-no-access p { color: var(--zen-color-muted-fg); }
+.dt-no-access-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+@media (max-width: 480px) { .dt-no-access { padding: 48px 20px; } }
 .dt-trash { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .dt-trash li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--zen-color-border); border-radius: 8px; }
 .dt-trash-name { flex: 1; font-weight: 500; }
@@ -115,6 +120,7 @@ body {
 .dt-members li { display: flex; align-items: baseline; gap: 8px; padding: 8px 0; border-top: 1px solid var(--zen-color-border); }
 .dt-member-name { font-weight: 500; }
 .dt-role { margin-left: auto; font-size: 0.75rem; text-transform: capitalize; color: var(--zen-color-muted-fg); }
+.dt-member-remove { font-size: 0.75rem; }
 .dt-footer { display: flex; flex-direction: column; gap: 2px; width: 100%; }
 .dt-ws-switch {
   all: unset;

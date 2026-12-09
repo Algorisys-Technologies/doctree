@@ -1,6 +1,13 @@
 import { For, Show, createResource, createSignal } from "solid-js";
 import {
   Alert,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   AlertDescription,
   Button,
   Dialog,
@@ -19,9 +26,17 @@ const ROLE_NAMES: Record<string, string> = { owner: "Owner", admin: "Admin", mem
 /**
  * Workspace members and invitations. Owners and admins invite anyone by
  * email; the owner makes members admins (they manage people, groups and
- * permissions too).
+ * permissions too). Owners remove anyone, admins remove members and guests,
+ * and anyone but the owner can leave.
  */
-export function ShareDialog(props: { session: Session; workspaceId: string; open: boolean; onOpenChange(open: boolean): void }) {
+export function ShareDialog(props: {
+  session: Session;
+  workspaceId: string;
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  /** We left the workspace. */
+  onLeft(): void;
+}) {
   const [members, { refetch }] = createResource(
     () => (props.open ? props.workspaceId : null),
     (id) => props.session.members(id),
@@ -37,6 +52,32 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
   const myRole = () => props.session.workspaces.find((w) => w.id === props.workspaceId)?.role;
   const isOwner = () => myRole() === "owner";
   const isAdmin = () => isAdminRole(myRole());
+  const me = () => props.session.user.id;
+  const mayRemove = (m: Member) =>
+    m.role !== "owner" && (m.user_id === me() || isOwner() || (isAdmin() && (m.role === "member" || m.role === "guest")));
+  const [removing, setRemoving] = createSignal<Member | null>(null);
+  const [removeBusy, setRemoveBusy] = createSignal(false);
+  const remove = async () => {
+    const m = removing();
+    if (!m) return;
+    setRemoveBusy(true);
+    setError("");
+    try {
+      await props.session.removeMember(props.workspaceId, m.user_id);
+      setRemoving(null);
+      if (m.user_id === me()) {
+        props.onOpenChange(false);
+        props.onLeft();
+        return;
+      }
+      await refetch();
+    } catch (err) {
+      setRemoving(null);
+      setError(err instanceof ApiError ? err.message : "Could not reach the server.");
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
   const changeRole = async (m: Member, role: "admin" | "member") => {
     setError("");
     try {
@@ -111,6 +152,11 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
                     <option value="admin">Admin</option>
                   </NativeSelect>
                 </Show>
+                <Show when={mayRemove(m)}>
+                  <button type="button" class="dt-link dt-member-remove" onClick={() => setRemoving(m)}>
+                    {m.user_id === me() ? "Leave" : "Remove"}
+                  </button>
+                </Show>
               </li>
             )}
           </For>
@@ -141,6 +187,29 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
           </ul>
         </Show>
       </DialogContent>
+      <AlertDialog open={removing() !== null} onOpenChange={(open) => !open && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {removing()?.user_id === me() ? "Leave this workspace?" : `Remove ${removing()?.name || removing()?.email}?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {removing()?.user_id === me()
+                ? "You will no longer open its pages. To come back, someone has to invite you again. Your private pages here are kept for then."
+                : "They will no longer open its pages, and they are taken out of its groups and restricted pages. Their pages and comments stay. You can invite them again later."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            {/* Kobalte names its close button "Dismiss" unless told otherwise. */}
+            <AlertDialogCancel as={Button} variant="ghost" aria-label="Cancel">
+              Cancel
+            </AlertDialogCancel>
+            <Button color="error" loading={removeBusy()} onClick={() => void remove()}>
+              {removing()?.user_id === me() ? "Leave" : "Remove"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   );
 }

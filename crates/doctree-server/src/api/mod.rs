@@ -197,6 +197,87 @@ pub async fn set_role(
 }
 
 #[utoipa::path(
+    delete,
+    path = "/api/v1/workspaces/{workspace}/members/{user}",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path), ("user" = Uuid, Path)),
+    responses(
+        (status = 204, description = "Removed (or left)"),
+        (status = 400, body = ErrorBody, description = "The owner, or a bot (delete its token instead)"),
+        (status = 403, body = ErrorBody, description = "Admins remove members and guests; the owner removes anyone"),
+        (status = 404, body = ErrorBody, description = "Not in the workspace")
+    ),
+    security(("token" = []))
+)]
+/// Take someone out of the workspace, or leave it (your own id). Their groups,
+/// restricted pages' entries, shared pages, personal API tokens, reminders and
+/// inbox go with it; their private pages stay, for if they are invited again.
+/// Their open connections close.
+pub async fn remove_member(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, user)): Path<(Uuid, Uuid)>,
+) -> ApiResult<axum::http::StatusCode> {
+    use crate::error::ApiError;
+    caller.check_write(&state, workspace).await?;
+    let mine = crate::workspaces::require_role(&state, workspace, caller.user).await?;
+    let db = state.db()?;
+    let target = doctree_db::members(db, workspace)
+        .await?
+        .into_iter()
+        .find(|m| m.user_id == user)
+        .ok_or_else(|| {
+            ApiError::not_found("not_a_member", "This person is not in the workspace.")
+        })?;
+    let leaving = user == caller.user;
+    if target.role == "owner" {
+        return Err(ApiError::bad_request(
+            "owner",
+            "The owner cannot leave or be removed.",
+        ));
+    }
+    if target.bot {
+        return Err(ApiError::bad_request(
+            "bot",
+            "A bot goes with its API token: delete the token instead.",
+        ));
+    }
+    let allowed = leaving
+        || mine == "owner"
+        || (mine == "admin" && matches!(target.role.as_str(), "member" | "guest"));
+    if !allowed {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "cannot_remove",
+            "Admins remove members and guests; only the owner removes admins.",
+        ));
+    }
+    let mut tx = db.begin().await?;
+    let removed = doctree_db::remove_member(&mut tx, workspace, user).await?;
+    tx.commit().await?;
+    if removed.is_none() {
+        return Err(ApiError::not_found(
+            "not_a_member",
+            "This person is not in the workspace.",
+        ));
+    }
+    crate::access::changed(&state, workspace);
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(caller.user),
+        if leaving {
+            "member.left"
+        } else {
+            "member.removed"
+        },
+        serde_json::json!({"user": user, "email": target.email, "role": target.role}),
+    )
+    .await;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
     get,
     path = "/api/v1/workspaces/{workspace}/members",
     tag = "workspace",
@@ -379,6 +460,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         set_preferences,
         members,
         set_role,
+        remove_member,
         groups::list,
         groups::create,
         groups::rename,
@@ -452,7 +534,10 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
         .route("/me/preferences", get(preferences).patch(set_preferences))
         .route(&format!("{ws}/members"), get(members))
-        .route(&format!("{ws}/members/{{user}}"), patch(set_role))
+        .route(
+            &format!("{ws}/members/{{user}}"),
+            patch(set_role).delete(remove_member),
+        )
         .route(
             &format!("{ws}/groups"),
             get(groups::list).post(groups::create),

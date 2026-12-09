@@ -300,6 +300,13 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() { break; }
             }
             _ = recheck.tick(), if conn.guest.as_ref().is_some_and(|g| g.stale) || conn.scopes_stale => {
+                // Taken out of the workspace (or left it): this connection ends.
+                if let Ok(db) = state.db()
+                    && matches!(doctree_db::member_role(db, workspace, user).await, Ok(None))
+                {
+                    close(socket, 4403, "forbidden").await;
+                    break;
+                }
                 let replies = if conn.guest.is_some() {
                     conn.recheck_guest().await
                 } else {

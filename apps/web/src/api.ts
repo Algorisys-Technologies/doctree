@@ -570,6 +570,11 @@ export class Session {
   }
 
   /** Make a member an admin, or an admin a member again (the owner only). */
+  /** Take someone out of the workspace; with our own id, leave it. */
+  removeMember(workspaceId: string, userId: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, { method: "DELETE" });
+  }
+
   setRole(workspaceId: string, userId: string, role: "admin" | "member") {
     return this.authed<Member>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, {
       method: "PATCH",

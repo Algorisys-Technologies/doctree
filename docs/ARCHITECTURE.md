@@ -872,6 +872,16 @@ do what owners do, except changing roles, which only the owner does.
 Groups (`user_group`, `group_member`) are sets of members; owners and admins
 manage them (`api/groups.rs`).
 
+Removing someone (`DELETE /api/v1/workspaces/{id}/members/{user}`, or
+leaving with your own id) deletes their membership with their groups,
+restricted pages' entries, page grants, personal API tokens, reminders and
+inbox, in one transaction (`doctree_db::remove_member`). Their pages,
+comments and private pages stay. The owner cannot leave, and bots go with
+their token. Their connections close with 4403: each one checks its
+membership when the access-changed frame arrives. The app then shows that
+they are no longer in the workspace instead of its pages, which stay on the
+device.
+
 A restricted page (`page_scope`) limits a page and its subtree. Its subtree
 moves out of the folder doc it was in, into a folder doc of its own (a new
 id each time), so people who may not open it never get its pages' names.

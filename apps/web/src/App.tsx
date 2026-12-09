@@ -158,6 +158,35 @@ export function App() {
             </Button>
           </div>
         </Match>
+        <Match when={ws()?.status() === "forbidden" && ws()} keyed>
+          {(w) => (
+            // Taken out of the workspace (or left it on another device): its
+            // pages stay stored on this device, but are not shown any more.
+            <div class="dt-empty dt-no-access">
+              <h2>You are no longer in {w.name}</h2>
+              <p>Someone took you out of this workspace, or you left it. To come back, ask its owner or an admin to invite you again.</p>
+              <div class="dt-no-access-actions">
+                <Button
+                  onClick={async () => {
+                    const session = w.session;
+                    if (!session) return;
+                    await session.refreshMe().catch(() => {});
+                    const next = session.workspaces.find((o) => o.id !== w.id);
+                    if (next) {
+                      session.select(next.id);
+                      switchTo({ kind: "cloud", session });
+                    } else void signOut(session);
+                  }}
+                >
+                  Open another workspace
+                </Button>
+                <Button variant="outline" onClick={() => w.session && void signOut(w.session)}>
+                  Sign out
+                </Button>
+              </div>
+            </div>
+          )}
+        </Match>
         <Match when={ws()} keyed>
           {(w) => {
             current = w;

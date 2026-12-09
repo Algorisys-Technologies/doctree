@@ -232,6 +232,21 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [aiSettings, setAiSettings] = createSignal(false);
   const isAdmin = () => isAdminRole(props.ws.role);
   const [profile, setProfile] = createSignal(false);
+  // We left this workspace: open another one, or sign out if there is none.
+  const leftWorkspace = async () => {
+    const session = props.ws.session;
+    if (!session) return;
+    const name = props.ws.name;
+    await session.refreshMe().catch(() => {});
+    const next = session.workspaces.find((w) => w.id !== props.ws.id);
+    if (next) {
+      toast.success(`You left ${name}.`);
+      props.onSwitch(next.id);
+    } else {
+      toast.success(`You left ${name}. You are not in any other workspace.`);
+      props.onSignOut();
+    }
+  };
   // The space a template is being picked for.
   const [templateFor, setTemplateFor] = createSignal<string | null>(null);
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -545,7 +560,13 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                   Sign out
                 </button>
               </div>
-              <ShareDialog session={props.ws.session} workspaceId={props.ws.id} open={sharing()} onOpenChange={setSharing} />
+              <ShareDialog
+                session={props.ws.session}
+                workspaceId={props.ws.id}
+                open={sharing()}
+                onOpenChange={setSharing}
+                onLeft={() => void leftWorkspace()}
+              />
               <ProfileDialog
                 session={props.ws.session}
                 open={profile()}
