@@ -44,7 +44,7 @@ pub async fn record(
 }
 
 /// Every action the log has, for filters and for clients to name.
-pub const ACTIONS: [&str; 20] = [
+pub const ACTIONS: [&str; 21] = [
     "workspace.created",
     "workspace.restored",
     "workspace.backed_up",
@@ -52,6 +52,7 @@ pub const ACTIONS: [&str; 20] = [
     "member.invited",
     "member.invite_revoked",
     "member.joined",
+    "member.role_changed",
     "guest.invited",
     "guest.removed",
     "page.published",
@@ -119,7 +120,9 @@ pub async fn list(
     Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<AuditPage>> {
     caller.check(&state, workspace).await?;
-    if crate::workspaces::require_role(&state, workspace, caller.user).await? != "owner" {
+    if !crate::workspaces::is_admin(
+        &crate::workspaces::require_role(&state, workspace, caller.user).await?,
+    ) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "owners_only",

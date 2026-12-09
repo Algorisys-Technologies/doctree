@@ -35,7 +35,7 @@ import { ShareDialog } from "./ShareDialog";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { AuditDialog } from "./AuditDialog";
 import { WebhooksDialog } from "./WebhooksDialog";
-import type { Restored, Session } from "./api";
+import { isAdminRole, type Restored, type Session } from "./api";
 import { RestoredDialog } from "./RestoredDialog";
 import { type Appearance, appearance, appearances, isAppearance, onAppearance, setAppearance } from "./theme";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
@@ -150,7 +150,7 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
             )}
           </For>
           <DropdownMenuSeparator />
-          <Show when={props.ws.role === "owner"}>
+          <Show when={isAdminRole(props.ws.role)}>
             <DropdownMenuItem onSelect={() => setAuditOpen(true)}>
               <Icon name="clock" size={14} /> Audit log
             </DropdownMenuItem>
@@ -224,7 +224,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [sharing, setSharing] = createSignal(false);
   const [tokens, setTokens] = createSignal(false);
   const [aiSettings, setAiSettings] = createSignal(false);
-  const isOwner = () => props.ws.role === "owner";
+  const isAdmin = () => isAdminRole(props.ws.role);
   const [profile, setProfile] = createSignal(false);
   // The space a template is being picked for.
   const [templateFor, setTemplateFor] = createSignal<string | null>(null);
@@ -501,7 +501,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 </button>
                 <ApiTokensDialog session={props.ws.session} workspaceId={props.ws.id} open={tokens()} onOpenChange={setTokens} />
               </Show>
-              <Show when={isOwner()}>
+              <Show when={isAdmin()}>
                 <button type="button" class="dt-footer-btn" onClick={() => setAiSettings(true)}>
                   <Icon name="star" size={16} /> AI settings
                 </button>

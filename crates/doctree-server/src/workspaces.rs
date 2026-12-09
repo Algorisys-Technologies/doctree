@@ -112,8 +112,13 @@ const INVITE_TTL: Duration = Duration::days(7);
 /// Invitations one person may send per day.
 const INVITES_PER_DAY: usize = 100;
 
-fn require_owner(role: &str) -> ApiResult<()> {
-    if role == "owner" {
+/// Owners and admins manage the workspace.
+pub fn is_admin(role: &str) -> bool {
+    matches!(role, "owner" | "admin")
+}
+
+fn require_admin(role: &str) -> ApiResult<()> {
+    if is_admin(role) {
         Ok(())
     } else {
         Err(ApiError::forbidden())
@@ -125,7 +130,7 @@ pub struct Invite {
     email: String,
 }
 
-/// Owners invite anyone by email. The link signs the invitee in (creating
+/// Owners and admins invite anyone by email. The link signs the invitee in (creating
 /// their account if needed) and makes them a member.
 pub async fn invite(
     State(state): State<AppState>,
@@ -133,7 +138,7 @@ pub async fn invite(
     Path(workspace): Path<Uuid>,
     Json(body): Json<Invite>,
 ) -> ApiResult<StatusCode> {
-    require_owner(&require_role(&state, workspace, user).await?)?;
+    require_admin(&require_role(&state, workspace, user).await?)?;
     let db = state.db()?;
     let email = normalize_email(&body.email)?;
     // Guests can be invited: the invitation makes them members.
@@ -237,7 +242,7 @@ pub async fn revoke_invite(
     Path(workspace): Path<Uuid>,
     Query(q): Query<RevokeInvite>,
 ) -> ApiResult<StatusCode> {
-    require_owner(&require_role(&state, workspace, user).await?)?;
+    require_admin(&require_role(&state, workspace, user).await?)?;
     doctree_db::revoke_invites(state.db()?, workspace, q.email.trim()).await?;
     crate::audit::record(
         &state,

@@ -12,7 +12,7 @@ import {
   Label,
   NativeSelect,
 } from "@algorisys/zen-ui-solid";
-import { ApiError, type Session } from "./api";
+import { ApiError, isAdminRole, type Session } from "./api";
 
 /**
  * API tokens let other apps read and write this workspace through the API
@@ -25,7 +25,7 @@ export function ApiTokensDialog(props: { session: Session; workspaceId: string; 
     () => (props.open ? props.workspaceId : null),
     (id) => props.session.apiTokens(id),
   );
-  const isOwner = () => props.session.workspaces.find((w) => w.id === props.workspaceId)?.role === "owner";
+  const isOwner = () => isAdminRole(props.session.workspaces.find((w) => w.id === props.workspaceId)?.role);
   const [name, setName] = createSignal("");
   const [kind, setKind] = createSignal<"personal" | "bot">("personal");
   const [access, setAccess] = createSignal<"read" | "write">("write");

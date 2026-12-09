@@ -27,7 +27,7 @@ export interface Workspace {
   /** "local" for the device-only workspace. */
   status: Accessor<SyncStatus | "local">;
   /** Guests see only pages shared with them and cannot change the page tree. */
-  role: "owner" | "member" | "guest" | "local";
+  role: "owner" | "admin" | "member" | "guest" | "local";
   /** Whether we may edit this page's content (reactive). */
   canEdit(pageId: string): boolean;
   session?: Session;

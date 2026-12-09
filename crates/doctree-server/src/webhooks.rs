@@ -400,7 +400,9 @@ async fn require_owner(
     } else {
         caller.check(state, workspace).await?;
     }
-    if crate::workspaces::require_role(state, workspace, caller.user).await? != "owner" {
+    if !crate::workspaces::is_admin(
+        &crate::workspaces::require_role(state, workspace, caller.user).await?,
+    ) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "owners_only",

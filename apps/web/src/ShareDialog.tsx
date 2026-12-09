@@ -10,10 +10,17 @@ import {
   DialogTitle,
   Input,
   Label,
+  NativeSelect,
 } from "@algorisys/zen-ui-solid";
-import { ApiError, type Session } from "./api";
+import { ApiError, isAdminRole, type Member, type Session } from "./api";
 
-/** Workspace members and invitations. Owners invite anyone by email. */
+const ROLE_NAMES: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member", guest: "Guest" };
+
+/**
+ * Workspace members and invitations. Owners and admins invite anyone by
+ * email; the owner makes members admins (they manage people, groups and
+ * permissions too).
+ */
 export function ShareDialog(props: { session: Session; workspaceId: string; open: boolean; onOpenChange(open: boolean): void }) {
   const [members, { refetch }] = createResource(
     () => (props.open ? props.workspaceId : null),
@@ -27,7 +34,18 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
   const [sent, setSent] = createSignal("");
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const isOwner = () => props.session.workspaces.find((w) => w.id === props.workspaceId)?.role === "owner";
+  const myRole = () => props.session.workspaces.find((w) => w.id === props.workspaceId)?.role;
+  const isOwner = () => myRole() === "owner";
+  const isAdmin = () => isAdminRole(myRole());
+  const changeRole = async (m: Member, role: "admin" | "member") => {
+    setError("");
+    try {
+      await props.session.setRole(props.workspaceId, m.user_id, role);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not reach the server.");
+    }
+    await refetch();
+  };
 
   const add = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -52,7 +70,7 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
           <DialogTitle>Share this workspace</DialogTitle>
           <DialogDescription>Members see every page and edit together in real time. Invite anyone by email.</DialogDescription>
         </DialogHeader>
-        <Show when={isOwner()}>
+        <Show when={isAdmin()}>
           <form class="dt-share-form" onSubmit={add}>
             <div class="dt-field dt-grow">
               <Label for="dt-share-email">Email address</Label>
@@ -79,7 +97,20 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
               <li>
                 <span class="dt-member-name">{m.name || m.email}</span>
                 <span class="dt-muted">{m.email}</span>
-                <span class="dt-role">{m.role}</span>
+                <Show
+                  when={isOwner() && (m.role === "member" || m.role === "admin")}
+                  fallback={<span class="dt-role">{ROLE_NAMES[m.role] ?? m.role}</span>}
+                >
+                  <NativeSelect
+                    class="dt-role"
+                    aria-label={`Role of ${m.name || m.email}`}
+                    value={m.role}
+                    onChange={(e) => void changeRole(m, e.currentTarget.value as "admin" | "member")}
+                  >
+                    <option value="member">Member</option>
+                    <option value="admin">Admin</option>
+                  </NativeSelect>
+                </Show>
               </li>
             )}
           </For>
@@ -92,7 +123,7 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
                 <li>
                   <span class="dt-member-name">{inv.email}</span>
                   <span class="dt-muted">until {new Date(inv.expires_at).toLocaleDateString()}</span>
-                  <Show when={isOwner()}>
+                  <Show when={isAdmin()}>
                     <button
                       type="button"
                       class="dt-link dt-role"

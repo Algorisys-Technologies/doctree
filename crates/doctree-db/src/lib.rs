@@ -572,8 +572,32 @@ pub async fn members(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Member>
     .await
 }
 
+/// Make a member an admin or a member again. Owners, guests and bots are left
+/// alone. Returns the role before, when changed.
+pub async fn set_member_role(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+    role: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "UPDATE workspace_member m SET role = $3::member_role
+         FROM workspace_member before, app_user u
+         WHERE m.workspace_id = $1 AND m.user_id = $2
+           AND before.workspace_id = m.workspace_id AND before.user_id = m.user_id
+           AND u.id = m.user_id AND NOT u.bot
+           AND m.role IN ('member', 'admin') AND $3 IN ('member', 'admin')
+         RETURNING before.role::text",
+    )
+    .bind(workspace)
+    .bind(user)
+    .bind(role)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Add (or change the role of) a member. `role` is "member" or "guest".
-/// An owner keeps their role.
+/// Owners and admins keep their role.
 pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(
     db: E,
     workspace: Uuid,
@@ -583,7 +607,7 @@ pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(
     sqlx::query(
         "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, $3::member_role)
          ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role
-         WHERE workspace_member.role <> 'owner'",
+         WHERE workspace_member.role NOT IN ('owner', 'admin')",
     )
     .bind(workspace)
     .bind(user)

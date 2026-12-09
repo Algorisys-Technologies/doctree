@@ -160,7 +160,7 @@ pub struct ServerAi {
 }
 
 async fn settings(state: &AppState, workspace: Uuid, role: &str) -> ApiResult<Settings> {
-    let owner = role == "owner";
+    let owner = crate::workspaces::is_admin(role);
     let own = if state.ai_setup.byok {
         doctree_db::workspace_ai(state.db()?, workspace).await?
     } else {
@@ -224,7 +224,7 @@ pub struct Change {
 
 async fn require_manager(state: &AppState, workspace: Uuid, user: Uuid) -> ApiResult<()> {
     let role = crate::workspaces::require_role(state, workspace, user).await?;
-    if role != "owner" {
+    if !crate::workspaces::is_admin(&role) {
         return Err(ApiError::forbidden());
     }
     if !state.ai_setup.byok {

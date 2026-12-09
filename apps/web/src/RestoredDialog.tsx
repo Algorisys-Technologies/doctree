@@ -20,7 +20,7 @@ import { restoredSummary } from "./backup";
  * agree by accepting), guests by sharing pages with them again.
  */
 export function RestoredDialog(props: { session: Session; restored: Restored | null; onClose(): void }) {
-  const members = () => props.restored?.former_members.filter((p) => p.role === "member") ?? [];
+  const members = () => props.restored?.former_members.filter((p) => p.role !== "guest") ?? [];
   const guests = () => props.restored?.former_members.filter((p) => p.role === "guest") ?? [];
   const [skip, setSkip] = createSignal<string[]>([]);
   const [busy, setBusy] = createSignal(false);

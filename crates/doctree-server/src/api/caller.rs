@@ -95,7 +95,7 @@ impl Caller {
             .await?
             .as_deref()
         {
-            Some("owner" | "member") => Ok(()),
+            Some("owner" | "admin" | "member") => Ok(()),
             _ => Err(ApiError::forbidden()),
         }
     }

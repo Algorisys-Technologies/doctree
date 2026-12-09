@@ -88,7 +88,10 @@ web, the desktop and mobile.
 - Reminders: about a page at a time you pick, or about a row a while before
   one of its dates. A row's reminder follows its date when the date moves.
   Reminders arrive in the inbox and by email.
-- Workspaces with members, and email invitations.
+- Workspaces with members, and email invitations. The owner can make members
+  admins, who manage the workspace with them: invitations, the audit log,
+  backups, webhooks, bots and AI settings
+  (`PATCH /api/v1/workspaces/{id}/members/{user}`).
 - Share one page with a guest, without giving them the whole workspace.
 - Private pages that only their owner can open.
 - Publish a page to the web with a public link.

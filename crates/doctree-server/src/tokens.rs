@@ -91,7 +91,9 @@ pub async fn create(
     let mut tx = db.begin().await?;
     let acts_as = match body.kind.as_str() {
         "personal" => user,
-        "bot" if role == "owner" => doctree_db::create_bot(&mut tx, workspace, &name).await?,
+        "bot" if crate::workspaces::is_admin(&role) => {
+            doctree_db::create_bot(&mut tx, workspace, &name).await?
+        }
         "bot" => {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
@@ -145,7 +147,7 @@ pub async fn delete(
         .await?
         .ok_or_else(|| ApiError::not_found("no_token", "There is no such token."))?;
     let allowed = if t.kind == "bot" {
-        role == "owner"
+        crate::workspaces::is_admin(&role)
     } else {
         t.user_id == user
     };

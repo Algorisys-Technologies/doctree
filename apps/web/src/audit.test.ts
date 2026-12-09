@@ -31,6 +31,10 @@ describe("audit events", () => {
       "imported 2 pages, 1 database and 4 rows from Notion",
     );
     expect(describeAudit(event("member.joined", { as: "member" }))).toBe("joined the workspace");
+    expect(describeAudit(event("member.role_changed", { email: "a@b.c", to: "admin" }))).toBe("made a@b.c an admin");
+    expect(describeAudit(event("member.role_changed", { email: "a@b.c", to: "member" }))).toBe(
+      "made a@b.c a member (no longer an admin)",
+    );
     expect(describeAudit(event("something.new", {}))).toBe("something.new");
   });
 });

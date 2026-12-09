@@ -4656,3 +4656,143 @@ async fn synced_blocks_made_on_a_private_page_are_private() {
     assert!(!opens(mine).await);
     assert!(opens(ours).await);
 }
+
+#[tokio::test]
+async fn admins_manage_the_workspace_and_only_the_owner_makes_them() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let owner_id = owner["user"]["id"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let member_id = member["user"]["id"].as_str().unwrap();
+    let other = join(&server, workspace, token, None).await;
+    let other_id = other["user"]["id"].as_str().unwrap();
+    let audit = format!("/api/v1/workspaces/{workspace}/audit");
+    let role_of = |id: &str| format!("/api/v1/workspaces/{workspace}/members/{id}");
+
+    // A member manages nothing, and does not make themselves an admin.
+    assert_eq!(
+        server
+            .call("GET", &audit, Some(member_token), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        server
+            .call(
+                "PATCH",
+                &role_of(member_id),
+                Some(member_token),
+                json!({"role": "admin"})
+            )
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // The owner makes them an admin; then they see the audit log, invite and back up.
+    let (status, changed) = server
+        .call(
+            "PATCH",
+            &role_of(member_id),
+            Some(token),
+            json!({"role": "admin"}),
+        )
+        .await;
+    assert_eq!(
+        (status, changed["role"].as_str()),
+        (StatusCode::OK, Some("admin")),
+        "{changed}"
+    );
+    let (status, log) = server
+        .call("GET", &audit, Some(member_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    assert_eq!(log["events"][0]["action"], "member.role_changed");
+    assert_eq!(log["events"][0]["detail"]["to"], "admin");
+    let invited = join(&server, workspace, member_token, None).await;
+    assert!(invited["access_token"].is_string());
+    let backup = format!("/api/v1/workspaces/{workspace}/backup");
+    assert_eq!(
+        server.raw("GET", &backup, member_token, vec![]).await.0,
+        StatusCode::OK
+    );
+
+    // An admin does not make admins; the owner stays the owner; roles are admin or member.
+    assert_eq!(
+        server
+            .call(
+                "PATCH",
+                &role_of(other_id),
+                Some(member_token),
+                json!({"role": "admin"})
+            )
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for (id, role) in [
+        (owner_id, "member"),
+        (other_id, "owner"),
+        (other_id, "guest"),
+    ] {
+        assert_eq!(
+            server
+                .call("PATCH", &role_of(id), Some(token), json!({"role": role}))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{id} {role}"
+        );
+    }
+
+    // A new invitation does not take an admin's role away.
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(token),
+            json!({"email": member["user"]["email"]}),
+        )
+        .await;
+    assert!(status.is_client_error() || status.is_success());
+    let roles = |s: &Server| {
+        let db = s.db.clone();
+        let id = Uuid::parse_str(member_id).unwrap();
+        let ws = Uuid::parse_str(workspace).unwrap();
+        async move {
+            doctree_db::sqlx::query_scalar::<_, String>(
+                "SELECT role::text FROM workspace_member WHERE user_id = $1 AND workspace_id = $2",
+            )
+            .bind(id)
+            .bind(ws)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(roles(&server).await, "admin");
+
+    // Made a member again, they manage nothing.
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &role_of(member_id),
+            Some(token),
+            json!({"role": "member"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        server
+            .call("GET", &audit, Some(member_token), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+}

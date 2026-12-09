@@ -123,6 +123,7 @@ fn former_members(records: &serde_json::Value, restorer_email: &str) -> Vec<Form
                 name: p["name"].as_str().unwrap_or("").to_owned(),
                 role: match m["role"].as_str() {
                     Some("guest") => "guest".into(),
+                    Some("admin") => "admin".into(),
                     _ => "member".into(),
                 },
             })
@@ -173,7 +174,9 @@ pub async fn backup(
     Path(workspace): Path<Uuid>,
 ) -> ApiResult<Response> {
     caller.check(&state, workspace).await?;
-    if crate::workspaces::require_role(&state, workspace, caller.user).await? != "owner" {
+    if !crate::workspaces::is_admin(
+        &crate::workspaces::require_role(&state, workspace, caller.user).await?,
+    ) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "owners_only",

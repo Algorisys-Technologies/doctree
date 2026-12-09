@@ -127,9 +127,71 @@ pub struct Member {
     pub user_id: Uuid,
     pub name: String,
     pub email: String,
-    /// owner, member or guest.
+    /// owner, admin, member or guest.
     pub role: String,
     pub bot: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RoleChange {
+    /// `admin` or `member`.
+    pub role: String,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/workspaces/{workspace}/members/{user}",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path), ("user" = Uuid, Path)),
+    request_body = RoleChange,
+    responses(
+        (status = 200, body = Member),
+        (status = 400, body = ErrorBody, description = "Not admin or member, or the person is the owner, a guest or a bot"),
+        (status = 403, body = ErrorBody, description = "Only the owner changes roles")
+    ),
+    security(("token" = []))
+)]
+/// Make a member an admin, or an admin a member again. Owner only.
+pub async fn set_role(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, user)): Path<(Uuid, Uuid)>,
+    Json(body): Json<RoleChange>,
+) -> ApiResult<Json<Member>> {
+    use crate::error::ApiError;
+    caller.check_write(&state, workspace).await?;
+    if crate::workspaces::require_role(&state, workspace, caller.user).await? != "owner" {
+        return Err(ApiError::forbidden());
+    }
+    let db = state.db()?;
+    let Some(before) = doctree_db::set_member_role(db, workspace, user, &body.role).await? else {
+        return Err(ApiError::bad_request(
+            "bad_role",
+            "Only members and admins change roles, to \"admin\" or \"member\".",
+        ));
+    };
+    let m = doctree_db::members(db, workspace)
+        .await?
+        .into_iter()
+        .find(|m| m.user_id == user)
+        .ok_or_else(ApiError::forbidden)?;
+    if before != body.role {
+        crate::audit::record(
+            &state,
+            workspace,
+            Some(caller.user),
+            "member.role_changed",
+            serde_json::json!({"user": user, "email": m.email, "from": before, "to": body.role}),
+        )
+        .await;
+    }
+    Ok(Json(Member {
+        user_id: m.user_id,
+        name: m.name,
+        email: m.email,
+        role: m.role,
+        bot: m.bot,
+    }))
 }
 
 #[utoipa::path(
@@ -314,6 +376,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         preferences,
         set_preferences,
         members,
+        set_role,
         search,
         link_preview,
         crate::backup::backup,
@@ -376,6 +439,7 @@ pub fn routes() -> Router<AppState> {
         .route("/me", get(me))
         .route("/me/preferences", get(preferences).patch(set_preferences))
         .route(&format!("{ws}/members"), get(members))
+        .route(&format!("{ws}/members/{{user}}"), patch(set_role))
         .route(&format!("{ws}/search"), get(search))
         .route(&format!("{ws}/link-preview"), get(link_preview))
         .route(&format!("{ws}/backup"), get(crate::backup::backup))

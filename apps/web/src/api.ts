@@ -14,7 +14,7 @@ export interface WorkspaceInfo {
   id: string;
   name: string;
   icon: string;
-  role: "owner" | "member" | "guest";
+  role: "owner" | "admin" | "member" | "guest";
 }
 
 export interface PendingInvite {
@@ -45,6 +45,9 @@ export interface ApiToken {
   last_used_at: string | null;
 }
 
+/** Owners and admins manage the workspace: people, groups, permissions, backups. */
+export const isAdminRole = (role: string | undefined) => role === "owner" || role === "admin";
+
 /** A workspace made again from a backup. */
 export interface Restored {
   workspace_id: string;
@@ -56,7 +59,7 @@ export interface Restored {
   /** Comments, saved versions, published pages and reminders brought back (servers before this have none). */
   records?: { comments: number; versions: number; published: number; published_left_out: number; reminders: number };
   /** The other people of the workspace when it was backed up: nobody is made a member by a restore. */
-  former_members: Array<{ email: string; name: string; role: "member" | "guest" }>;
+  former_members: Array<{ email: string; name: string; role: "admin" | "member" | "guest" }>;
 }
 
 /** What a bookmark shows of a web page. */
@@ -526,6 +529,14 @@ export class Session {
 
   members(workspaceId: string) {
     return this.authed<Member[]>(`/api/workspaces/${workspaceId}/members`);
+  }
+
+  /** Make a member an admin, or an admin a member again (the owner only). */
+  setRole(workspaceId: string, userId: string, role: "admin" | "member") {
+    return this.authed<Member>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    });
   }
 
   invites(workspaceId: string) {
