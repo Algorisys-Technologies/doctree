@@ -19,9 +19,10 @@ use yrs::Transact;
 
 use super::caller::Caller;
 use super::pages::Folders;
-use super::store::{Store, new_doc, now_ms};
+use super::store::{Place, Store, new_doc, now_ms};
 use super::{ErrorBody, rfc3339};
 use crate::AppState;
+use crate::access::AccessLevel;
 use crate::error::{ApiError, ApiResult};
 
 /// Most rows made or read in one request.
@@ -192,11 +193,13 @@ fn database_view(id: Uuid, name: &str, db: &DatabaseSchema) -> Database {
     }
 }
 
-/// A database the caller may read: its page name and schema.
+/// A database the caller may read: its page name and schema, where it lives
+/// (its new rows go there too), and what the caller may do.
 pub(super) struct Opened {
     pub(super) name: String,
     pub(super) schema: Arc<DatabaseSchema>,
-    pub(super) owner: Option<Uuid>,
+    pub(super) place: Place,
+    pub(super) level: AccessLevel,
 }
 
 pub(super) async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
@@ -209,18 +212,20 @@ pub(super) async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
     let db = store.state.db()?;
     let version = doctree_db::collab_version(db, id)
         .await?
-        .filter(|v| {
-            v.workspace_id == store.workspace
-                && v.kind == "database"
-                && crate::private::may_open(v.owner_id, store.user)
-        })
+        .filter(|v| v.workspace_id == store.workspace && v.kind == "database")
         .ok_or_else(no_database)?;
+    let level =
+        crate::access::doc_level(store.state, version.owner_id, version.scope_id, store.user)
+            .await?
+            .ok_or_else(no_database)?;
+    let place = Place::of(version.owner_id, version.scope_id);
     let key = (version.compacted_seq, version.pending, version.last_seq);
     if let Some(schema) = schemas().get(id, key) {
         return Ok(Opened {
             name,
             schema,
-            owner: version.owner_id,
+            place,
+            level,
         });
     }
     // Read after the version: what is read is at least as new as the version it is kept under.
@@ -232,8 +237,16 @@ pub(super) async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
     Ok(Opened {
         name,
         schema,
-        owner: loaded.owner,
+        place: loaded.place,
+        level: loaded.level,
     })
+}
+
+/// A database the caller may change.
+pub(super) async fn open_to_write(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
+    let db = open(store, id).await?;
+    crate::access::require(Some(db.level), AccessLevel::Edit)?;
+    Ok(db)
 }
 
 /// Databases with at least this many rows keep their read schema: reading a
@@ -871,6 +884,7 @@ async fn write_body(
         user: caller.user,
     };
     let db = opened_row(&store, id, row).await?;
+    crate::access::require(Some(db.level), AccessLevel::Edit)?;
     let blocks = super::pages::markdown_blocks(md)?;
     let fill = |doc: &yrs::Doc| {
         let content = doc.get_or_insert_xml_fragment("content");
@@ -895,7 +909,7 @@ async fn write_body(
         // No body yet: make it, private with the database if it is.
         None => {
             store
-                .create(vec![new_doc(body, "document", fill)], db.owner)
+                .create(vec![new_doc(body, "document", fill)], db.place)
                 .await?
         }
     }
@@ -1067,7 +1081,7 @@ pub async fn create_rows(
             format!("Send 1 to {MAX_ROWS_WRITTEN} rows at once."),
         ));
     }
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let people = people(&state, workspace).await?;
     let user = caller.user.to_string();
     let now = now_ms();
@@ -1086,7 +1100,7 @@ pub async fn create_rows(
         }));
     }
     // Rows of a private database are private too.
-    store.create(docs, db.owner).await?;
+    store.create(docs, db.place).await?;
     store
         .edit(id, |doc| {
             let maps = database::database_maps(doc);
@@ -1094,7 +1108,7 @@ pub async fn create_rows(
             Ok(())
         })
         .await?;
-    let schema = open(&store, id).await?.schema;
+    let schema = open_to_write(&store, id).await?.schema;
     let rows = read_rows(&store, &ids).await?;
     let ctx = context(&store, id, &schema, &rows).await?;
     let rows = ids
@@ -1126,7 +1140,7 @@ pub async fn update_row(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     if !db.schema.rows.contains_key(&row.to_string()) {
         return Err(no_row());
     }
@@ -1148,7 +1162,7 @@ pub async fn update_row(
             .await?;
     } else {
         store
-            .create(vec![new_doc(row, "row", fill)], db.owner)
+            .create(vec![new_doc(row, "row", fill)], db.place)
             .await?;
     }
     Ok(Json(one_row(&store, id, &db.schema, row, false).await?))
@@ -1174,7 +1188,7 @@ pub async fn delete_row(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let key = row.to_string();
     if !db.schema.rows.contains_key(&key) {
         return Err(no_row());
@@ -1313,7 +1327,7 @@ pub async fn create_field(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let field = new_field(&body, Some(&db.schema))?;
     let field_id = store
         .edit(id, |doc| {
@@ -1321,7 +1335,7 @@ pub async fn create_field(
             Ok(database::add_field(&mut doc.transact_mut(), &maps, &field))
         })
         .await?;
-    let schema = open(&store, id).await?.schema;
+    let schema = open_to_write(&store, id).await?.schema;
     let f = schema
         .fields
         .get(&field_id)
@@ -1356,7 +1370,7 @@ pub async fn update_field(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let f = db.schema.fields.get(&field).ok_or_else(no_field)?;
     let name: String = body.name.trim().chars().take(200).collect();
     if name.is_empty() {
@@ -1373,7 +1387,7 @@ pub async fn update_field(
             Ok(())
         })
         .await?;
-    let schema = open(&store, id).await?.schema;
+    let schema = open_to_write(&store, id).await?.schema;
     Ok(Json(field_view(
         schema.fields.get(&field).ok_or_else(no_field)?,
     )))
@@ -1403,7 +1417,7 @@ pub async fn delete_field(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let f = db.schema.fields.get(&field).ok_or_else(no_field)?;
     if f.primary {
         return Err(ApiError::bad_request(
@@ -1469,7 +1483,7 @@ pub async fn create_view(
     if name.is_empty() {
         return Err(ApiError::bad_request("bad_view", "Give the view a name."));
     }
-    open(&store, id).await?;
+    open_to_write(&store, id).await?;
     let view_id = store
         .edit(id, |doc| {
             let maps = database::database_maps(doc);
@@ -1481,7 +1495,7 @@ pub async fn create_view(
             ))
         })
         .await?;
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let view = database_view(id, &db.name, &db.schema)
         .views
         .into_iter()
@@ -1563,7 +1577,7 @@ pub async fn update_view(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     if db.schema.view(&view).is_none() {
         return Err(no_view());
     }
@@ -1631,7 +1645,7 @@ pub async fn update_view(
             Ok(())
         })
         .await?;
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     let found = database_view(id, &db.name, &db.schema)
         .views
         .into_iter()
@@ -1704,7 +1718,7 @@ pub async fn delete_view(
         workspace,
         user: caller.user,
     };
-    let db = open(&store, id).await?;
+    let db = open_to_write(&store, id).await?;
     if db.schema.view(&view).is_none() {
         return Err(no_view());
     }

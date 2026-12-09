@@ -4965,3 +4965,440 @@ async fn groups_are_managed_by_admins_and_hold_members_only() {
         ]
     );
 }
+
+#[tokio::test]
+async fn restricted_pages_open_only_to_their_list() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let inside = join(&server, workspace, token, None).await;
+    let in_token = inside["access_token"].as_str().unwrap();
+    let in_id = inside["user"]["id"].as_str().unwrap();
+    let outside = join(&server, workspace, token, None).await;
+    let out_token = outside["access_token"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let pages = format!("{v1}/pages");
+    let ids = |tree: &Value| -> Vec<String> {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // A page with a child, in the shared tree.
+    let (_, tree) = server.call("GET", &pages, Some(token), Value::Null).await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let (status, budget) = server
+        .call(
+            "POST",
+            &pages,
+            Some(token),
+            json!({"parent_id": general, "name": "Budget", "markdown": "zanzibar numbers\n"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{budget}");
+    let budget = budget["id"].as_str().unwrap().to_owned();
+    let budget_id = Uuid::parse_str(&budget).unwrap();
+    let (_, q1) = server
+        .call(
+            "POST",
+            &pages,
+            Some(token),
+            json!({"parent_id": budget, "name": "Q1", "markdown": "first quarter\n"}),
+        )
+        .await;
+    let q1 = q1["id"].as_str().unwrap().to_owned();
+
+    // A group holding one member; the page restricted to it, to view.
+    let (status, group) = server
+        .call(
+            "POST",
+            &format!("{v1}/groups"),
+            Some(token),
+            json!({"name": "Finance", "members": [inside["user"]["email"]]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let group = group["id"].as_str().unwrap().to_owned();
+    let perms = format!("{pages}/{budget}/permissions");
+    let (status, got) = server
+        .call(
+            "PUT",
+            &perms,
+            Some(token),
+            json!({"restricted": true, "access": [{"group_id": group, "level": "view"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["restricted"], true);
+    assert_eq!(got["access"].as_array().unwrap().len(), 2, "{got}"); // the group, and the owner
+
+    // The owner and the group's member see it and its child, where it was; the other member does not.
+    let (_, tree) = server.call("GET", &pages, Some(token), Value::Null).await;
+    let at = |tree: &Value, id: &str| {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(at(&tree, &budget)["parent_id"], general.as_str());
+    assert_eq!(at(&tree, &budget)["restricted"], true);
+    assert_eq!(at(&tree, &q1)["parent_id"], budget.as_str());
+    let (_, tree) = server
+        .call("GET", &pages, Some(in_token), Value::Null)
+        .await;
+    assert_eq!(at(&tree, &q1)["access"], "view");
+    let (_, tree) = server
+        .call("GET", &pages, Some(out_token), Value::Null)
+        .await;
+    assert!(!ids(&tree).contains(&budget) && !ids(&tree).contains(&q1));
+    for page in [&budget, &q1] {
+        let (status, _) = server
+            .call(
+                "GET",
+                &format!("{pages}/{page}"),
+                Some(out_token),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (status, got) = server
+        .call(
+            "GET",
+            &format!("{pages}/{budget}"),
+            Some(in_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, got["markdown"].as_str()),
+        (StatusCode::OK, Some("zanzibar numbers\n"))
+    );
+
+    // A viewer neither edits, comments, nor changes the list.
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{pages}/{budget}/content"),
+            Some(in_token),
+            json!({"markdown": "mine\n"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("view_only")),
+        "{body}"
+    );
+    let comments = format!("/api/workspaces/{workspace}/docs/{budget}/comments");
+    let comment = json!({"anchorStart": "0a", "anchorEnd": "0c", "quote": "z", "body": "Hi"});
+    let (status, _) = server
+        .call("POST", &comments, Some(in_token), comment.clone())
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call("GET", &comments, Some(in_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = server
+        .call("GET", &comments, Some(out_token), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = server
+        .call("PUT", &perms, Some(in_token), json!({"restricted": false}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Over the socket: the outsider is refused; the viewer reads, and is told it is read-only.
+    let request = |oid: Uuid| {
+        Frame::SyncRequest(SyncRequest {
+            oid: oid.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            state_vector: vec![0],
+        })
+    };
+    let mut b = server.socket(workspace, out_token).await;
+    ready(&mut b).await;
+    send(&mut b, request(budget_id)).await;
+    let Frame::Notice(n) = next_real(&mut b).await else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(n.code, "forbidden");
+    let mut a = server.socket(workspace, in_token).await;
+    ready(&mut a).await;
+    send(&mut a, request(budget_id)).await;
+    let Frame::AccessChanged(c) = next_real(&mut a).await else {
+        panic!("expected read-only first")
+    };
+    assert_eq!((c.can_read, c.can_write), (true, false));
+    let Frame::Update(_) = next_real(&mut a).await else {
+        panic!("expected the page")
+    };
+    let Frame::SyncRequest(_) = next_real(&mut a).await else {
+        panic!("expected the server's sync request")
+    };
+    let doc = yrs::Doc::new();
+    let update = {
+        let map = doc.get_or_insert_map("x");
+        let mut txn = doc.transact_mut();
+        map.insert(&mut txn, "k", "v");
+        txn.encode_update_v1()
+    };
+    send(
+        &mut a,
+        Frame::Update(Update {
+            oid: budget_id.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            seq: 0,
+            update,
+        }),
+    )
+    .await;
+    let Frame::Notice(n) = next_real(&mut a).await else {
+        panic!("expected a refusal")
+    };
+    assert_eq!(n.code, "read_only");
+
+    // Raised to comment: the open page says it is still read-only (no change), and comments go in.
+    server
+        .call(
+            "PUT",
+            &perms,
+            Some(token),
+            json!({"restricted": true, "access": [{"group_id": group, "level": "comment"}]}),
+        )
+        .await;
+    let (status, body) = server
+        .call("POST", &comments, Some(in_token), comment.clone())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Raised to edit: the open page becomes writable, live.
+    server
+        .call(
+            "PUT",
+            &perms,
+            Some(token),
+            json!({"restricted": true, "access": [{"group_id": group, "level": "edit"}]}),
+        )
+        .await;
+    let c = loop {
+        if let Frame::AccessChanged(c) = next_real(&mut a).await {
+            break c;
+        }
+    };
+    assert_eq!((c.can_read, c.can_write), (true, true));
+
+    // Out of the group: the open page closes for them, live.
+    let (status, _) = server
+        .call(
+            "DELETE",
+            &format!("{v1}/groups/{group}/members/{in_id}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert!(status.is_success());
+    let c = loop {
+        if let Frame::AccessChanged(c) = next_real(&mut a).await {
+            break c;
+        }
+    };
+    assert_eq!(
+        (c.oid.as_slice(), c.can_read),
+        (budget_id.as_bytes().as_slice(), false)
+    );
+
+    // Search finds it for the owner only.
+    compact_and_index(&server).await;
+    let search = |t: &str| {
+        let t = t.to_owned();
+        let server = &server;
+        async move {
+            let (_, body) = server
+                .call(
+                    "GET",
+                    &format!("/api/workspaces/{workspace}/search?q=zanzibar"),
+                    Some(&t),
+                    Value::Null,
+                )
+                .await;
+            body["hits"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(search(token).await, 1);
+    assert_eq!(search(out_token).await, 0);
+
+    // Opened to everyone again: back where it was, for all.
+    let (status, got) = server
+        .call("PUT", &perms, Some(token), json!({"restricted": false}))
+        .await;
+    assert_eq!(
+        (status, got["restricted"].as_bool()),
+        (StatusCode::OK, Some(false)),
+        "{got}"
+    );
+    let (_, tree) = server
+        .call("GET", &pages, Some(out_token), Value::Null)
+        .await;
+    assert_eq!(at(&tree, &budget)["parent_id"], general.as_str());
+    assert_eq!(at(&tree, &q1)["parent_id"], budget.as_str());
+    assert_eq!(at(&tree, &q1)["access"], "edit");
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{pages}/{q1}"),
+            Some(out_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, tree) = server.call("GET", &pages, Some(token), Value::Null).await;
+    assert_eq!(ids(&tree).iter().filter(|i| **i == budget).count(), 1);
+}
+
+#[tokio::test]
+async fn restricted_pages_hold_their_rows_nest_and_show_to_admins() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, token, None).await;
+    let m_token = member["access_token"].as_str().unwrap();
+    let admin = join(&server, workspace, token, None).await;
+    let a_token = admin["access_token"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let pages = format!("{v1}/pages");
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &format!("{v1}/members/{}", admin["user"]["id"].as_str().unwrap()),
+            Some(token),
+            json!({"role": "admin"}),
+        )
+        .await;
+    assert!(status.is_success());
+    let make = |parent: Option<String>, name: &str, kind: &str| {
+        let body = json!({"parent_id": parent, "name": name, "kind": kind});
+        let pages = pages.clone();
+        let server = &server;
+        async move {
+            let (status, made) = server.call("POST", &pages, Some(token), body).await;
+            assert_eq!(status, StatusCode::CREATED, "{made}");
+            made["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let team = make(None, "Team", "document").await;
+    let tasks = make(Some(team.clone()), "Tasks", "database").await;
+    let plan = make(Some(team.clone()), "Plan", "document").await;
+    let rows = format!("{v1}/databases/{tasks}/rows");
+    let (status, before) = server
+        .call(
+            "POST",
+            &rows,
+            Some(token),
+            json!({"cells": {"Name": "Hire"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let before = before["rows"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| before["id"].as_str().unwrap())
+        .to_owned();
+
+    // Team is the owner's alone (and the admins'); Plan, under it, is the member's too.
+    let (status, got) = server
+        .call(
+            "PUT",
+            &format!("{pages}/{team}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": []}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (status, got) = server
+        .call(
+            "PUT",
+            &format!("{pages}/{plan}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": [{"email": member["user"]["email"], "level": "edit"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (_, after) = server
+        .call(
+            "POST",
+            &rows,
+            Some(token),
+            json!({"cells": {"Name": "Train"}}),
+        )
+        .await;
+    let after = after["rows"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| after["id"].as_str().unwrap())
+        .to_owned();
+
+    // The member: no database, no rows made before or after; Plan at the top of their tree.
+    let (status, _) = server.call("GET", &rows, Some(m_token), Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for row in [&before, &after] {
+        let (status, _) = server
+            .call("GET", &format!("{rows}/{row}"), Some(m_token), Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{row}");
+        let doctree_row = Uuid::parse_str(row).unwrap();
+        let scope = doctree_db::collab_head(&server.db, doctree_row)
+            .await
+            .unwrap()
+            .unwrap()
+            .scope_id;
+        assert_eq!(scope, Some(Uuid::parse_str(&team).unwrap()), "{row}");
+    }
+    let (_, tree) = server.call("GET", &pages, Some(m_token), Value::Null).await;
+    let found: Vec<&Value> = tree["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| {
+            p["id"] == team.as_str() || p["id"] == plan.as_str() || p["id"] == tasks.as_str()
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{tree}");
+    assert_eq!(
+        (found[0]["id"].as_str(), &found[0]["parent_id"]),
+        (Some(plan.as_str()), &Value::Null)
+    );
+    let (status, _) = server
+        .call(
+            "PUT",
+            &format!("{pages}/{plan}/content"),
+            Some(m_token),
+            json!({"markdown": "ours\n"}),
+        )
+        .await;
+    assert!(status.is_success(), "{status}");
+
+    // The admin sees all of it, where it is.
+    let (_, tree) = server.call("GET", &pages, Some(a_token), Value::Null).await;
+    let parent = |id: &str| {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .map(|p| p["parent_id"].clone())
+    };
+    assert_eq!(parent(&tasks), Some(json!(team)));
+    assert_eq!(parent(&plan), Some(json!(team)));
+    let (status, _) = server.call("GET", &rows, Some(a_token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+}

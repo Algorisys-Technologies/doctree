@@ -31,6 +31,7 @@ use super::ErrorBody;
 use super::caller::Caller;
 use super::databases::{cells_input, people};
 use super::pages::{Folders, ensure_private_folder};
+use super::store::Place;
 use super::store::{NewDoc, Store, now_ms};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -767,19 +768,24 @@ pub async fn import(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (parent, private) = match q.parent_id {
+    let (parent, place) = match q.parent_id {
         Some(p) => {
-            let (_, private, meta) = folders.live(p)?;
+            let (_, place, meta) = folders.live(p)?;
             if meta.kind == "database" {
                 return Err(ApiError::bad_request(
                     "bad_parent",
                     "Import under a page, not a database.",
                 ));
             }
-            (p.to_string(), private)
+            (p.to_string(), place)
         }
-        None => (folders.root_of(q.private), q.private),
+        None if q.private => {
+            let place = Place::Private(caller.user);
+            (folders.root_of(place), place)
+        }
+        None => (folders.root_of(Place::Shared), Place::Shared),
     };
+    crate::access::require(Some(folders.level(place)), crate::access::AccessLevel::Edit)?;
 
     // Read the export (off the async threads) and plan.
     let (mut export, texts) = tokio::task::spawn_blocking(move || {
@@ -971,11 +977,10 @@ pub async fn import(
     }
     result.missing_pictures = missing;
 
-    store.create(docs, private.then_some(caller.user)).await?;
-    let folder_oid = if private {
-        ensure_private_folder(&store, &folders).await?
-    } else {
-        workspace
+    store.create(docs, place).await?;
+    let folder_oid = match place {
+        Place::Private(_) => ensure_private_folder(&store, &folders).await?,
+        _ => folders.folder_oid(place),
     };
     store
         .edit(folder_oid, |doc| {

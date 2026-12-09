@@ -14,9 +14,10 @@ use yrs::{Doc, Transact};
 
 use super::caller::Caller;
 use super::databases::{FieldInput, new_field};
-use super::store::{NewDoc, Store, new_doc, now_ms};
+use super::store::{NewDoc, Place, Store, new_doc, now_ms};
 use super::{ErrorBody, rfc3339};
 use crate::AppState;
+use crate::access::AccessLevel;
 use crate::error::{ApiError, ApiResult};
 
 /// A page in the tree.
@@ -31,6 +32,10 @@ pub struct Page {
     pub icon: String,
     /// Only the caller can see it.
     pub private: bool,
+    /// In a restricted page's subtree: only the people and groups on its list see it.
+    pub restricted: bool,
+    /// What the caller may do with it.
+    pub access: AccessLevel,
     pub created_at: Option<String>,
     pub created_by: Option<String>,
     /// A document's content (in `GET /pages/{page}` only).
@@ -44,10 +49,19 @@ pub struct PageList {
     pub pages: Vec<Page>,
 }
 
-/// The two folders a member sees: the workspace's, and their own private one.
+/// A restricted page's folder doc, as the caller may see it.
+pub(super) struct ScopeFolder {
+    pub data: FolderData,
+    pub scope: doctree_db::Scope,
+    pub level: AccessLevel,
+}
+
+/// The folders a member sees: the workspace's, their own private one, and the
+/// restricted pages' they may open (each shown under its parent page).
 pub(super) struct Folders {
     pub shared: FolderData,
     pub private: Option<FolderData>,
+    pub scopes: Vec<ScopeFolder>,
     pub workspace: Uuid,
     pub private_root: Uuid,
 }
@@ -65,30 +79,49 @@ impl Folders {
             .await?
             .filter(|l| l.owner == Some(store.user))
             .map(|l| folder::read_folder(&l.doc.transact()));
+        let mut scopes = Vec::new();
+        for (scope, level) in
+            doctree_db::readable_scopes(store.state.db()?, store.workspace, store.user).await?
+        {
+            let Some(level) = AccessLevel::parse(&level) else {
+                continue;
+            };
+            if let Some(l) = store.read(scope.folder_oid).await? {
+                scopes.push(ScopeFolder {
+                    data: folder::read_folder(&l.doc.transact()),
+                    scope,
+                    level,
+                });
+            }
+        }
         Ok(Self {
             shared,
             private,
+            scopes,
             workspace: store.workspace,
             private_root,
         })
     }
 
-    /// The folder holding a page, and whether it is the private one.
-    pub fn find(&self, id: &str) -> Option<(&FolderData, bool)> {
+    /// The folder holding a page, and where it lives.
+    pub fn find(&self, id: &str) -> Option<(&FolderData, Place)> {
         if self.shared.pages.contains_key(id) {
-            return Some((&self.shared, false));
+            return Some((&self.shared, Place::Shared));
         }
-        self.private
-            .as_ref()
-            .filter(|p| p.pages.contains_key(id))
-            .map(|p| (p, true))
+        if let Some(p) = self.private.as_ref().filter(|p| p.pages.contains_key(id)) {
+            return Some((p, Place::Private(self.private_root)));
+        }
+        self.scopes
+            .iter()
+            .find(|s| s.data.pages.contains_key(id))
+            .map(|s| (&s.data, Place::Scope(s.scope.page_id)))
     }
 
-    /// A live page (not trashed) with what it is, or 404.
-    pub fn live(&self, id: Uuid) -> ApiResult<(&FolderData, bool, &folder::FolderPage)> {
+    /// A live page (not trashed) with where it lives, or 404.
+    pub fn live(&self, id: Uuid) -> ApiResult<(&FolderData, Place, &folder::FolderPage)> {
         let id = id.to_string();
         match self.find(&id) {
-            Some((f, private)) if !f.is_trashed(&id) => Ok((f, private, &f.pages[&id])),
+            Some((f, place)) if !f.is_trashed(&id) => Ok((f, place, &f.pages[&id])),
             _ => Err(no_page()),
         }
     }
@@ -97,54 +130,133 @@ impl Folders {
         self.find(id).map(|(f, _)| f.pages[id].name.as_str())
     }
 
-    pub(super) fn root_of(&self, private: bool) -> String {
-        if private {
-            self.private_root
-        } else {
-            self.workspace
-        }
-        .to_string()
+    pub(super) fn scope(&self, page: Uuid) -> Option<&ScopeFolder> {
+        self.scopes.iter().find(|s| s.scope.page_id == page)
     }
 
-    fn view(&self, folder: &FolderData, private: bool, id: &str) -> Page {
+    /// The folder doc of a place.
+    pub(super) fn folder_oid(&self, place: Place) -> Uuid {
+        match place {
+            Place::Shared => self.workspace,
+            Place::Private(_) => self.private_root,
+            Place::Scope(s) => self.scope(s).map_or(s, |f| f.scope.folder_oid),
+        }
+    }
+
+    /// The root id of a place's folder: its top pages are this one's children.
+    pub(super) fn root_of(&self, place: Place) -> String {
+        self.folder_oid(place).to_string()
+    }
+
+    /// What the caller may do with pages of a place.
+    pub(super) fn level(&self, place: Place) -> AccessLevel {
+        match place {
+            Place::Scope(s) => self.scope(s).map_or(AccessLevel::View, |f| f.level),
+            _ => AccessLevel::Edit,
+        }
+    }
+
+    /// The place a folder doc is the folder of, if the caller sees it.
+    pub(super) fn place_of_folder(&self, folder: Uuid) -> Option<Place> {
+        if folder == self.workspace {
+            return Some(Place::Shared);
+        }
+        if folder == self.private_root && self.private.is_some() {
+            return Some(Place::Private(self.private_root));
+        }
+        self.scopes
+            .iter()
+            .find(|s| s.scope.folder_oid == folder)
+            .map(|s| Place::Scope(s.scope.page_id))
+    }
+
+    /// Where a restricted page shows: under its parent page when the caller
+    /// sees that page, else at the top.
+    fn mount_of(&self, s: &ScopeFolder) -> Option<String> {
+        let parent = s.scope.parent_id?.to_string();
+        let place = self.place_of_folder(s.scope.parent_folder)?;
+        let (f, at) = self.find(&parent)?;
+        (at == place && !f.is_trashed(&parent)).then_some(parent)
+    }
+
+    fn data(&self, place: Place) -> Option<&FolderData> {
+        match place {
+            Place::Shared => Some(&self.shared),
+            Place::Private(_) => self.private.as_ref(),
+            Place::Scope(s) => self.scope(s).map(|f| &f.data),
+        }
+    }
+
+    /// A page's children in the tree: those in its folder, then restricted
+    /// pages shown under it (by position).
+    fn children(&self, place: Place, id: &str) -> Vec<(Place, String)> {
+        let mut out: Vec<(Place, String)> = self
+            .data(place)
+            .and_then(|f| f.children.get(id))
+            .map(|kids| kids.iter().map(|k| (place, k.clone())).collect())
+            .unwrap_or_default();
+        let top = id == self.root_of(Place::Shared);
+        for s in &self.scopes {
+            let mount = self.mount_of(s);
+            // Shown under its parent, or at the top when the caller does not see the parent.
+            if mount.as_deref() == Some(id) || (top && mount.is_none()) {
+                out.push((Place::Scope(s.scope.page_id), s.scope.page_id.to_string()));
+            }
+        }
+        out
+    }
+
+    fn view(&self, folder: &FolderData, place: Place, id: &str) -> Page {
         let p = &folder.pages[id];
-        let parent = folder
-            .parent
-            .get(id)
-            .filter(|p| **p != self.root_of(private))
-            .cloned();
+        let parent = match place {
+            Place::Scope(s) if s.to_string() == id => self.scope(s).and_then(|f| self.mount_of(f)),
+            _ => folder
+                .parent
+                .get(id)
+                .filter(|p| **p != self.root_of(place))
+                .cloned(),
+        };
         Page {
             id: id.to_owned(),
             parent_id: parent,
             name: p.name.clone(),
             kind: p.kind.clone(),
             icon: p.icon.clone(),
-            private,
+            private: place.is_private(),
+            restricted: place.scope().is_some(),
+            access: self.level(place),
             created_at: p.created_at.map(rfc3339),
             created_by: p.created_by.clone(),
             markdown: None,
         }
     }
 
-    fn walk(&self, folder: &FolderData, private: bool, out: &mut Vec<Page>) {
-        let mut stack: Vec<String> = folder
-            .children
-            .get(&self.root_of(private))
-            .cloned()
-            .unwrap_or_default();
-        stack.reverse();
+    /// Every live page, parents before children, in the tree's order:
+    /// the workspace's tree (restricted pages under their parents), then the
+    /// caller's private pages.
+    fn walk_all(&self, out: &mut Vec<Page>) {
         let mut seen = std::collections::HashSet::new();
-        while let Some(id) = stack.pop() {
+        let mut stack: Vec<(Place, String)> =
+            self.children(Place::Shared, &self.root_of(Place::Shared));
+        if self.private.is_some() {
+            let private = Place::Private(self.private_root);
+            stack.extend(self.children(private, &self.root_of(private)));
+        }
+        stack.reverse();
+        while let Some((place, id)) = stack.pop() {
+            let Some(folder) = self.data(place) else {
+                continue;
+            };
             if !seen.insert(id.clone())
                 || folder.trash.contains_key(&id)
                 || !folder.pages.contains_key(&id)
             {
                 continue;
             }
-            out.push(self.view(folder, private, &id));
-            if let Some(kids) = folder.children.get(&id) {
-                stack.extend(kids.iter().rev().cloned());
-            }
+            out.push(self.view(folder, place, &id));
+            let mut kids = self.children(place, &id);
+            kids.reverse();
+            stack.extend(kids);
         }
     }
 }
@@ -261,10 +373,7 @@ pub async fn list(
     };
     let folders = Folders::load(&store).await?;
     let mut pages = Vec::new();
-    folders.walk(&folders.shared, false, &mut pages);
-    if let Some(p) = &folders.private {
-        folders.walk(p, true, &mut pages);
-    }
+    folders.walk_all(&mut pages);
     Ok(Json(PageList { pages }))
 }
 
@@ -289,8 +398,8 @@ pub async fn get(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (f, private, meta) = folders.live(page)?;
-    let mut view = folders.view(f, private, &meta.id);
+    let (f, place, meta) = folders.live(page)?;
+    let mut view = folders.view(f, place, &meta.id);
     if meta.kind == "document" {
         let md = match store.read(page).await? {
             Some(l) => page_markdown(&store, &l.doc, &folders).await?,
@@ -476,19 +585,24 @@ pub async fn create(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (parent, private) = match body.parent_id {
+    let (parent, place) = match body.parent_id {
         Some(p) => {
-            let (_, private, meta) = folders.live(p)?;
+            let (_, place, meta) = folders.live(p)?;
             if meta.kind == "database" {
                 return Err(ApiError::bad_request(
                     "bad_parent",
                     "Pages cannot go under a database; add rows to it instead.",
                 ));
             }
-            (p.to_string(), private)
+            (p.to_string(), place)
         }
-        None => (folders.root_of(body.private), body.private),
+        None if body.private => {
+            let place = Place::Private(caller.user);
+            (folders.root_of(place), place)
+        }
+        None => (folders.root_of(Place::Shared), Place::Shared),
     };
+    crate::access::require(Some(folders.level(place)), AccessLevel::Edit)?;
     let id = Uuid::new_v4();
     let user = caller.user.to_string();
     let now = now_ms();
@@ -527,13 +641,10 @@ pub async fn create(
         }
     };
     let kind: &'static str = doc.kind;
-    store
-        .create(vec![doc], private.then_some(caller.user))
-        .await?;
-    let folder_oid = if private {
-        ensure_private_folder(&store, &folders).await?
-    } else {
-        workspace
+    store.create(vec![doc], place).await?;
+    let folder_oid = match place {
+        Place::Private(_) => ensure_private_folder(&store, &folders).await?,
+        _ => folders.folder_oid(place),
     };
     let name = clip(&body.name, MAX_NAME);
     let icon = clip(&body.icon, 16);
@@ -553,10 +664,10 @@ pub async fn create(
         })
         .await?;
     let folders = Folders::load(&store).await?;
-    let (f, private, _) = folders.live(id)?;
+    let (f, place, _) = folders.live(id)?;
     Ok((
         StatusCode::CREATED,
-        Json(folders.view(f, private, &id.to_string())),
+        Json(folders.view(f, place, &id.to_string())),
     ))
 }
 
@@ -606,15 +717,31 @@ pub async fn update(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (f, private, _) = folders.live(page)?;
+    let (f, place, _) = folders.live(page)?;
+    crate::access::require(Some(folders.level(place)), AccessLevel::Edit)?;
     let id = page.to_string();
+    // A restricted page is the top of its own folder doc, and shows in another:
+    // it moves there (its scope's parent changes), not in its own folder.
+    let mount = folders
+        .scope(page)
+        .filter(|_| place.scope() == Some(page))
+        .map(|s| s.scope.clone());
+    let home = match &mount {
+        Some(s) => folders
+            .place_of_folder(s.parent_folder)
+            .ok_or_else(no_page)?,
+        None => place,
+    };
+    if body.parent_id.is_some() || body.to_top {
+        crate::access::require(Some(folders.level(home)), AccessLevel::Edit)?;
+    }
     let target = match (body.parent_id, body.to_top) {
         (Some(p), _) => {
-            let (_, p_private, meta) = folders.live(p)?;
-            if p_private != private {
+            let (_, p_place, meta) = folders.live(p)?;
+            if p_place != home {
                 return Err(ApiError::bad_request(
                     "cross_folder",
-                    "Moving a page between private and shared pages is done in the app.",
+                    "Moving a page between shared, private and restricted pages is done in the app.",
                 ));
             }
             if p == page || f.is_ancestor(&id, &p.to_string()) {
@@ -631,31 +758,41 @@ pub async fn update(
             }
             Some(p.to_string())
         }
-        (None, true) => Some(folders.root_of(private)),
+        (None, true) => Some(folders.root_of(home)),
         (None, false) => None,
     };
     let after = body.after_id.map(|a| a.to_string());
     let name = body.name.as_deref().map(|n| clip(n, MAX_NAME));
     let icon = body.icon.as_deref().map(|i| clip(i, 16));
-    let folder_oid = if private {
-        folders.private_root
+    let folder_oid = folders.folder_oid(place);
+    let move_here = if mount.is_some() {
+        None
     } else {
-        workspace
+        target.clone()
     };
     store
         .edit(folder_oid, |doc| {
             let maps = folder::folder_maps(doc);
             let mut txn = doc.transact_mut();
             folder::update_page(&mut txn, &maps, &id, name.as_deref(), icon.as_deref());
-            if let Some(to) = &target {
+            if let Some(to) = &move_here {
                 folder::move_page(&mut txn, &maps, &id, to, after.as_deref());
             }
             Ok(())
         })
         .await?;
+    if let (Some(_), Some(to)) = (&mount, &target) {
+        // Shown last among the parent's children.
+        let parent = (to != &folders.root_of(home))
+            .then(|| to.parse())
+            .transpose()
+            .map_err(|_| no_page())?;
+        doctree_db::move_scope(state.db()?, workspace, page, parent, now_ms()).await?;
+        crate::access::changed(&state, workspace);
+    }
     let folders = Folders::load(&store).await?;
-    let (f, private, _) = folders.live(page)?;
-    Ok(Json(folders.view(f, private, &id)))
+    let (f, place, _) = folders.live(page)?;
+    Ok(Json(folders.view(f, place, &id)))
 }
 
 async fn set_trashed(
@@ -673,17 +810,14 @@ async fn set_trashed(
     };
     let folders = Folders::load(&store).await?;
     let id = page.to_string();
-    let Some((f, private)) = folders.find(&id) else {
+    let Some((f, place)) = folders.find(&id) else {
         return Err(no_page());
     };
     if trashed && f.is_trashed(&id) || !trashed && !f.trash.contains_key(&id) {
         return Err(no_page());
     }
-    let folder_oid = if private {
-        folders.private_root
-    } else {
-        workspace
-    };
+    crate::access::require(Some(folders.level(place)), AccessLevel::Edit)?;
+    let folder_oid = folders.folder_oid(place);
     let user = caller.user.to_string();
     store
         .edit(folder_oid, |doc| {
@@ -755,7 +889,7 @@ async fn write_content(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (f, private, meta) = folders.live(page)?;
+    let (f, place, meta) = folders.live(page)?;
     if meta.kind != "document" {
         return Err(ApiError::bad_request(
             "not_a_document",
@@ -784,12 +918,10 @@ async fn write_content(
         // A page whose doc was never opened: make it.
         None => {
             let d: NewDoc = new_doc(page, "document", fill);
-            store
-                .create(vec![d], private.then_some(caller.user))
-                .await?;
+            store.create(vec![d], place).await?;
         }
     }
-    let mut view = folders.view(f, private, &meta.id);
+    let mut view = folders.view(f, place, &meta.id);
     view.markdown = match store.read(page).await? {
         Some(l) => Some(page_markdown(&store, &l.doc, &folders).await?),
         None => None,

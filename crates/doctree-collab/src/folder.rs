@@ -254,6 +254,134 @@ pub fn restore(txn: &mut TransactionMut, folder: &(MapRef, MapRef, MapRef), id: 
     folder.2.remove(txn, id);
 }
 
+/// A page and everything under it, lifted out of a folder doc to be put in another.
+#[derive(Debug, Clone, Default)]
+pub struct Subtree {
+    /// The top page.
+    pub root: String,
+    /// Each page's properties, top page first.
+    pub pages: Vec<(String, HashMap<String, Any>)>,
+    /// Each page's children, in order.
+    pub children: Vec<(String, Vec<String>)>,
+    /// Pages in the trash under the top page (the top page itself is moved as live).
+    pub trash: Vec<(String, Any)>,
+}
+
+impl Subtree {
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.pages.iter().map(|(id, _)| id.as_str())
+    }
+}
+
+/// A copy of a page and its subtree, from a folder doc. None when the
+/// folder has no such page.
+pub fn copy_subtree<T: ReadTxn>(txn: &T, id: &str) -> Option<Subtree> {
+    let data = read_folder(txn);
+    if !data.pages.contains_key(id) {
+        return None;
+    }
+    let pages = txn.get_map("pages")?;
+    let trash = txn.get_map("trash");
+    let mut out = Subtree {
+        root: id.to_owned(),
+        ..Default::default()
+    };
+    for x in data.subtree(id) {
+        if let Some(Out::YMap(m)) = pages.get(txn, &x) {
+            let props: HashMap<String, Any> = m
+                .iter(txn)
+                .filter_map(|(k, v)| match v {
+                    Out::Any(a) => Some((k.to_owned(), a)),
+                    _ => None,
+                })
+                .collect();
+            out.pages.push((x.clone(), props));
+        }
+        if let Some(kids) = data.children.get(&x).filter(|k| !k.is_empty()) {
+            out.children.push((x.clone(), kids.clone()));
+        }
+        if x != id
+            && let Some(Out::Any(t)) = trash.as_ref().and_then(|t| t.get(txn, &x))
+        {
+            out.trash.push((x.clone(), t));
+        }
+    }
+    Some(out)
+}
+
+/// Remove a page and its subtree from a folder doc: entries, child lists,
+/// trash marks, and its place in its parent's list.
+pub fn remove_subtree(txn: &mut TransactionMut, folder: &(MapRef, MapRef, MapRef), id: &str) {
+    let (pages, children, trash) = folder;
+    let data = read_folder(txn);
+    if let Some(parent) = data.parent.get(id)
+        && let Some(Out::YArray(list)) = children.get(txn, parent)
+    {
+        let items: Vec<Value> = list.iter(txn).map(|v| any_json(Some(v))).collect();
+        for i in (0..items.len()).rev() {
+            if items[i].as_str() == Some(id) {
+                list.remove(txn, i as u32);
+            }
+        }
+    }
+    for x in data.subtree(id) {
+        pages.remove(txn, &x);
+        children.remove(txn, &x);
+        trash.remove(txn, &x);
+    }
+}
+
+/// Take a page and its subtree out of a folder doc: copied into the result,
+/// then removed. None when the folder has no such page.
+pub fn take_subtree(
+    txn: &mut TransactionMut,
+    folder: &(MapRef, MapRef, MapRef),
+    id: &str,
+) -> Option<Subtree> {
+    let out = copy_subtree(txn, id)?;
+    remove_subtree(txn, folder, id);
+    Some(out)
+}
+
+/// Put a subtree taken with `take_subtree` under `parent` (after `after`, or last).
+pub fn put_subtree(
+    txn: &mut TransactionMut,
+    folder: &(MapRef, MapRef, MapRef),
+    tree: &Subtree,
+    parent: &str,
+    after: Option<&str>,
+) {
+    let (pages, children, trash) = folder;
+    for (id, props) in &tree.pages {
+        let prelim: MapPrelim = props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        pages.insert(txn, id.as_str(), prelim);
+    }
+    for (id, kids) in &tree.children {
+        let list: Vec<Any> = kids.iter().map(|k| Any::from(k.as_str())).collect();
+        children.insert(txn, id.as_str(), ArrayPrelim::from(list));
+    }
+    for (id, t) in &tree.trash {
+        trash.insert(txn, id.as_str(), t.clone());
+    }
+    insert_child(txn, children, parent, &tree.root, after);
+}
+
+/// The pages an update of a folder doc adds (or sets anew), with their kinds.
+/// Read from the update alone: pages it does not name are not listed.
+pub fn pages_in_update(update: &[u8]) -> Vec<(String, String)> {
+    use yrs::updates::decoder::Decode;
+    use yrs::{Transact, Update};
+    let Ok(u) = Update::decode_v1(update) else {
+        return Vec::new();
+    };
+    let doc = Doc::new();
+    if doc.transact_mut().apply_update(u).is_err() {
+        return Vec::new();
+    }
+    let data = read_folder(&doc.transact());
+    data.pages.into_values().map(|p| (p.id, p.kind)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +428,61 @@ mod tests {
         assert_eq!(data.subtree("a"), ["a", "b"]);
         restore(&mut doc.transact_mut(), &f, "a");
         assert!(!read_folder(&doc.transact()).is_trashed("b"));
+    }
+
+    #[test]
+    fn subtrees_move_between_folder_docs_and_updates_name_their_pages() {
+        let from = Doc::new();
+        let f = folder_maps(&from);
+        {
+            let mut txn = from.transact_mut();
+            for (id, parent) in [
+                ("team", "ws"),
+                ("plan", "team"),
+                ("old", "team"),
+                ("other", "ws"),
+            ] {
+                let page = NewPage {
+                    id,
+                    parent,
+                    name: id,
+                    kind: if id == "plan" { "database" } else { "document" },
+                    icon: "",
+                    after: None,
+                };
+                add_page(&mut txn, &f, &page, "u", 1.0);
+            }
+            move_to_trash(&mut txn, &f, "old", "u", 2.0);
+        }
+        let tree = take_subtree(&mut from.transact_mut(), &f, "team").unwrap();
+        assert_eq!(tree.ids().collect::<Vec<_>>(), ["team", "plan", "old"]);
+        let left = read_folder(&from.transact());
+        assert_eq!(left.children["ws"], ["other"]);
+        assert!(!left.pages.contains_key("plan") && !left.trash.contains_key("old"));
+        assert!(take_subtree(&mut from.transact_mut(), &f, "team").is_none());
+
+        let to = Doc::new();
+        let t = folder_maps(&to);
+        let before = to.transact().state_vector();
+        put_subtree(&mut to.transact_mut(), &t, &tree, "scope", None);
+        let moved = read_folder(&to.transact());
+        assert_eq!(moved.children["scope"], ["team"]);
+        assert_eq!(moved.children["team"], ["plan", "old"]);
+        assert_eq!(moved.pages["plan"].kind, "database");
+        assert_eq!(moved.pages["team"].created_by.as_deref(), Some("u"));
+        assert!(moved.is_trashed("old") && !moved.is_trashed("plan"));
+
+        let update = to.transact().encode_state_as_update_v1(&before);
+        let mut named = pages_in_update(&update);
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("old".to_owned(), "document".to_owned()),
+                ("plan".to_owned(), "database".to_owned()),
+                ("team".to_owned(), "document".to_owned())
+            ]
+        );
+        assert!(pages_in_update(b"junk").is_empty());
     }
 }

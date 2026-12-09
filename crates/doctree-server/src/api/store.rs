@@ -12,6 +12,7 @@ use uuid::Uuid;
 use yrs::{Doc, ReadTxn, StateVector, Transact};
 
 use crate::AppState;
+use crate::access::AccessLevel;
 use crate::error::{ApiError, ApiResult};
 use crate::hub::Event;
 
@@ -39,11 +40,43 @@ pub fn now_ms() -> f64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as f64
 }
 
-/// A doc as loaded, with what it is.
+/// Where a doc lives: the workspace's tree, someone's private pages, or a
+/// restricted page's subtree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Shared,
+    Private(Uuid),
+    Scope(Uuid),
+}
+
+impl Place {
+    pub fn of(owner: Option<Uuid>, scope: Option<Uuid>) -> Self {
+        match (owner, scope) {
+            (Some(o), _) => Self::Private(o),
+            (None, Some(s)) => Self::Scope(s),
+            (None, None) => Self::Shared,
+        }
+    }
+
+    pub fn is_private(self) -> bool {
+        matches!(self, Self::Private(_))
+    }
+
+    pub fn scope(self) -> Option<Uuid> {
+        match self {
+            Self::Scope(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// A doc as loaded, with what it is, where it lives, and what the caller may do.
 pub struct Loaded {
     pub doc: Doc,
     pub kind: String,
     pub owner: Option<Uuid>,
+    pub place: Place,
+    pub level: AccessLevel,
 }
 
 /// One new doc to store: its id, kind, and first update.
@@ -59,7 +92,8 @@ fn is_noop(update: &[u8]) -> bool {
 }
 
 impl Store<'_> {
-    /// A doc the caller may read, or None (missing, deleted, elsewhere, or private to someone else).
+    /// A doc the caller may read, or None (missing, deleted, elsewhere, private
+    /// to someone else, or restricted and not open to them).
     pub async fn read(&self, oid: Uuid) -> ApiResult<Option<Loaded>> {
         let db = self.state.db()?;
         // Updates first, then the head: see `doctree_db::pending_updates`.
@@ -67,11 +101,14 @@ impl Store<'_> {
         let Some(head) = doctree_db::collab_head(db, oid).await? else {
             return Ok(None);
         };
-        if head.workspace_id != self.workspace
-            || !crate::private::may_open(head.owner_id, self.user)
-        {
+        if head.workspace_id != self.workspace {
             return Ok(None);
         }
+        let Some(level) =
+            crate::access::doc_level(self.state, head.owner_id, head.scope_id, self.user).await?
+        else {
+            return Ok(None);
+        };
         let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
         let state = head.state;
         let doc = tokio::task::spawn_blocking(move || doctree_collab::open_doc(&state, &logs))
@@ -82,6 +119,8 @@ impl Store<'_> {
             doc,
             kind: head.kind,
             owner: head.owner_id,
+            place: Place::of(head.owner_id, head.scope_id),
+            level,
         }))
     }
 
@@ -116,6 +155,7 @@ impl Store<'_> {
         let Some(loaded) = self.read(oid).await? else {
             return Err(ApiError::not_found("not_found", "There is no such page."));
         };
+        crate::access::require(Some(loaded.level), AccessLevel::Edit)?;
         let before = loaded.doc.transact().state_vector();
         let result = change(&loaded.doc)?;
         let update = loaded.doc.transact().encode_state_as_update_v1(&before);
@@ -160,17 +200,30 @@ impl Store<'_> {
         );
     }
 
-    /// Store new docs (made with `new_doc`), private to `owner` if given.
-    pub async fn create(&self, docs: Vec<NewDoc>, owner: Option<Uuid>) -> ApiResult<()> {
+    /// Store new docs (made with `new_doc`) in `place`: private to the caller,
+    /// or in a restricted page the caller may edit.
+    pub async fn create(&self, docs: Vec<NewDoc>, place: Place) -> ApiResult<()> {
         if docs.is_empty() {
             return Ok(());
         }
         let db = self.state.db()?;
         let ids: Vec<(Uuid, &str)> = docs.iter().map(|d| (d.oid, d.kind)).collect();
-        doctree_db::create_collabs(db, self.workspace, &ids).await?;
-        let oids: Vec<Uuid> = docs.iter().map(|d| d.oid).collect();
-        if let Some(owner) = owner {
-            doctree_db::set_owner(db, self.workspace, &oids, Some(owner), owner).await?;
+        match place {
+            Place::Shared => doctree_db::create_collabs(db, self.workspace, &ids).await?,
+            Place::Private(owner) => {
+                if owner != self.user {
+                    return Err(ApiError::forbidden());
+                }
+                doctree_db::create_collabs(db, self.workspace, &ids).await?;
+                let oids: Vec<Uuid> = docs.iter().map(|d| d.oid).collect();
+                doctree_db::set_owner(db, self.workspace, &oids, Some(owner), owner).await?;
+            }
+            Place::Scope(scope) => {
+                let level =
+                    crate::access::doc_level(self.state, None, Some(scope), self.user).await?;
+                crate::access::require(level, AccessLevel::Edit)?;
+                doctree_db::set_scope(db, self.workspace, &ids, Some(scope), self.user).await?;
+            }
         }
         for chunk in docs.chunks(500) {
             let items: Vec<(Uuid, &[u8])> =

@@ -10,6 +10,7 @@ pub mod databases;
 pub mod groups;
 pub mod notion;
 pub mod pages;
+pub mod permissions;
 pub mod reminders;
 pub mod store;
 
@@ -404,6 +405,9 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         pages::trash,
         pages::restore,
         pages::replace_content,
+        permissions::scopes,
+        permissions::get,
+        permissions::set,
         pages::append_content,
         databases::get,
         databases::rows,
@@ -429,6 +433,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         (name = "workspace", description = "Who you are, members and search"),
         (name = "groups", description = "Groups of members, for restricted pages"),
         (name = "pages", description = "The page tree and documents"),
+        (name = "permissions", description = "Restricted pages: who may open, comment on and edit them"),
         (name = "databases", description = "Fields, views and rows"),
         (name = "reminders", description = "Your reminders about pages and dates in rows"),
     )
@@ -497,6 +502,11 @@ pub fn routes() -> Router<AppState> {
         .route(
             &format!("{ws}/pages/{{page}}/restore"),
             post(pages::restore),
+        )
+        .route(&format!("{ws}/scopes"), get(permissions::scopes))
+        .route(
+            &format!("{ws}/pages/{{page}}/permissions"),
+            get(permissions::get).put(permissions::set),
         )
         .route(
             &format!("{ws}/pages/{{page}}/content"),

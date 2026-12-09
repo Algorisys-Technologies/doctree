@@ -188,10 +188,15 @@ async fn visible_pages(
 ) -> ApiResult<HashMap<Uuid, Page>> {
     let db = state.db()?;
     let mut pages = HashMap::new();
-    for folder in [
+    let mut folders = vec![
         workspace,
         crate::private::private_folder_id(workspace, user),
-    ] {
+    ];
+    // Restricted pages the asker may open.
+    for (scope, _) in doctree_db::readable_scopes(db, workspace, user).await? {
+        folders.push(scope.folder_oid);
+    }
+    for folder in folders {
         // Updates first: see `doctree_db::pending_updates`.
         let updates: Vec<Vec<u8>> = doctree_db::pending_updates(db, folder)
             .await?

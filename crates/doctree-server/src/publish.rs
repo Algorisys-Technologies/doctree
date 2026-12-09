@@ -47,9 +47,12 @@ pub async fn publish(
             "Only pages of text can be published.",
         ));
     }
-    if !crate::private::may_open(head.owner_id, user) {
+    // Publishing shows the page to anyone: only those who may edit it do.
+    let level = crate::access::doc_level(&state, head.owner_id, head.scope_id, user).await?;
+    if level.is_none() {
         return Err(ApiError::not_found("page_not_found", "No such page."));
     }
+    crate::access::require(level, crate::access::AccessLevel::Edit)?;
     let slug = doctree_db::publish(db, page, workspace, &new_slug(), user).await?;
     crate::audit::record(
         &state,
@@ -159,7 +162,9 @@ async fn synced_content(
         // Only synced blocks' docs of this workspace: never another page in their place.
         if head.workspace_id != published.workspace_id
             || head.kind != "block"
-            || !crate::private::may_open(head.owner_id, published.published_by)
+            || crate::access::doc_level(state, head.owner_id, head.scope_id, published.published_by)
+                .await?
+                .is_none()
         {
             continue;
         }
@@ -205,16 +210,26 @@ async fn find(state: &AppState, slug: &str) -> ApiResult<(doctree_db::Published,
     let head = doctree_db::collab_head(db, published.oid)
         .await?
         .ok_or_else(gone)?;
-    if !crate::private::may_open(head.owner_id, published.published_by) {
+    if crate::access::doc_level(state, head.owner_id, head.scope_id, published.published_by)
+        .await?
+        .is_none()
+    {
         return Err(gone());
     }
-    // The name comes from the folder the page is in: the workspace's, or the publisher's private one.
+    // The name comes from the folder the page is in: the workspace's, the
+    // publisher's private one, or its restricted page's.
     let oid = published.oid.to_string();
     let mut meta = None;
-    for folder in [
+    let mut folders = vec![
         published.workspace_id,
         crate::private::private_folder_id(published.workspace_id, published.published_by),
-    ] {
+    ];
+    if let Some(scope) = head.scope_id
+        && let Some(s) = doctree_db::scope(db, published.workspace_id, scope).await?
+    {
+        folders.insert(0, s.folder_oid);
+    }
+    for folder in folders {
         let folder_updates: Vec<Vec<u8>> = doctree_db::pending_updates(db, folder)
             .await?
             .into_iter()

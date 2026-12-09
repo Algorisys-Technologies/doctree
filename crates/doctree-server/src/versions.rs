@@ -29,18 +29,22 @@ pub struct Saved {
     id: Option<i64>,
 }
 
-/// The page, if `user` is a member who may open it: a live page of this
-/// workspace that is not someone else's private page.
-async fn readable_page(state: &AppState, workspace: Uuid, user: Uuid, oid: Uuid) -> ApiResult<()> {
+/// The page, if `user` is a member who may use it at `need`: a live page of
+/// this workspace, not someone else's private page, and (restricted) one they
+/// are on the list of.
+async fn readable_page(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    oid: Uuid,
+    need: crate::access::AccessLevel,
+) -> ApiResult<()> {
     crate::guests::require_member(state, workspace, user).await?;
     let head = doctree_db::collab_head(state.db()?, oid).await?;
     match head {
-        Some(h)
-            if h.workspace_id == workspace
-                && h.kind == "document"
-                && h.owner_id.is_none_or(|o| o == user) =>
-        {
-            Ok(())
+        Some(h) if h.workspace_id == workspace && h.kind == "document" => {
+            let level = crate::access::doc_level(state, h.owner_id, h.scope_id, user).await?;
+            crate::access::require(level, need).map(|_| ())
         }
         _ => Err(ApiError::not_found("no_page", "There is no such page.")),
     }
@@ -52,7 +56,14 @@ pub async fn list(
     AuthUser(user): AuthUser,
     Path((workspace, oid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<VersionList>> {
-    readable_page(&state, workspace, user, oid).await?;
+    readable_page(
+        &state,
+        workspace,
+        user,
+        oid,
+        crate::access::AccessLevel::View,
+    )
+    .await?;
     let versions = doctree_db::versions(state.db()?, oid).await?;
     Ok(Json(VersionList { versions }))
 }
@@ -63,7 +74,14 @@ pub async fn get(
     AuthUser(user): AuthUser,
     Path((workspace, oid, version)): Path<(Uuid, Uuid, i64)>,
 ) -> ApiResult<Json<VersionDoc>> {
-    readable_page(&state, workspace, user, oid).await?;
+    readable_page(
+        &state,
+        workspace,
+        user,
+        oid,
+        crate::access::AccessLevel::View,
+    )
+    .await?;
     let Some(saved) = doctree_db::version_state(state.db()?, oid, version).await? else {
         return Err(ApiError::not_found(
             "no_version",
@@ -83,7 +101,14 @@ pub async fn save(
     AuthUser(user): AuthUser,
     Path((workspace, oid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Saved>> {
-    readable_page(&state, workspace, user, oid).await?;
+    readable_page(
+        &state,
+        workspace,
+        user,
+        oid,
+        crate::access::AccessLevel::Edit,
+    )
+    .await?;
     let db = state.db()?;
     // Updates first: see `doctree_db::pending_updates`.
     let updates: Vec<Vec<u8>> = doctree_db::pending_updates(db, oid)

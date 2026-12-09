@@ -744,6 +744,286 @@ pub async fn remove_group_member(
     Ok(done.rows_affected() > 0)
 }
 
+// ---- restricted pages ----------------------------------------------------------
+
+/// A restricted page: the root of a subtree kept in a folder doc of its own.
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct Scope {
+    pub page_id: Uuid,
+    pub folder_oid: Uuid,
+    /// The folder doc it was taken from: the workspace's, or another restricted page's.
+    pub parent_folder: Uuid,
+    /// The page it shows under; None at the top of `parent_folder`.
+    pub parent_id: Option<Uuid>,
+    pub position: f64,
+}
+
+/// Someone (or a group) on a restricted page's list.
+#[derive(Debug, Clone, FromRow, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct AccessEntry {
+    pub user_id: Option<Uuid>,
+    pub group_id: Option<Uuid>,
+    /// view, comment or edit.
+    pub level: String,
+}
+
+/// What `user` may do with docs of `scope` (None: outside any): view,
+/// comment, edit, or None (nothing). Private docs and guests are checked apart.
+pub async fn scope_level(
+    pool: &PgPool,
+    scope: Option<Uuid>,
+    user: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT scope_level($1, $2)::text")
+        .bind(scope)
+        .bind(user)
+        .fetch_one(pool)
+        .await
+}
+
+/// Each restricted page of a workspace `user` may open, with what they may do.
+pub async fn readable_scopes(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<Vec<(Scope, String)>> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        scope: Scope,
+        level: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT page_id, folder_oid, parent_folder, parent_id, position, level FROM (
+             SELECT ps.*, scope_level(ps.page_id, $2)::text AS level FROM page_scope ps
+             WHERE ps.workspace_id = $1) s
+         WHERE level IS NOT NULL ORDER BY position, page_id",
+    )
+    .bind(workspace)
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.scope, r.level)).collect())
+}
+
+/// A restricted page of a workspace.
+pub async fn scope(pool: &PgPool, workspace: Uuid, page: Uuid) -> sqlx::Result<Option<Scope>> {
+    sqlx::query_as(
+        "SELECT page_id, folder_oid, parent_folder, parent_id, position FROM page_scope
+         WHERE workspace_id = $1 AND page_id = $2",
+    )
+    .bind(workspace)
+    .bind(page)
+    .fetch_optional(pool)
+    .await
+}
+
+/// The restricted page whose folder doc this is.
+pub async fn scope_of_folder(pool: &PgPool, folder: Uuid) -> sqlx::Result<Option<Scope>> {
+    sqlx::query_as(
+        "SELECT page_id, folder_oid, parent_folder, parent_id, position FROM page_scope WHERE folder_oid = $1",
+    )
+    .bind(folder)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Every restricted page of a workspace.
+pub async fn workspace_scopes(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Scope>> {
+    sqlx::query_as(
+        "SELECT page_id, folder_oid, parent_folder, parent_id, position FROM page_scope
+         WHERE workspace_id = $1 ORDER BY position, page_id",
+    )
+    .bind(workspace)
+    .fetch_all(pool)
+    .await
+}
+
+/// Restrict a page: its scope row, its (empty) folder doc in the scope, and its list.
+pub async fn create_scope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace: Uuid,
+    scope: &Scope,
+    access: &[AccessEntry],
+    by: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO page_scope (page_id, workspace_id, folder_oid, parent_folder, parent_id, position, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(scope.page_id)
+    .bind(workspace)
+    .bind(scope.folder_oid)
+    .bind(scope.parent_folder)
+    .bind(scope.parent_id)
+    .bind(scope.position)
+    .bind(by)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, scope_id)
+         VALUES ($1, $2, 'folder', '', '', $3)",
+    )
+    .bind(scope.folder_oid)
+    .bind(workspace)
+    .bind(scope.page_id)
+    .execute(&mut **tx)
+    .await?;
+    set_scope_access(tx, scope.page_id, access).await
+}
+
+/// A restricted page's list.
+pub async fn scope_access(pool: &PgPool, scope: Uuid) -> sqlx::Result<Vec<AccessEntry>> {
+    sqlx::query_as(
+        "SELECT user_id, group_id, level::text AS level FROM scope_access WHERE scope_id = $1
+         ORDER BY group_id IS NULL, level DESC",
+    )
+    .bind(scope)
+    .fetch_all(pool)
+    .await
+}
+
+/// Replace a restricted page's list.
+pub async fn set_scope_access(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: Uuid,
+    access: &[AccessEntry],
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM scope_access WHERE scope_id = $1")
+        .bind(scope)
+        .execute(&mut **tx)
+        .await?;
+    let users: Vec<Option<Uuid>> = access.iter().map(|a| a.user_id).collect();
+    let groups: Vec<Option<Uuid>> = access.iter().map(|a| a.group_id).collect();
+    let levels: Vec<&str> = access.iter().map(|a| a.level.as_str()).collect();
+    sqlx::query(
+        "INSERT INTO scope_access (scope_id, user_id, group_id, level)
+         SELECT $1, u, g, l::access_level FROM unnest($2::uuid[], $3::uuid[], $4::text[]) AS t(u, g, l)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(scope)
+    .bind(&users)
+    .bind(&groups)
+    .bind(&levels)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Where a restricted page shows: under which page, in what order.
+pub async fn move_scope(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+    parent_id: Option<Uuid>,
+    position: f64,
+) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE page_scope SET parent_id = $3, position = $4 WHERE workspace_id = $1 AND page_id = $2",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(parent_id)
+    .bind(position)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Unrestrict a page whose subtree was moved back to the folder doc
+/// `outer_folder` (in scope `outer`, None for the workspace's): docs still in
+/// the scope go there too, its folder doc is deleted, and the scope with its list.
+pub async fn delete_scope(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace: Uuid,
+    page: Uuid,
+    outer_folder: Uuid,
+    outer: Option<Uuid>,
+) -> sqlx::Result<Vec<Uuid>> {
+    let folder: Option<Uuid> = sqlx::query_scalar(
+        "SELECT folder_oid FROM page_scope WHERE workspace_id = $1 AND page_id = $2",
+    )
+    .bind(workspace)
+    .bind(page)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(folder) = folder else {
+        return Ok(Vec::new());
+    };
+    sqlx::query(
+        "UPDATE collab SET deleted_at = now(), state = '', state_vector = '', scope_id = NULL WHERE oid = $1",
+    )
+    .bind(folder)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM collab_update WHERE oid = $1")
+        .bind(folder)
+        .execute(&mut **tx)
+        .await?;
+    let moved: Vec<Uuid> =
+        sqlx::query_scalar("UPDATE collab SET scope_id = $2 WHERE scope_id = $1 RETURNING oid")
+            .bind(page)
+            .bind(outer)
+            .fetch_all(&mut **tx)
+            .await?;
+    // Restricted pages that showed inside it now show in the folder it went back to.
+    sqlx::query("UPDATE page_scope SET parent_folder = $2 WHERE parent_folder = $1")
+        .bind(folder)
+        .bind(outer_folder)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM page_scope WHERE page_id = $1")
+        .bind(page)
+        .execute(&mut **tx)
+        .await?;
+    Ok(moved)
+}
+
+/// Docs that `by` moved to a place: a restricted page's subtree (`scope`), or
+/// the workspace's tree (None). Docs not there yet are made there; existing
+/// ones change only where `by` may edit them now (private ones of `by` become
+/// the workspace's). Returns the ids changed.
+pub async fn set_scope(
+    pool: &PgPool,
+    workspace: Uuid,
+    docs: &[(Uuid, &str)],
+    scope: Option<Uuid>,
+    by: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let oids: Vec<Uuid> = docs.iter().map(|(o, _)| *o).collect();
+    let kinds: Vec<&str> = docs.iter().map(|(_, k)| *k).collect();
+    if scope.is_some() {
+        sqlx::query(
+            "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, scope_id)
+             SELECT oid, $1, kind::collab_kind, '', '', $4
+             FROM unnest($2::uuid[], $3::text[]) AS t(oid, kind)
+             ON CONFLICT (oid) DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(&oids)
+        .bind(&kinds)
+        .bind(scope)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query_scalar(
+        "UPDATE collab SET scope_id = $3, owner_id = NULL
+         WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder' AND deleted_at IS NULL
+           AND (owner_id = $4 OR (owner_id IS NULL AND scope_level(scope_id, $4) = 'edit'))
+           AND (scope_id IS DISTINCT FROM $3 OR owner_id IS NOT NULL)
+         RETURNING oid",
+    )
+    .bind(workspace)
+    .bind(&oids)
+    .bind(scope)
+    .bind(by)
+    .fetch_all(pool)
+    .await
+}
+
 // ---- collaborative docs -------------------------------------------------
 
 #[derive(Debug, Clone, FromRow)]
@@ -752,13 +1032,15 @@ pub struct CollabHead {
     pub kind: String,
     /// Set for private docs: only this user may open them.
     pub owner_id: Option<Uuid>,
+    /// Set for docs of a restricted page: only people on its list (and admins) may open them.
+    pub scope_id: Option<Uuid>,
     pub state: Vec<u8>,
     pub compacted_seq: i64,
 }
 
 pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<CollabHead>> {
     sqlx::query_as(
-        "SELECT workspace_id, kind::text AS kind, owner_id, state, compacted_seq FROM collab WHERE oid = $1 AND deleted_at IS NULL",
+        "SELECT workspace_id, kind::text AS kind, owner_id, scope_id, state, compacted_seq FROM collab WHERE oid = $1 AND deleted_at IS NULL",
     )
     .bind(oid)
     .fetch_optional(pool)
@@ -773,6 +1055,7 @@ pub struct CollabVersion {
     pub workspace_id: Uuid,
     pub kind: String,
     pub owner_id: Option<Uuid>,
+    pub scope_id: Option<Uuid>,
     pub compacted_seq: i64,
     pub pending: i64,
     pub last_seq: i64,
@@ -780,7 +1063,7 @@ pub struct CollabVersion {
 
 pub async fn collab_version(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<CollabVersion>> {
     sqlx::query_as(
-        "SELECT c.workspace_id, c.kind::text AS kind, c.owner_id, c.compacted_seq,
+        "SELECT c.workspace_id, c.kind::text AS kind, c.owner_id, c.scope_id, c.compacted_seq,
                 count(u.seq) AS pending, COALESCE(max(u.seq), 0) AS last_seq
          FROM collab c LEFT JOIN collab_update u ON u.oid = c.oid
          WHERE c.oid = $1 AND c.deleted_at IS NULL
@@ -876,7 +1159,7 @@ pub async fn docs_for_reading(
     let heads: Vec<(Uuid, Vec<u8>)> = sqlx::query_as(
         "SELECT oid, state FROM collab
          WHERE oid = ANY($3) AND workspace_id = $1 AND deleted_at IS NULL
-           AND (owner_id IS NULL OR owner_id = $2)",
+           AND (owner_id IS NULL OR owner_id = $2) AND scope_level(scope_id, $2) IS NOT NULL",
     )
     .bind(workspace)
     .bind(user)
@@ -943,11 +1226,12 @@ pub async fn docs_for_sync(
         workspace_id: Uuid,
         kind: String,
         owner_id: Option<Uuid>,
+        scope_id: Option<Uuid>,
         state: Vec<u8>,
         compacted_seq: i64,
     }
     let heads: Vec<HeadRow> = sqlx::query_as(
-        "SELECT oid, workspace_id, kind::text AS kind, owner_id, state, compacted_seq FROM collab
+        "SELECT oid, workspace_id, kind::text AS kind, owner_id, scope_id, state, compacted_seq FROM collab
          WHERE oid = ANY($1) AND deleted_at IS NULL",
     )
     .bind(oids)
@@ -960,6 +1244,7 @@ pub async fn docs_for_sync(
                 workspace_id: h.workspace_id,
                 kind: h.kind,
                 owner_id: h.owner_id,
+                scope_id: h.scope_id,
                 state: h.state,
                 compacted_seq: h.compacted_seq,
             };
@@ -1036,9 +1321,10 @@ pub async fn set_owner(
     by: Uuid,
 ) -> sqlx::Result<Vec<Uuid>> {
     let rows: Vec<(Uuid,)> = sqlx::query_as(
-        "UPDATE collab SET owner_id = $3
+        "UPDATE collab SET owner_id = $3, scope_id = CASE WHEN $3 IS NULL THEN scope_id END
          WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder'
            AND (owner_id IS NULL OR owner_id = $4) AND owner_id IS DISTINCT FROM $3
+           AND (owner_id IS NOT NULL OR scope_level(scope_id, $4) = 'edit')
          RETURNING oid",
     )
     .bind(workspace)
@@ -1120,13 +1406,38 @@ pub async fn home_synced_blocks(
     .fetch_all(pool)
     .await?;
     let homed: Vec<Uuid> = homed.into_iter().map(|(b,)| b).collect();
-    let owner: Option<(Option<Uuid>,)> =
-        sqlx::query_as("SELECT owner_id FROM collab WHERE oid = $1 AND workspace_id = $2")
-            .bind(page)
-            .bind(workspace)
-            .fetch_optional(pool)
-            .await?;
-    let Some((Some(owner),)) = owner else {
+    let place: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT owner_id, scope_id FROM collab WHERE oid = $1 AND workspace_id = $2",
+    )
+    .bind(page)
+    .bind(workspace)
+    .fetch_optional(pool)
+    .await?;
+    // On a restricted page: restricted with it.
+    if let Some((None, Some(scope))) = place {
+        sqlx::query(
+            "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, scope_id)
+             SELECT b, $1, 'block', '', '', $3 FROM unnest($2::uuid[]) AS b
+             ON CONFLICT (oid) DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(&homed)
+        .bind(scope)
+        .execute(pool)
+        .await?;
+        return sqlx::query_scalar(
+            "UPDATE collab SET scope_id = $3
+             WHERE workspace_id = $1 AND oid = ANY($2) AND kind = 'block' AND owner_id IS NULL
+               AND scope_id IS DISTINCT FROM $3
+             RETURNING oid",
+        )
+        .bind(workspace)
+        .bind(&homed)
+        .bind(scope)
+        .fetch_all(pool)
+        .await;
+    }
+    let Some((Some(owner), _)) = place else {
         return Ok(Vec::new());
     };
     sqlx::query(
@@ -1182,7 +1493,7 @@ pub async fn delete_collabs(
     let deleted: Vec<(Uuid,)> = sqlx::query_as(
         "UPDATE collab SET deleted_at = now(), state = '', state_vector = '', updated_at = now()
          WHERE workspace_id = $1 AND oid = ANY($2) AND kind <> 'folder' AND deleted_at IS NULL
-           AND (owner_id IS NULL OR owner_id = $3)
+           AND (owner_id IS NULL OR owner_id = $3) AND scope_level(scope_id, $3) = 'edit'
          RETURNING oid",
     )
     .bind(workspace)
@@ -1522,6 +1833,7 @@ pub async fn search(
          JOIN collab c ON c.oid = t.oid, to_tsquery('simple', $3) q
          WHERE t.workspace_id = $1 AND c.deleted_at IS NULL
            AND (c.owner_id IS NULL OR c.owner_id = $2)
+           AND scope_level(c.scope_id, $2) IS NOT NULL
            AND t.tsv @@ q
          ORDER BY ts_rank(t.tsv, q) DESC
          LIMIT $4",
@@ -1545,7 +1857,7 @@ pub async fn page_text(
     sqlx::query_scalar(
         "SELECT t.body FROM collab_text t JOIN collab c ON c.oid = t.oid
          WHERE t.oid = $3 AND t.workspace_id = $1 AND c.deleted_at IS NULL
-           AND (c.owner_id IS NULL OR c.owner_id = $2)",
+           AND (c.owner_id IS NULL OR c.owner_id = $2) AND scope_level(c.scope_id, $2) IS NOT NULL",
     )
     .bind(workspace)
     .bind(user)
@@ -1971,7 +2283,7 @@ pub async fn backlinks(
          JOIN collab c ON c.oid = l.from_oid
          WHERE l.workspace_id = $1 AND l.to_page = $2 AND l.from_oid <> $2
            AND c.deleted_at IS NULL AND c.kind = 'document'
-           AND (c.owner_id IS NULL OR c.owner_id = $3)
+           AND (c.owner_id IS NULL OR c.owner_id = $3) AND scope_level(c.scope_id, $3) IS NOT NULL
          ORDER BY c.updated_at DESC
          LIMIT 200",
     )
@@ -2389,6 +2701,7 @@ pub async fn workspace_docs(
     sqlx::query_as(
         "SELECT oid, kind::text, owner_id FROM collab
          WHERE workspace_id = $1 AND deleted_at IS NULL AND (owner_id IS NULL OR owner_id = $2)
+           AND scope_level(scope_id, $2) IS NOT NULL
          ORDER BY oid",
     )
     .bind(workspace)

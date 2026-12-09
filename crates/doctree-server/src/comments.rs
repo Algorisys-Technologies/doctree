@@ -19,6 +19,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::access::AccessLevel;
 use crate::auth::{AuthUser, too_many};
 use crate::error::{ApiError, ApiResult};
 use crate::mail::Email;
@@ -74,58 +75,86 @@ fn push_changed(state: &AppState, workspace: Uuid, oid: Uuid, topic: Topic, to: 
 
 // ---- access ---------------------------------------------------------------
 
-/// Whether `user` may open page `oid` of `workspace`, and so read and write its
-/// comments: a member, unless it is someone else's private page; a guest, if the
-/// page is shared with them (directly or under a shared page).
+/// What `user` may do with page `oid` of `workspace`, for its comments: a
+/// member as `access::doc_level` says (not someone else's private page, and a
+/// restricted page at their level); a guest, if the page is shared with them
+/// (directly or under a shared page), may comment. None: they may not open it.
+pub async fn page_level(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    oid: Uuid,
+) -> ApiResult<Option<AccessLevel>> {
+    let db = state.db()?;
+    let Some(role) = doctree_db::member_role(db, workspace, user).await? else {
+        return Ok(None);
+    };
+    let Some(head) = doctree_db::collab_head(db, oid).await? else {
+        return Ok(None);
+    };
+    if head.workspace_id != workspace || head.kind != "document" {
+        return Ok(None);
+    }
+    if role != "guest" {
+        return crate::access::doc_level(state, head.owner_id, head.scope_id, user).await;
+    }
+    if head.owner_id.is_some() {
+        return Ok(None);
+    }
+    let view = crate::guests::guest_view(state, workspace, user).await?;
+    let access = crate::guests::guest_access(state, workspace, &view).await?;
+    Ok(access.get(&oid.to_string()).map(|&w| {
+        if w {
+            AccessLevel::Edit
+        } else {
+            AccessLevel::Comment
+        }
+    }))
+}
+
+/// Whether `user` may open page `oid`, and so read its comments.
 pub async fn may_open_page(
     state: &AppState,
     workspace: Uuid,
     user: Uuid,
     oid: Uuid,
 ) -> ApiResult<bool> {
-    let db = state.db()?;
-    let Some(role) = doctree_db::member_role(db, workspace, user).await? else {
-        return Ok(false);
-    };
-    let Some(head) = doctree_db::collab_head(db, oid).await? else {
-        return Ok(false);
-    };
-    if head.workspace_id != workspace || head.kind != "document" {
-        return Ok(false);
-    }
-    if role != "guest" {
-        return Ok(crate::private::may_open(head.owner_id, user));
-    }
-    if head.owner_id.is_some() {
-        return Ok(false);
-    }
-    let view = crate::guests::guest_view(state, workspace, user).await?;
-    let access = crate::guests::guest_access(state, workspace, &view).await?;
-    Ok(access.contains_key(&oid.to_string()))
+    Ok(page_level(state, workspace, user, oid).await?.is_some())
 }
 
-async fn require_page(state: &AppState, workspace: Uuid, user: Uuid, oid: Uuid) -> ApiResult<()> {
-    if may_open_page(state, workspace, user, oid).await? {
-        Ok(())
-    } else {
-        Err(ApiError::not_found("no_page", "There is no such page."))
+/// A page `user` may open, at `need` or above (comments: Comment to write).
+async fn require_page(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    oid: Uuid,
+    need: AccessLevel,
+) -> ApiResult<()> {
+    match page_level(state, workspace, user, oid).await? {
+        None => Err(ApiError::not_found("no_page", "There is no such page.")),
+        level => crate::access::require(level, need).map(|_| ()),
     }
 }
 
-/// A thread of `workspace` that `user` may see.
+/// A thread of `workspace` that `user` may see, on a page they may use at `need`.
 async fn require_thread(
     state: &AppState,
     workspace: Uuid,
     user: Uuid,
     thread: Uuid,
+    need: AccessLevel,
 ) -> ApiResult<doctree_db::ThreadRow> {
     let missing = || ApiError::not_found("no_thread", "There is no such comment.");
     let t = doctree_db::thread(state.db()?, thread)
         .await?
         .ok_or_else(missing)?;
-    if t.workspace_id != workspace || !may_open_page(state, workspace, user, t.oid).await? {
+    if t.workspace_id != workspace {
         return Err(missing());
     }
+    match page_level(state, workspace, user, t.oid).await? {
+        None => return Err(missing()),
+        level => crate::access::require(level, need)?,
+    };
     Ok(t)
 }
 
@@ -398,7 +427,7 @@ pub async fn list(
     AuthUser(user): AuthUser,
     Path((workspace, oid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Threads>> {
-    require_page(&state, workspace, user, oid).await?;
+    require_page(&state, workspace, user, oid, AccessLevel::View).await?;
     Ok(Json(threads_out(&state, oid).await?))
 }
 
@@ -409,7 +438,7 @@ pub async fn create(
     Path((workspace, oid)): Path<(Uuid, Uuid)>,
     Json(req): Json<NewThread>,
 ) -> ApiResult<Json<Created>> {
-    require_page(&state, workspace, user, oid).await?;
+    require_page(&state, workspace, user, oid, AccessLevel::Comment).await?;
     let body = clean_body(&req.body)?;
     let (Some(start), Some(end)) = (unhex(&req.anchor_start), unhex(&req.anchor_end)) else {
         return Err(ApiError::bad_request(
@@ -504,7 +533,7 @@ pub async fn reply(
     Path((workspace, thread)): Path<(Uuid, Uuid)>,
     Json(req): Json<NewComment>,
 ) -> ApiResult<Json<Created>> {
-    let t = require_thread(&state, workspace, user, thread).await?;
+    let t = require_thread(&state, workspace, user, thread, AccessLevel::Comment).await?;
     let body = clean_body(&req.body)?;
     count_comment(&state, user)?;
     let mentions = valid_mentions(&state, workspace, t.oid, &req.mentions).await?;
@@ -547,7 +576,7 @@ pub async fn resolve(
     Path((workspace, thread)): Path<(Uuid, Uuid)>,
     Json(req): Json<Resolve>,
 ) -> ApiResult<StatusCode> {
-    let t = require_thread(&state, workspace, user, thread).await?;
+    let t = require_thread(&state, workspace, user, thread, AccessLevel::Comment).await?;
     doctree_db::set_resolved(state.db()?, thread, req.resolved.then_some(user)).await?;
     comments_changed(&state, workspace, t.oid);
     Ok(StatusCode::NO_CONTENT)
@@ -561,7 +590,7 @@ async fn own_comment(
     thread: Uuid,
     comment: Uuid,
 ) -> ApiResult<(doctree_db::ThreadRow, doctree_db::CommentRow)> {
-    let t = require_thread(state, workspace, user, thread).await?;
+    let t = require_thread(state, workspace, user, thread, AccessLevel::Comment).await?;
     let c = doctree_db::comment(state.db()?, comment)
         .await?
         .filter(|c| c.thread_id == thread)

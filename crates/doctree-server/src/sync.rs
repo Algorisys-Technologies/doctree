@@ -30,6 +30,7 @@ use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::access::AccessLevel;
 use crate::auth::verify_access;
 use crate::hub::Event;
 
@@ -78,6 +79,15 @@ fn refused(oid: &[u8], (code, message): (&str, String)) -> Vec<Message> {
         })));
     }
     out
+}
+
+/// Tell the client it may read a doc but not change it.
+fn read_only(oid: Uuid) -> Message {
+    frame(Body::AccessChanged(AccessChanged {
+        oid: oid.as_bytes().to_vec(),
+        can_read: true,
+        can_write: false,
+    }))
 }
 
 pub fn kind_name(kind: CollabKind) -> Option<&'static str> {
@@ -141,6 +151,13 @@ struct Conn<'a> {
     presence: HashMap<Uuid, HashMap<u64, u64>>,
     /// For guests: the pages they may open, and whether they may edit them.
     guest: Option<GuestAccess>,
+    /// For members: the restricted pages they may open, at what level (read
+    /// when first needed, again after access changes).
+    scopes: Option<HashMap<Uuid, AccessLevel>>,
+    /// Attached docs of restricted pages: their scope and the level they were opened at.
+    scoped: HashMap<Uuid, (Uuid, AccessLevel)>,
+    /// Groups or lists changed since `scopes` was read.
+    scopes_stale: bool,
 }
 
 struct GuestAccess {
@@ -170,6 +187,9 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
         attached: HashMap::new(),
         presence: HashMap::new(),
         guest,
+        scopes: None,
+        scoped: HashMap::new(),
+        scopes_stale: false,
     };
     let mut recheck = tokio::time::interval(GUEST_RECHECK);
     tracing::debug!(conn = conn.id, %user, %workspace, "socket open");
@@ -241,6 +261,10 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
                     if event.oid == workspace && let Some(g) = conn.guest.as_mut() {
                         g.stale = true;
                     }
+                    // Groups or restricted pages' lists changed: members recheck soon.
+                    if event.oid == workspace && event.frame.is_empty() && conn.guest.is_none() {
+                        conn.scopes_stale = true;
+                    }
                     if event.frame.is_empty() {
                         // A doc's privacy changed: close it if we may no longer open it.
                         if event.oid != workspace && conn.attached.contains_key(&event.oid) {
@@ -275,9 +299,14 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
             _ = ping.tick() => {
                 if socket.send(Message::Ping(Bytes::new())).await.is_err() { break; }
             }
-            _ = recheck.tick(), if conn.guest.as_ref().is_some_and(|g| g.stale) => {
+            _ = recheck.tick(), if conn.guest.as_ref().is_some_and(|g| g.stale) || conn.scopes_stale => {
+                let replies = if conn.guest.is_some() {
+                    conn.recheck_guest().await
+                } else {
+                    conn.recheck_scopes().await
+                };
                 let mut failed = false;
-                for reply in conn.recheck_guest().await {
+                for reply in replies {
                     if socket.send(reply).await.is_err() { failed = true; break; }
                 }
                 if failed { break; }
@@ -345,13 +374,25 @@ impl Conn<'_> {
         let name =
             kind_name(kind).ok_or(("bad_kind", "Say what kind of doc this is.".to_owned()))?;
         // The folder doc's id is the workspace id; a member's private folder has
-        // an id made from theirs. Nothing else is a folder.
+        // an id made from theirs; a restricted page's folder is in its scope.
+        // Nothing else is a folder.
         let private_folder = crate::private::private_folder_id(self.workspace, self.user);
-        let folder_id = oid == self.workspace || (self.guest.is_none() && oid == private_folder);
+        let mut folder_id =
+            oid == self.workspace || (self.guest.is_none() && oid == private_folder);
+        if kind == CollabKind::Folder && !folder_id && self.guest.is_none() {
+            let db = self
+                .state
+                .db()
+                .map_err(|_| ("no_database", String::new()))?;
+            folder_id = doctree_db::scope_of_folder(db, oid)
+                .await
+                .map_err(internal)?
+                .is_some();
+        }
         if (kind == CollabKind::Folder) != folder_id {
             return Err((
                 "bad_kind",
-                "Only the workspace's folder and your private folder are folders.".into(),
+                "Only the workspace's folder, your private folder and restricted pages' folders are folders.".into(),
             ));
         }
         if self.guest.is_some() {
@@ -415,6 +456,10 @@ impl Conn<'_> {
         if !crate::private::may_open(head.owner_id, self.user) {
             return Err(("forbidden", "This page is private.".into()));
         }
+        let level = self.level_of(head.scope_id).await?;
+        let Some(level) = level else {
+            return Err(("forbidden", "This page is restricted.".into()));
+        };
         let seq = updates
             .last()
             .map_or(head.compacted_seq, |(seq, _)| *seq.max(&head.compacted_seq));
@@ -428,8 +473,13 @@ impl Conn<'_> {
         .map_err(|e| ("bad_state_vector", e.to_string()))?;
 
         self.open_doc(oid, kind);
+        self.note_scoped(oid, head.scope_id, level);
         let oid_bytes = oid.as_bytes().to_vec();
-        Ok(vec![
+        let mut out = Vec::new();
+        if level < AccessLevel::Edit {
+            out.push(read_only(oid));
+        }
+        out.extend([
             frame(Body::Update(Update {
                 oid: oid_bytes.clone(),
                 kind: kind as i32,
@@ -441,7 +491,8 @@ impl Conn<'_> {
                 kind: kind as i32,
                 state_vector: our_sv,
             })),
-        ])
+        ]);
+        Ok(out)
     }
 
     /// Several SyncRequests, answered as `attach` answers each, with the docs
@@ -572,6 +623,24 @@ impl Conn<'_> {
                 ));
                 continue;
             }
+            let level = match self.level_of(doc.head.scope_id).await {
+                Ok(Some(level)) => level,
+                Ok(None) => {
+                    out.extend(refused(
+                        oid.as_bytes(),
+                        ("forbidden", "This page is restricted.".into()),
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    out.push(error(e));
+                    continue;
+                }
+            };
+            self.note_scoped(oid, doc.head.scope_id, level);
+            if level < AccessLevel::Edit {
+                out.push(read_only(oid));
+            }
             ready.push((oid, kind, sv, doc));
         }
         let replies = tokio::task::spawn_blocking(move || {
@@ -643,6 +712,16 @@ impl Conn<'_> {
                 "You can view this page but not edit it.".into(),
             ));
         }
+        if self
+            .scoped
+            .get(&oid)
+            .is_some_and(|(_, level)| *level < AccessLevel::Edit)
+        {
+            return Err((
+                "read_only",
+                "You can view this page but not edit it.".into(),
+            ));
+        }
         doctree_collab::validate_update(&update.update)
             .map_err(|e| ("bad_update", e.to_string()))?;
         Ok((oid, kind))
@@ -684,6 +763,14 @@ impl Conn<'_> {
             // and this is retried.
             if kind == CollabKind::Database
                 && let Err((code, message)) = self.own_new_rows(oid, &update.update).await
+            {
+                out.push(notice(Level::Error, code, &message));
+                continue;
+            }
+            // Pages moved into a restricted page, or back to the workspace's tree,
+            // take that place (with their rows and synced blocks).
+            if kind == CollabKind::Folder
+                && let Err((code, message)) = self.place_pages(oid, &update.update).await
             {
                 out.push(notice(Level::Error, code, &message));
                 continue;
@@ -752,6 +839,17 @@ impl Conn<'_> {
         let head = doctree_db::collab_head(db, database)
             .await
             .map_err(internal)?;
+        // Rows of a restricted database are restricted with it.
+        if let Some(scope) = head.as_ref().and_then(|h| h.scope_id) {
+            let docs: Vec<(Uuid, &str)> = rows
+                .iter()
+                .flat_map(|r| [(*r, "row"), (Uuid::new_v5(r, b"body"), "document")])
+                .collect();
+            crate::access::place(self.state, self.workspace, &docs, Some(scope), self.user)
+                .await
+                .map_err(|e| (e.code, e.message))?;
+            return Ok(());
+        }
         if head.and_then(|h| h.owner_id) != Some(self.user) {
             return Ok(());
         }
@@ -770,6 +868,51 @@ impl Conn<'_> {
                 },
             );
         }
+        Ok(())
+    }
+
+    /// Pages added to the workspace's folder or to a restricted page's go there:
+    /// a move between them is a delete from one folder doc and an add to the
+    /// other. (Private pages are made private by the app's privacy call.)
+    async fn place_pages(&self, folder: Uuid, update: &[u8]) -> Result<(), (&'static str, String)> {
+        // Most folder edits add no page; only an update naming a kind is read.
+        if !update.windows(4).any(|w| w == b"kind") {
+            return Ok(());
+        }
+        let db = self
+            .state
+            .db()
+            .map_err(|_| ("no_database", String::new()))?;
+        let scope = if folder == self.workspace {
+            None
+        } else {
+            match doctree_db::scope_of_folder(db, folder)
+                .await
+                .map_err(internal)?
+            {
+                Some(s) => Some(s.page_id),
+                None => return Ok(()),
+            }
+        };
+        let update = update.to_vec();
+        let pages =
+            tokio::task::spawn_blocking(move || doctree_collab::folder::pages_in_update(&update))
+                .await
+                .map_err(internal)?;
+        let pages: Vec<(Uuid, &str)> = pages
+            .iter()
+            .filter_map(|(id, kind)| Some((Uuid::parse_str(id).ok()?, kind.as_str())))
+            .filter(|(_, kind)| matches!(*kind, "document" | "database"))
+            .collect();
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let docs = crate::access::with_parts(self.state, self.workspace, &pages)
+            .await
+            .map_err(|e| (e.code, e.message))?;
+        crate::access::place(self.state, self.workspace, &docs, scope, self.user)
+            .await
+            .map_err(|e| (e.code, e.message))?;
         Ok(())
     }
 
@@ -897,9 +1040,23 @@ impl Conn<'_> {
         let Ok(head) = doctree_db::collab_head(db, oid).await else {
             return vec![];
         };
-        if head.is_some_and(|h| crate::private::may_open(h.owner_id, self.user)) {
-            return vec![];
+        // Still readable (it may have moved into or out of a restricted page):
+        // keep it, and say so if its edit rights changed.
+        if let Some(h) = head.filter(|h| crate::private::may_open(h.owner_id, self.user))
+            && let Ok(Some(level)) = self.level_of(h.scope_id).await
+        {
+            let before = self.scoped.get(&oid).map_or(AccessLevel::Edit, |(_, l)| *l);
+            self.note_scoped(oid, h.scope_id, level);
+            if (level == AccessLevel::Edit) == (before == AccessLevel::Edit) {
+                return vec![];
+            }
+            return vec![frame(Body::AccessChanged(AccessChanged {
+                oid: oid.as_bytes().to_vec(),
+                can_read: true,
+                can_write: level == AccessLevel::Edit,
+            }))];
         }
+        self.scoped.remove(&oid);
         self.close_doc(oid);
         self.clear_presence(oid);
         vec![frame(Body::AccessChanged(AccessChanged {
@@ -907,6 +1064,85 @@ impl Conn<'_> {
             can_read: false,
             can_write: false,
         }))]
+    }
+
+    /// What this member may do with docs of `scope` (None: outside any). Guests'
+    /// access is their shared pages', checked apart.
+    async fn level_of(
+        &mut self,
+        scope: Option<Uuid>,
+    ) -> Result<Option<AccessLevel>, (&'static str, String)> {
+        let Some(scope) = scope else {
+            return Ok(Some(AccessLevel::Edit));
+        };
+        if self.guest.is_some() {
+            return Ok(Some(AccessLevel::Edit));
+        }
+        let known = self.scopes.as_ref().and_then(|s| s.get(&scope).copied());
+        // Not read yet, or a restricted page this connection has not heard of
+        // since lists changed (the change is announced before docs move in).
+        if self.scopes.is_none() || (known.is_none() && self.scopes_stale) {
+            self.scopes = Some(
+                crate::access::readable_scopes(self.state, self.workspace, self.user)
+                    .await
+                    .map_err(|_| internal("restricted pages"))?,
+            );
+            return Ok(self.scopes.as_ref().and_then(|s| s.get(&scope).copied()));
+        }
+        Ok(known)
+    }
+
+    /// Remember the level an attached doc of a restricted page was opened at.
+    fn note_scoped(&mut self, oid: Uuid, scope: Option<Uuid>, level: AccessLevel) {
+        match scope {
+            Some(scope) if self.guest.is_none() => {
+                self.scoped.insert(oid, (scope, level));
+            }
+            _ => {
+                self.scoped.remove(&oid);
+            }
+        }
+    }
+
+    /// After groups or restricted pages' lists changed: close what this member
+    /// may no longer open, report changed edit rights, and have the client
+    /// reload its restricted pages.
+    async fn recheck_scopes(&mut self) -> Vec<Message> {
+        self.scopes_stale = false;
+        let Ok(now) = crate::access::readable_scopes(self.state, self.workspace, self.user).await
+        else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        for (oid, (scope, before)) in self.scoped.clone() {
+            let after = now.get(&scope).copied();
+            if after == Some(before) {
+                continue;
+            }
+            match after {
+                None => {
+                    self.scoped.remove(&oid);
+                    self.close_doc(oid);
+                    self.clear_presence(oid);
+                }
+                Some(level) => {
+                    self.scoped.insert(oid, (scope, level));
+                    // View and Comment both read only: nothing to tell.
+                    if (level == AccessLevel::Edit) == (before == AccessLevel::Edit) {
+                        continue;
+                    }
+                }
+            }
+            out.push(frame(Body::AccessChanged(AccessChanged {
+                oid: oid.as_bytes().to_vec(),
+                can_read: after.is_some(),
+                can_write: after == Some(AccessLevel::Edit),
+            })));
+        }
+        self.scopes = Some(now);
+        // Restricted pages may have come or gone from the tree.
+        out.push(notice(Level::Info, "tree_changed", ""));
+        out
     }
 
     /// Tell everyone that this connection's cursors on `oid` are gone.
