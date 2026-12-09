@@ -5,6 +5,8 @@ export const CollabKind = {
   Document: 3,
   Database: 4,
   Row: 5,
+  /** A synced block's content, shown on any number of pages. */
+  Block: 6,
 } as const;
 export type CollabKind = (typeof CollabKind)[keyof typeof CollabKind];
 

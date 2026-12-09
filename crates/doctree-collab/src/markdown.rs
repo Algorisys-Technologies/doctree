@@ -722,6 +722,21 @@ fn attr_json<T: ReadTxn>(el: &XmlElementRef, txn: &T) -> HashMap<String, Value> 
         .collect()
 }
 
+/// The docs of a page's synced blocks, once each, in reading order.
+pub fn synced_blocks<T: ReadTxn>(content: &XmlFragmentRef, txn: &T) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for block in reading_order(content, txn) {
+        if block.kind == "embed"
+            && str_attr(&block.attrs, "kind") == "synced"
+            && let Some(id) = Some(str_attr(&block.attrs, "ref")).filter(|r| !r.is_empty())
+            && !out.iter().any(|o| o == id)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    out
+}
+
 /// A page's blocks in reading order: the blocks of a columns block, column by
 /// column, shifted by its indent.
 fn reading_order<T: ReadTxn>(content: &XmlFragmentRef, txn: &T) -> Vec<ReadBlock> {
@@ -1198,6 +1213,40 @@ mod tests {
             md,
             "- Plan\n  - Week **1**\n- Budget\n\n## Plan\n\n### Week **1**\n\n## Budget\n"
         );
+    }
+
+    #[test]
+    fn synced_blocks_are_found_in_columns_too() {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        let embed = |kind: &str, id: &str| Block {
+            kind: "embed".into(),
+            indent: 0,
+            attrs: vec![
+                ("kind".into(), Any::from(kind)),
+                ("ref".into(), Any::from(id)),
+            ],
+            inline: vec![],
+            code: None,
+            rows: None,
+        };
+        let blocks = vec![
+            embed("synced", "a"),
+            embed("database", "d"),
+            embed("synced", "a"),
+            embed("synced", ""),
+        ];
+        write_blocks(&mut doc.transact_mut(), &content, 0, &blocks);
+        // And one in a column.
+        {
+            let mut txn = doc.transact_mut();
+            let columns = content.push_back(&mut txn, XmlElementPrelim::empty("columns"));
+            let column = columns.push_back(&mut txn, XmlElementPrelim::empty("column"));
+            let b = column.push_back(&mut txn, XmlElementPrelim::empty("embed"));
+            b.insert_attribute(&mut txn, "kind", "synced");
+            b.insert_attribute(&mut txn, "ref", "b");
+        }
+        assert_eq!(synced_blocks(&content, &doc.transact()), vec!["a", "b"]);
     }
 
     #[test]

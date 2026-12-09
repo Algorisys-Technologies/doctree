@@ -11,6 +11,17 @@ import { contentOf, type Workspace } from "./workspace";
 
 // ---- export --------------------------------------------------------------
 
+/** A synced block's content as Markdown (what is inside it is not followed further). */
+async function syncedMarkdown(ws: Workspace, id: string): Promise<string> {
+  const h = ws.openCollab(id, CollabKind.Block);
+  try {
+    await h.ready;
+    return toMarkdown(yXmlFragmentToProseMirrorRootNode(contentOf(h.doc), schema)).trimEnd();
+  } finally {
+    void h.destroy();
+  }
+}
+
 /** A page as Markdown: its title, then its content. Databases become tables; pictures are put inline. */
 export async function pageMarkdown(ws: Workspace, pageId: string): Promise<string> {
   const meta = ws.folder.meta(pageId);
@@ -21,11 +32,16 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
     await h.ready;
     const doc = yXmlFragmentToProseMirrorRootNode(contentOf(h.doc), schema);
     const tables = new Map<string, string>();
+    const synced = new Map<string, string>();
     const pictures = new Map<string, string>();
     const work: Promise<void>[] = [];
     // Blocks in columns count too: look below the page's own blocks.
     doc.descendants((block) => {
       const { kind, ref, src } = block.attrs as { kind?: string; ref?: string; src?: string };
+      if (block.type.name === "embed" && kind === "synced" && ref && !synced.has(ref)) {
+        synced.set(ref, "");
+        work.push(syncedMarkdown(ws, ref).then((m) => void synced.set(ref, m)));
+      }
       if (block.type.name === "embed" && kind === "database" && ref && !tables.has(ref)) {
         tables.set(ref, "");
         work.push(databaseTable(ws, ref).then((t) => void tables.set(ref, t)));
@@ -46,7 +62,9 @@ export async function pageMarkdown(ws: Workspace, pageId: string): Promise<strin
       title +
       toMarkdown(doc, {
         embed: ({ kind, ref }) =>
-          kind === "database"
+          kind === "synced"
+            ? (synced.get(ref) ?? "")
+            : kind === "database"
             ? (tables.get(ref) ?? "")
             : kind === "page"
               ? // A sub-page: its name, as a line of its own.

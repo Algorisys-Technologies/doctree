@@ -42,6 +42,7 @@ enum CollabKind {
   COLLAB_KIND_DOCUMENT = 3;
   COLLAB_KIND_DATABASE = 4;
   COLLAB_KIND_ROW = 5;      // one doc per database row
+  COLLAB_KIND_BLOCK = 6;    // a synced block's content, shown on any number of pages
 }
 
 // "This is what I have": the sender's Yjs state vector (v1 encoding) for a doc.

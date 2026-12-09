@@ -73,6 +73,7 @@ fn kind_name(kind: CollabKind) -> Option<&'static str> {
         CollabKind::Document => "document",
         CollabKind::Database => "database",
         CollabKind::Row => "row",
+        CollabKind::Block => "block",
         CollabKind::Unspecified => return None,
     })
 }
@@ -339,7 +340,7 @@ impl Conn<'_> {
         if self.guest.is_some() {
             if !matches!(
                 kind,
-                CollabKind::Document | CollabKind::Database | CollabKind::Row
+                CollabKind::Document | CollabKind::Database | CollabKind::Row | CollabKind::Block
             ) {
                 return Err(("forbidden", "Guests open shared pages only.".into()));
             }
@@ -448,7 +449,10 @@ impl Conn<'_> {
                 Ok(oid)
                     if matches!(
                         kind,
-                        CollabKind::Document | CollabKind::Database | CollabKind::Row
+                        CollabKind::Document
+                            | CollabKind::Database
+                            | CollabKind::Row
+                            | CollabKind::Block
                     ) && oid != self.workspace =>
                 {
                     simple.push((oid, kind, req.state_vector))

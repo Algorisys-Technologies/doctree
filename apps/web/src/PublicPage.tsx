@@ -1,4 +1,5 @@
 import { Match, Switch, createResource } from "solid-js";
+import { render } from "solid-js/web";
 import { jsonAdapter, type EmbedRenderer, type FileHandler, type JSONDoc } from "@doctree/block-editor-core";
 import { BlockEditor } from "@doctree/block-editor-solid";
 import { tocEmbeds } from "./blocks/Toc";
@@ -10,6 +11,8 @@ interface PublicDoc {
   name: string;
   icon: string;
   doc: JSONDoc;
+  /** The content of the page's synced blocks, by doc id. */
+  synced?: Record<string, JSONDoc>;
 }
 
 /** The `#/pub/<slug>` link of a published page. */
@@ -31,11 +34,21 @@ export function PublicPage(props: { slug: string }) {
     // Stored pictures are served through the published page.
     resolve: (src) => (src.startsWith(FILE_SCHEME) ? `${base}/files/${src.split("/").pop()}` : src),
   };
-  const embeds: EmbedRenderer = (host, attrs, ctx) => {
+  const embeds = (synced: Record<string, JSONDoc>): EmbedRenderer => (host, attrs, ctx) => {
+    const content = attrs.kind === "synced" ? synced[attrs.ref] : undefined;
+    if (content) {
+      // Its blocks, drawn as the page's own (a synced block inside is not followed).
+      const dispose = render(
+        () => <BlockEditor adapter={jsonAdapter({ content })} editable={false} files={files} embeds={embeds({})} math={renderMath} />,
+        host,
+      );
+      return { destroy: dispose };
+    }
     // Readers have no account: bookmarks show their address, without a preview.
     const drawn = tocEmbeds(host, attrs, ctx) ?? linkEmbeds(undefined, "")(host, attrs, ctx);
     if (drawn) return drawn;
-    host.textContent = attrs.kind === "page" ? "📄 A page that is not published." : "A database that is not published.";
+    host.textContent =
+      attrs.kind === "page" ? "📄 A page that is not published." : attrs.kind === "synced" ? "A synced block that is not published." : "A database that is not published.";
     host.classList.add("dt-pub-embed");
     return { destroy: () => {} };
   };
@@ -60,7 +73,7 @@ export function PublicPage(props: { slug: string }) {
                 {p.icon ? `${p.icon} ` : ""}
                 {p.name || "Untitled"}
               </h1>
-              <BlockEditor adapter={jsonAdapter({ content: p.doc })} editable={false} files={files} embeds={embeds} math={renderMath} />
+              <BlockEditor adapter={jsonAdapter({ content: p.doc })} editable={false} files={files} embeds={embeds(p.synced ?? {})} math={renderMath} />
             </article>
           )}
         </Match>

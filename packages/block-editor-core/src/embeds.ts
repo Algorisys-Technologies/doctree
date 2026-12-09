@@ -20,6 +20,8 @@ export interface EmbedContext {
   remove(): void;
   /** Change the block's `kind` or `ref` (a new kind draws the block again). */
   set(attrs: Partial<EmbedAttrs>): void;
+  /** Put these blocks (as ProseMirror JSON) in the embed's place. */
+  replace(blocks: unknown[]): void;
 }
 
 /** What the app returns for one embed it has drawn. */
@@ -91,6 +93,12 @@ export class EmbedView implements NodeView {
         const pos = this.getPos();
         if (pos === undefined || !this.view.editable) return;
         this.view.dispatch(this.view.state.tr.setNodeMarkup(pos, undefined, { ...this.node.attrs, ...attrs }));
+      },
+      replace: (blocks) => {
+        const pos = this.getPos();
+        if (pos === undefined || !this.view.editable) return;
+        const nodes = blocks.map((b) => schema.nodeFromJSON(b));
+        this.view.dispatch(this.view.state.tr.replaceWith(pos, pos + this.node.nodeSize, nodes).scrollIntoView());
       },
     };
   }

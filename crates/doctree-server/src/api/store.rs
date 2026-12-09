@@ -29,6 +29,7 @@ pub fn kind_of(name: &str) -> CollabKind {
         "document" => CollabKind::Document,
         "database" => CollabKind::Database,
         "row" => CollabKind::Row,
+        "block" => CollabKind::Block,
         _ => CollabKind::Unspecified,
     }
 }

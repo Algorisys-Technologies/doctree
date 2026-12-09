@@ -1,5 +1,7 @@
 //! Pages: the tree, documents as Markdown, and creating, moving and trashing.
 
+use std::collections::HashMap;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -151,8 +153,50 @@ pub(super) fn no_page() -> ApiError {
     ApiError::not_found("no_page", "There is no such page.")
 }
 
-/// The Markdown of a document, with mentions of pages as their names.
-pub(super) fn document_markdown(doc: &Doc, folders: &Folders) -> String {
+/// The Markdown of a page, its synced blocks' content included.
+pub(super) async fn page_markdown(
+    store: &Store<'_>,
+    doc: &Doc,
+    folders: &Folders,
+) -> ApiResult<String> {
+    let refs: Vec<Uuid> = {
+        let content = doc.get_or_insert_xml_fragment("content");
+        let txn = doc.transact();
+        markdown::synced_blocks(&content, &txn)
+            .iter()
+            .filter_map(|r| Uuid::parse_str(r).ok())
+            .collect()
+    };
+    let mut synced = HashMap::new();
+    if !refs.is_empty() {
+        // Only synced blocks' docs: a page's id in a synced block's place shows nothing.
+        let kinds = doctree_db::collab_kinds(store.state.db()?, &refs).await?;
+        let blocks: Vec<Uuid> = refs
+            .into_iter()
+            .filter(|r| {
+                kinds
+                    .get(r)
+                    .is_some_and(|(ws, k)| *ws == store.workspace && k == "block")
+            })
+            .collect();
+        for (oid, block) in store.read_many(&blocks, Doc::clone).await? {
+            // A synced block inside a synced block is not followed.
+            synced.insert(
+                oid.to_string(),
+                document_markdown(&block, folders, &HashMap::new()),
+            );
+        }
+    }
+    Ok(document_markdown(doc, folders, &synced))
+}
+
+/// The Markdown of a document, with mentions of pages as their names and
+/// synced blocks as `synced` has them (by doc id).
+pub(super) fn document_markdown(
+    doc: &Doc,
+    folders: &Folders,
+    synced: &HashMap<String, String>,
+) -> String {
     let content = doc.get_or_insert_xml_fragment("content");
     let txn = doc.transact();
     let mention = |kind: &str, id: &str, label: &str| {
@@ -166,7 +210,12 @@ pub(super) fn document_markdown(doc: &Doc, folders: &Folders) -> String {
         }))
     };
     let embed = |kind: &str, id: &str| {
-        if kind == "page" {
+        if kind == "synced" {
+            synced
+                .get(id)
+                .map(|md| md.trim_end().to_owned())
+                .unwrap_or_default()
+        } else if kind == "page" {
             format!(
                 "📄 {}",
                 escape_text(
@@ -244,7 +293,7 @@ pub async fn get(
     let mut view = folders.view(f, private, &meta.id);
     if meta.kind == "document" {
         let md = match store.read(page).await? {
-            Some(l) => document_markdown(&l.doc, &folders),
+            Some(l) => page_markdown(&store, &l.doc, &folders).await?,
             None => String::new(),
         };
         view.markdown = Some(md);
@@ -635,10 +684,10 @@ async fn write_content(
         }
     }
     let mut view = folders.view(f, private, &meta.id);
-    view.markdown = store
-        .read(page)
-        .await?
-        .map(|l| document_markdown(&l.doc, &folders));
+    view.markdown = match store.read(page).await? {
+        Some(l) => Some(page_markdown(&store, &l.doc, &folders).await?),
+        None => None,
+    };
     Ok(view)
 }
 

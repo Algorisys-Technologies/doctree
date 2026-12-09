@@ -23,6 +23,9 @@ web, the desktop and mobile.
   images, file attachments, and equations (block and inline, written in TeX and
   drawn with KaTeX).
 - A table of contents block that lists the page's headings and stays up to date.
+- Synced blocks: blocks that stay the same on every page you paste them
+  into. Edit any copy and all of them change. "Unsync" turns one copy into
+  ordinary blocks.
 - Bookmarks: a card with the linked page's title, description and picture.
   The server reads these. It only fetches public http(s) addresses.
 - Embeds: YouTube, Vimeo, Loom, Figma, CodePen, Spotify, Google Docs and

@@ -99,7 +99,7 @@ erDiagram
     collab {
         uuid oid PK "the Yjs doc's id"
         uuid workspace_id FK
-        collab_kind kind "folder | user | document | database | row"
+        collab_kind kind "folder | user | document | database | row | block"
         bytea state "compacted Yjs v1 update"
         bytea state_vector
         bigint compacted_seq

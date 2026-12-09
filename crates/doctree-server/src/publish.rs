@@ -95,6 +95,67 @@ pub struct PublicPage {
     name: String,
     icon: String,
     doc: Value,
+    /// The content of the page's synced blocks, by doc id.
+    synced: std::collections::HashMap<String, Value>,
+}
+
+/// Synced blocks a published page shows at most.
+const MAX_SYNCED: usize = 100;
+
+/// The doc ids of the synced blocks in a page's JSON, once each.
+fn synced_refs(doc: &Value, out: &mut Vec<Uuid>) {
+    match doc {
+        Value::Object(node) => {
+            let attrs = node.get("attrs");
+            let attr = |k: &str| attrs.and_then(|a| a.get(k)).and_then(Value::as_str);
+            if node.get("type").and_then(Value::as_str) == Some("embed")
+                && attr("kind") == Some("synced")
+                && let Some(id) = attr("ref").and_then(|r| Uuid::parse_str(r).ok())
+                && !out.contains(&id)
+            {
+                out.push(id);
+            }
+            if let Some(c) = node.get("content") {
+                synced_refs(c, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|i| synced_refs(i, out)),
+        _ => {}
+    }
+}
+
+/// The content of the synced blocks a page shows, as the publisher may read them.
+async fn synced_content(
+    state: &AppState,
+    published: &doctree_db::Published,
+    doc: &Value,
+) -> ApiResult<std::collections::HashMap<String, Value>> {
+    let mut refs = Vec::new();
+    synced_refs(doc, &mut refs);
+    refs.truncate(MAX_SYNCED);
+    let db = state.db()?;
+    let mut out = std::collections::HashMap::new();
+    for oid in refs {
+        let updates = doctree_db::pending_updates(db, oid).await?;
+        let Some(head) = doctree_db::collab_head(db, oid).await? else {
+            continue;
+        };
+        // Only synced blocks' docs of this workspace: never another page in their place.
+        if head.workspace_id != published.workspace_id
+            || head.kind != "block"
+            || !crate::private::may_open(head.owner_id, published.published_by)
+        {
+            continue;
+        }
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let json =
+            tokio::task::spawn_blocking(move || doctree_collab::page_json(&head.state, &logs))
+                .await
+                .map_err(ApiError::internal)?
+                .map_err(ApiError::internal)?;
+        out.insert(oid.to_string(), json);
+    }
+    Ok(out)
 }
 
 /// The published page behind a slug, if it may still be shown.
@@ -164,12 +225,14 @@ async fn find(state: &AppState, slug: &str) -> ApiResult<(doctree_db::Published,
         .await
         .map_err(ApiError::internal)?
         .map_err(ApiError::internal)?;
+    let synced = synced_content(state, &published, &doc).await?;
     Ok((
         published,
         PublicPage {
             name: meta.name,
             icon: meta.icon,
             doc,
+            synced,
         },
     ))
 }
@@ -189,7 +252,7 @@ pub async fn file(
 ) -> ApiResult<Response> {
     let (published, page) = find(&state, &slug).await?;
     let src = format!("doctree-file:{}/{file}", published.workspace_id);
-    if !shows_file(&page.doc, &src) {
+    if !shows_file(&page.doc, &src) && !page.synced.values().any(|d| shows_file(d, &src)) {
         return Err(ApiError::not_found("file_not_found", "No such file."));
     }
     let row = doctree_db::file(state.db()?, published.workspace_id, file)

@@ -596,6 +596,22 @@ pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<Collab
     .await
 }
 
+/// The workspace and kind of each of these docs that exists (deleted ones too).
+pub async fn collab_kinds(
+    pool: &PgPool,
+    oids: &[Uuid],
+) -> sqlx::Result<std::collections::HashMap<Uuid, (Uuid, String)>> {
+    if oids.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT oid, workspace_id, kind::text FROM collab WHERE oid = ANY($1)")
+            .bind(oids)
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(o, w, k)| (o, (w, k))).collect())
+}
+
 /// Make sure a doc row exists (empty state). Returns the workspace it belongs to.
 ///
 /// Reads first: opening a doc that exists must not write (an upsert would lock

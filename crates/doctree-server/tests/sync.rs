@@ -3771,3 +3771,148 @@ async fn updates_sent_back_to_back_are_stored_together_and_acked_in_order() {
         assert_eq!(name.to_string(&fresh.transact()), format!("row {i}"));
     }
 }
+
+#[tokio::test]
+async fn synced_blocks_go_with_the_pages_that_show_them() {
+    use yrs::{
+        Map as _, MapPrelim, WriteTxn as _, Xml as _, XmlElementPrelim, XmlFragment as _,
+        XmlTextPrelim,
+    };
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    // A page, a page that is not shared, a synced block, and a synced block nobody opened yet.
+    let (page, secret, block, unborn) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        let pages = txn.get_or_insert_map("pages");
+        for (id, name) in [(page, "Team"), (secret, "Salaries")] {
+            pages.insert(
+                txn,
+                id.to_string(),
+                MapPrelim::from([
+                    ("name".to_owned(), yrs::Any::from(name)),
+                    ("kind".to_owned(), yrs::Any::from("document")),
+                ]),
+            );
+        }
+    })
+    .await;
+    let paragraph = |txn: &mut yrs::TransactionMut, words: &str| {
+        let content = txn.get_or_insert_xml_fragment("content");
+        let p = content.push_back(txn, XmlElementPrelim::empty("paragraph"));
+        p.push_back(txn, XmlTextPrelim::new(words));
+    };
+    let block_doc = yrs::Doc::new();
+    attach(&mut a, block, CollabKind::Block, &block_doc).await;
+    push(&mut a, block, CollabKind::Block, &block_doc, |txn| {
+        paragraph(txn, "Office hours: Tuesdays")
+    })
+    .await;
+    let secret_doc = yrs::Doc::new();
+    attach(&mut a, secret, CollabKind::Document, &secret_doc).await;
+    push(&mut a, secret, CollabKind::Document, &secret_doc, |txn| {
+        paragraph(txn, "Everyone's pay")
+    })
+    .await;
+    let page_doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &page_doc).await;
+    push(&mut a, page, CollabKind::Document, &page_doc, |txn| {
+        paragraph(txn, "Welcome.");
+        let content = txn.get_or_insert_xml_fragment("content");
+        // Another page's id in a synced block's place must give nothing away.
+        for id in [block, secret, unborn] {
+            let e = content.push_back(txn, XmlElementPrelim::empty("embed"));
+            e.insert_attribute(txn, "kind", "synced");
+            e.insert_attribute(txn, "ref", id.to_string());
+        }
+    })
+    .await;
+
+    // The API's Markdown has the synced block's content in its place.
+    let (status, body) = server
+        .call(
+            "GET",
+            &format!("/api/v1/workspaces/{workspace}/pages/{page}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["markdown"], "Welcome.\n\nOffice hours: Tuesdays\n");
+
+    // So does the published page; the other page stays out.
+    let (_, published) = server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/pages/{page}/publish"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let slug = published["slug"].as_str().unwrap();
+    let (_, public) = server
+        .call("GET", &format!("/api/public/{slug}"), None, Value::Null)
+        .await;
+    let synced = public["synced"].as_object().unwrap();
+    assert_eq!(synced.keys().collect::<Vec<_>>(), vec![&block.to_string()]);
+    assert_eq!(
+        synced[&block.to_string()]["content"][0]["content"][0]["text"],
+        "Office hours: Tuesdays"
+    );
+
+    // A guest of the page opens its synced blocks, and a new one is made as a synced block; never the other page.
+    let joined = join(&server, workspace, token, Some(page)).await;
+    let mut g = server
+        .socket(workspace, joined["access_token"].as_str().unwrap())
+        .await;
+    ready(&mut g).await;
+    for (oid, kind, allowed) in [
+        (block, CollabKind::Block, true),
+        (unborn, CollabKind::Block, true),
+        (secret, CollabKind::Document, false),
+        (secret, CollabKind::Block, false),
+    ] {
+        send(
+            &mut g,
+            Frame::SyncRequest(SyncRequest {
+                oid: oid.as_bytes().to_vec(),
+                kind: kind as i32,
+                state_vector: vec![0],
+            }),
+        )
+        .await;
+        match (next_real(&mut g).await, allowed) {
+            (Frame::Update(_), true) => {
+                let Frame::SyncRequest(_) = next_real(&mut g).await else {
+                    panic!("expected the server's sync request")
+                };
+            }
+            (Frame::Notice(n), false) => assert_eq!(n.code, "forbidden", "{oid}"),
+            (other, _) => panic!("{oid} {kind:?}: {other:?}"),
+        }
+    }
+    let kinds = doctree_db::collab_kinds(&server.db, &[unborn, secret])
+        .await
+        .unwrap();
+    assert_eq!(
+        (kinds[&unborn].1.as_str(), kinds[&secret].1.as_str()),
+        ("block", "document")
+    );
+}

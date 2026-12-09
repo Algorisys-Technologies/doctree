@@ -65,7 +65,8 @@ pub async fn guest_view(
 }
 
 /// Everything a guest may open, with whether they may edit it: the shared pages,
-/// and for shared databases, their rows and the rows' bodies.
+/// for shared databases, their rows and the rows' bodies, and the synced blocks
+/// shown on shared pages (editable where one of those pages is).
 pub async fn guest_access(
     state: &AppState,
     workspace: Uuid,
@@ -73,14 +74,52 @@ pub async fn guest_access(
 ) -> ApiResult<HashMap<String, bool>> {
     let mut access = view.access.clone();
     let mut databases = Vec::new();
+    let mut documents = Vec::new();
     let mut stack: Vec<&doctree_collab::SharedPage> = view.roots.iter().collect();
     while let Some(page) = stack.pop() {
         if page.kind == "database" {
             databases.push((page.id.clone(), page.can_write));
+        } else {
+            documents.push((page.id.clone(), page.can_write));
         }
         stack.extend(page.children.iter());
     }
     let db = state.db()?;
+    // Synced blocks: their docs are the workspace's, shared through the pages that show them.
+    for (id, can_write) in documents {
+        let Ok(oid) = Uuid::parse_str(&id) else {
+            continue;
+        };
+        let updates = doctree_db::pending_updates(db, oid).await?;
+        let Some(head) = doctree_db::collab_head(db, oid).await? else {
+            continue;
+        };
+        if head.workspace_id != workspace || head.kind != "document" {
+            continue;
+        }
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let refs =
+            tokio::task::spawn_blocking(move || doctree_collab::synced_refs(&head.state, &logs))
+                .await
+                .map_err(ApiError::internal)?
+                .unwrap_or_default();
+        let refs: Vec<Uuid> = refs
+            .iter()
+            .filter_map(|r| Uuid::parse_str(r).ok())
+            .collect();
+        let kinds = doctree_db::collab_kinds(db, &refs).await?;
+        for r in refs {
+            // Only synced blocks' docs: another page's id in a synced block's place gives nothing.
+            // A new one (no doc yet) is made as a synced block when the guest opens it.
+            match kinds.get(&r) {
+                None => {}
+                Some((ws, kind)) if *ws == workspace && kind == "block" => {}
+                Some(_) => continue,
+            }
+            let entry = access.entry(r.to_string()).or_insert(false);
+            *entry |= can_write;
+        }
+    }
     for (id, can_write) in databases {
         let Ok(oid) = Uuid::parse_str(&id) else {
             continue;

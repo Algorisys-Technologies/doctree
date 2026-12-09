@@ -61,6 +61,16 @@ pub fn open_doc(state: &[u8], updates: &[Vec<u8>]) -> Result<Doc, CollabError> {
     load(state, updates)
 }
 
+/// The docs of a page's synced blocks (see [`markdown::synced_blocks`]).
+pub fn synced_refs(state: &[u8], updates: &[Vec<u8>]) -> Result<Vec<String>, CollabError> {
+    let doc = load(state, updates)?;
+    let txn = doc.transact();
+    Ok(txn
+        .get_xml_fragment("content")
+        .map(|content| markdown::synced_blocks(&content, &txn))
+        .unwrap_or_default())
+}
+
 /// Merge a log of updates into a stored state. `state` may be empty for a new doc.
 pub fn compact(state: &[u8], updates: &[Vec<u8>]) -> Result<Compacted, CollabError> {
     let doc = load(state, updates)?;

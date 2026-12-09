@@ -714,3 +714,29 @@ that people give it, it guards against SSRF:
 Embeds (`apps/web/src/blocks/providers.ts`) turn links from known sites into
 their player addresses. Only those addresses go into an iframe, which is
 sandboxed. Markdown writes both blocks as links.
+
+## Synced blocks
+
+A synced block is an `embed` block with `kind: "synced"`. Its `ref` is the id
+of a doc of its own, of kind `block`, which holds the blocks. Every copy opens
+that doc in a nested editor, so the copies stay the same. "Copy and sync"
+puts the embed on the clipboard; pasting it makes another copy. Copying the
+block by its handle does the same. "Unsync" puts the blocks themselves in the
+copy's place.
+
+Who may open a block doc:
+
+- Members: like any doc of the workspace.
+- Guests: the synced blocks on the pages shared with them, with the same edit
+  rights as the page. The server reads the shared pages for their synced
+  blocks. It only grants docs of kind `block` (or ones not made yet, which are
+  then made as `block`), so a page's id pasted into a synced block's place
+  gives nothing away.
+
+Markdown (exports and the API) writes the block's content in its place.
+Published pages carry the content of their synced blocks (100 at most), and
+serve the pictures in them. A synced block inside another one is not followed.
+
+Block docs are not searched by full-text search, and a synced block made on a
+private page is not private: anyone in the workspace who has its id can open
+it.
