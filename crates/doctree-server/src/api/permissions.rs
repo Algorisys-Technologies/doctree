@@ -397,7 +397,9 @@ pub async fn set(
                 None => {
                     let s = doctree_db::Scope {
                         page_id: page,
-                        folder_oid: Uuid::new_v5(&workspace, format!("scope:{page}").as_bytes()),
+                        // A new folder doc each time: one left from an earlier restriction
+                        // is deleted, and devices may still hold copies of it.
+                        folder_oid: Uuid::new_v4(),
                         parent_folder: from,
                         parent_id: parent,
                         position: now_ms(),

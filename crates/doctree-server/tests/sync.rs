@@ -5262,6 +5262,26 @@ async fn restricted_pages_open_only_to_their_list() {
     assert_eq!(status, StatusCode::OK);
     let (_, tree) = server.call("GET", &pages, Some(token), Value::Null).await;
     assert_eq!(ids(&tree).iter().filter(|i| **i == budget).count(), 1);
+
+    // Restricted once more (a new folder doc: the first is deleted).
+    let (status, got) = server
+        .call(
+            "PUT",
+            &perms,
+            Some(token),
+            json!({"restricted": true, "access": [{"group_id": group, "level": "view"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{pages}/{q1}"),
+            Some(out_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
