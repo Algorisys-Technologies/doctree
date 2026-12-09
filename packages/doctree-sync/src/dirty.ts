@@ -5,6 +5,7 @@
  */
 export interface DirtyStore {
   all(): Map<string, number>;
+  has(oid: string): boolean;
   add(oid: string, kind: number): void;
   delete(oid: string): void;
 }
@@ -14,6 +15,9 @@ export class MemoryDirtyStore implements DirtyStore {
   all() {
     return new Map(this.map);
   }
+  has(oid: string) {
+    return this.map.has(oid);
+  }
   add(oid: string, kind: number) {
     this.map.set(oid, kind);
   }
@@ -22,9 +26,14 @@ export class MemoryDirtyStore implements DirtyStore {
   }
 }
 
-/** Kept in localStorage under `key` (one key per workspace). */
+/**
+ * Kept in localStorage under `key` (one key per workspace). Written once per
+ * tick, not once per change: an import marks thousands of new docs dirty, and
+ * rewriting the whole set for each made it quadratic.
+ */
 export class LocalDirtyStore implements DirtyStore {
   private map: Map<string, number>;
+  private saving = false;
   constructor(
     private key: string,
     private storage: Storage = localStorage,
@@ -38,10 +47,18 @@ export class LocalDirtyStore implements DirtyStore {
     this.map = new Map(Object.entries(saved));
   }
   private save() {
-    this.storage.setItem(this.key, JSON.stringify(Object.fromEntries(this.map)));
+    if (this.saving) return;
+    this.saving = true;
+    queueMicrotask(() => {
+      this.saving = false;
+      this.storage.setItem(this.key, JSON.stringify(Object.fromEntries(this.map)));
+    });
   }
   all() {
     return new Map(this.map);
+  }
+  has(oid: string) {
+    return this.map.has(oid);
   }
   add(oid: string, kind: number) {
     if (this.map.get(oid) === kind) return; // called on every keystroke: write only on change

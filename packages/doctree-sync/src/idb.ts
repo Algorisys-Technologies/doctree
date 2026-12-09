@@ -17,9 +17,19 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
-/** Browser storage: one IndexedDB object store of {oid, data} rows, in insertion order. */
+type Pending<T, A> = { arg: A; resolve(v: T): void; reject(e: unknown): void };
+
+/**
+ * Browser storage: one IndexedDB object store of {oid, data} rows, in insertion order.
+ *
+ * Loads asked for in the same tick share one transaction, and so do appends:
+ * opening a database opens one doc per row, and an import writes one per row,
+ * and a transaction each made that thousands of transactions.
+ */
 export class IdbDocStore implements DocStore {
   private db: Promise<IDBDatabase>;
+  private loads: Array<Pending<StoredUpdate[], string>> = [];
+  private appends: Array<Pending<number, { oid: string; update: Uint8Array }>> = [];
 
   constructor(name = "doctree", factory: IDBFactory = indexedDB) {
     this.db = new Promise((resolve, reject) => {
@@ -33,23 +43,57 @@ export class IdbDocStore implements DocStore {
     });
   }
 
-  async load(oid: string): Promise<StoredUpdate[]> {
-    const db = await this.db;
-    const index = db.transaction(STORE).objectStore(STORE).index("oid");
-    // Rows come ordered by primary key within one oid: insertion order.
-    const [keys, rows] = await Promise.all([
-      request(index.getAllKeys(IDBKeyRange.only(oid))),
-      request(index.getAll(IDBKeyRange.only(oid))),
-    ]);
-    return (rows as Array<{ data: Uint8Array }>).map((r, i) => ({ key: keys[i] as number, data: r.data }));
+  load(oid: string): Promise<StoredUpdate[]> {
+    return new Promise((resolve, reject) => {
+      if (this.loads.push({ arg: oid, resolve, reject }) === 1) queueMicrotask(() => void this.flushLoads());
+    });
   }
 
-  async append(oid: string, update: Uint8Array): Promise<number> {
-    const db = await this.db;
-    const tx = db.transaction(STORE, "readwrite");
-    const key = request(tx.objectStore(STORE).add({ oid, data: update }));
-    await done(tx);
-    return (await key) as number;
+  private async flushLoads() {
+    const batch = this.loads;
+    this.loads = [];
+    try {
+      const db = await this.db;
+      const index = db.transaction(STORE).objectStore(STORE).index("oid");
+      // Rows come ordered by primary key within one oid: insertion order.
+      await Promise.all(
+        batch.map(async (p) => {
+          try {
+            const range = IDBKeyRange.only(p.arg);
+            const [keys, rows] = await Promise.all([request(index.getAllKeys(range)), request(index.getAll(range))]);
+            p.resolve((rows as Array<{ data: Uint8Array }>).map((r, i) => ({ key: keys[i] as number, data: r.data })));
+          } catch (e) {
+            p.reject(e);
+          }
+        }),
+      );
+    } catch (e) {
+      for (const p of batch) p.reject(e);
+    }
+  }
+
+  /** Resolves once the update is stored (its transaction is done), with its key. */
+  append(oid: string, update: Uint8Array): Promise<number> {
+    return new Promise((resolve, reject) => {
+      if (this.appends.push({ arg: { oid, update }, resolve, reject }) === 1) queueMicrotask(() => void this.flushAppends());
+    });
+  }
+
+  private async flushAppends() {
+    const batch = this.appends;
+    this.appends = [];
+    try {
+      const db = await this.db;
+      const tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      // Added in the order asked, so each doc's updates keep their order.
+      const keys = batch.map((p) => request(store.add({ oid: p.arg.oid, data: p.arg.update })));
+      await done(tx);
+      const got = await Promise.all(keys);
+      batch.forEach((p, i) => p.resolve(got[i] as number));
+    } catch (e) {
+      for (const p of batch) p.reject(e);
+    }
   }
 
   async compact(oid: string, state: Uint8Array, replaces: number[]): Promise<number> {

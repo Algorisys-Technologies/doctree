@@ -84,3 +84,33 @@ describe("openDoc", () => {
     expect(await store.load("x")).toEqual([]);
   });
 });
+
+describe("IdbDocStore batching", () => {
+  test("loads and appends asked for together share a transaction and keep their order", async () => {
+    const store = new IdbDocStore(`test-${Math.random()}`);
+    const data = (n: number) => new Uint8Array([n]);
+    // Many docs at once, some with several updates.
+    const keys = await Promise.all([
+      store.append("a", data(1)),
+      store.append("b", data(2)),
+      store.append("a", data(3)),
+      ...Array.from({ length: 500 }, (_, i) => store.append(`row-${i}`, data(i % 250))),
+    ]);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys[2]!).toBeGreaterThan(keys[0]!);
+    const [a, b, none, ...rows] = await Promise.all([
+      store.load("a"),
+      store.load("b"),
+      store.load("nothing"),
+      ...Array.from({ length: 500 }, (_, i) => store.load(`row-${i}`)),
+    ]);
+    expect(a!.map((u) => [...u.data])).toEqual([[1], [3]]);
+    expect(a!.map((u) => u.key)).toEqual([keys[0], keys[2]]);
+    expect(b!.map((u) => [...u.data])).toEqual([[2]]);
+    expect(none).toEqual([]);
+    expect(rows.map((r) => r[0]!.data[0])).toEqual(Array.from({ length: 500 }, (_, i) => i % 250));
+    // Compacting after batched appends still replaces exactly those.
+    await store.compact("a", data(9), a!.map((u) => u.key));
+    expect((await store.load("a")).map((u) => [...u.data])).toEqual([[9]]);
+  });
+});

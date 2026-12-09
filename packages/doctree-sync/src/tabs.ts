@@ -18,7 +18,9 @@ export type TabMessage =
   /** A new leader: everyone announce your open docs again. */
   | { t: "hello"; from: string }
   /** Anything app-level (status, "synced", "acked"...). */
-  | { t: "app"; from: string; to?: string; data: unknown };
+  | { t: "app"; from: string; to?: string; data: unknown }
+  /** Several messages posted in one tick, in order (opening a database opens a doc per row). */
+  | { t: "batch"; from: string; messages: TabMessage[] };
 
 /** The transport; a BroadcastChannel in browsers, a fake in tests. */
 export interface TabPort {
@@ -80,6 +82,7 @@ export class TabChannel {
       if (e.awareness?.getLocalState()) removeAwarenessStates(e.awareness, [e.awareness.clientID], "tab-closed");
     }
     this.post({ t: "bye", from: this.id });
+    this.flush(); // now: the tab is closing
   }
 
   setEvents(events: TabChannelEvents) {
@@ -135,6 +138,7 @@ export class TabChannel {
     for (const e of this.docs.values()) e.off();
     this.docs.clear();
     this.post({ t: "bye", from: this.id });
+    this.flush();
     this.port.onmessage = null;
     this.port.close();
   }
@@ -143,16 +147,32 @@ export class TabChannel {
     this.post({ t: "open", from: this.id, oid, sv: Y.encodeStateVector(doc) });
   }
 
+  /** Messages waiting for the end of this tick, to go as one. */
+  private outbox: TabMessage[] = [];
+
   private post(msg: TabMessage) {
+    if (this.outbox.push(msg) === 1) queueMicrotask(() => this.flush());
+  }
+
+  /** Send what waits: alone, or as one batch. */
+  private flush() {
+    const out = this.outbox;
+    if (!out.length) return;
+    this.outbox = [];
     try {
-      this.port.postMessage(msg);
+      this.port.postMessage(out.length === 1 ? out[0]! : { t: "batch", from: this.id, messages: out });
     } catch {
       /* the channel is closed: the tab is going away */
     }
   }
 
   private receive(m: TabMessage) {
-    if (m.from === this.id || ("to" in m && m.to && m.to !== this.id)) return;
+    if (m.from === this.id) return;
+    if (m.t === "batch") {
+      for (const one of m.messages) this.receive(one);
+      return;
+    }
+    if ("to" in m && m.to && m.to !== this.id) return;
     const entry = "oid" in m ? this.docs.get(m.oid) : undefined;
     switch (m.t) {
       case "open":

@@ -61,6 +61,10 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
 
   const ready = (async () => {
     const updates = await store.load(oid);
+    // Not listening while applying what is stored already: with no "update"
+    // listener, Yjs does not encode the loaded content again just to tell us.
+    // (One synchronous transaction, so no edit can come in between.)
+    doc.off("update", onUpdate);
     Y.transact(
       doc,
       () => {
@@ -68,6 +72,7 @@ export function openDoc(store: DocStore, oid: string, opts: { compactAfter?: num
       },
       FROM_STORE,
     );
+    doc.on("update", onUpdate);
     known = updates.map((u) => u.key);
     appended = Math.max(0, updates.length - 1);
     loaded = true;

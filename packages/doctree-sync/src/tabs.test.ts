@@ -114,3 +114,49 @@ describe("TabChannel", () => {
     expect(opened.sort()).toEqual(["a", "b"]);
   });
 });
+
+describe("TabChannel batching", () => {
+  test("many docs opened in one tick go as one message, and all of them catch up", async () => {
+    const ports: TabMessage[] = [];
+    const b = bus();
+    const one = new TabChannel(b.open());
+    const docs1 = Array.from({ length: 300 }, (_, i) => {
+      const d = new Y.Doc();
+      d.getText("t").insert(0, `doc ${i}`);
+      one.attach(`row-${i}`, d);
+      return d;
+    });
+    await settle();
+    // A second tab opens the same docs, all at once.
+    const port = b.open();
+    const send = port.postMessage.bind(port);
+    port.postMessage = (m) => {
+      ports.push(m);
+      send(m);
+    };
+    const two = new TabChannel(port);
+    const docs2 = Array.from({ length: 300 }, (_, i) => {
+      const d = new Y.Doc();
+      two.attach(`row-${i}`, d);
+      return d;
+    });
+    await settle();
+    expect(ports).toHaveLength(1);
+    expect(ports[0]!.t).toBe("batch");
+    docs2.forEach((d, i) => expect(d.getText("t").toString()).toBe(docs1[i]!.getText("t").toString()));
+    // Edits still flow one by one.
+    docs1[7]!.getText("t").insert(0, "!");
+    await settle();
+    expect(docs2[7]!.getText("t").toString()).toBe("!doc 7");
+  });
+
+  test("leaving sends at once, without waiting for the end of the tick", () => {
+    const sent: TabMessage[] = [];
+    const tab = new TabChannel({ onmessage: null, postMessage: (m) => sent.push(m), close() {} });
+    tab.attach("p", new Y.Doc());
+    tab.leave();
+    expect(sent).toHaveLength(1);
+    const m = sent[0]!;
+    expect(m.t === "batch" ? m.messages.map((x) => x.t) : [m.t]).toEqual(["open", "bye"]);
+  });
+});
