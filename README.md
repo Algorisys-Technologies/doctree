@@ -42,6 +42,9 @@ web, the desktop and mobile.
 - Version history for every page.
 - Duplicate a page, save it as a template, or start a new page from one.
 - Markdown export and import. The sidebar's import also takes CSV files.
+- Notion import: pick a Notion export (Markdown & CSV, as a .zip) in the
+  sidebar's import. Pages keep their nesting, pictures and links between
+  them. Databases keep their rows and the rows' pages.
 - HTML export, and "Print or save as PDF" through the browser's print dialog.
   The HTML is one file, with pictures inside. The API exports documents too
   (`GET /api/v1/workspaces/{id}/pages/{page}/export?format=html|markdown`).

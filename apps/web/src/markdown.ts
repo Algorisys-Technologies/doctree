@@ -177,8 +177,8 @@ export async function importMarkdown(ws: Workspace, parentId: string, files: Fil
 }
 
 /** A new page of text with this content (the content is written before the page shows in the tree). */
-export async function newPage(ws: Workspace, parentId: string, page: { name: string; icon?: string }, doc: PMNode): Promise<string> {
-  const id = crypto.randomUUID();
+export async function newPage(ws: Workspace, parentId: string, page: { id?: string; name: string; icon?: string }, doc: PMNode): Promise<string> {
+  const id = page.id ?? crypto.randomUUID();
   const h = ws.openCollab(id, CollabKind.Document, { fresh: true });
   await h.ready;
   prosemirrorToYXmlFragment(doc, contentOf(h.doc));
@@ -186,7 +186,8 @@ export async function newPage(ws: Workspace, parentId: string, page: { name: str
   return ws.folder.addPage(parentId, { id, name: page.name, icon: page.icon, kind: "document" }, ws.userId);
 }
 
-async function storePictures(ws: Workspace, doc: PMNode, pictures: Map<string, File>): Promise<PMNode> {
+/** Store the pictures a page shows that are not stored yet (`pictures`: by file name, lower case). */
+export async function storePictures(ws: Workspace, doc: PMNode, pictures: Map<string, File>): Promise<PMNode> {
   const blocks: PMNode[] = [];
   for (let i = 0; i < doc.childCount; i++) {
     const b = doc.child(i);

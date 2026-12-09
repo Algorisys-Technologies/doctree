@@ -25,6 +25,7 @@ import { canAsk, setAskOpen } from "./ai/AskPanel";
 import { setInboxOpen, useUnread } from "./comments/Inbox";
 import { importMarkdown } from "./markdown";
 import { importAsDatabase } from "./database/csv";
+import { importNotion } from "./notionImport";
 import { parseCsv } from "@doctree/model";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
@@ -35,6 +36,7 @@ import type { Workspace } from "./workspace";
 
 /** Files imported as databases. */
 const CSV = /\.(csv|tsv)$/i;
+const ZIP = /\.zip$/i;
 
 /** A small icon button inside a tree row; it must not select the row. */
 function RowButton(props: { label: string; icon: "plus" | "trash" | "chart" | "upload" | "book"; onClick: () => void }) {
@@ -177,9 +179,23 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
     if (!files.length || !importInto) return;
     const parent = importInto;
     try {
-      // CSV files become databases; Markdown files (and their pictures) pages.
-      const csv = files.filter((f) => CSV.test(f.name));
+      // Notion exports (.zip) become their pages and databases; CSV files
+      // databases; Markdown files (and their pictures) pages.
       const ids: string[] = [];
+      for (const file of files.filter((f) => ZIP.test(f.name))) {
+        const busy = toast.loading(`Importing ${file.name}…`);
+        try {
+          const r = await importNotion(props.ws, parent, file);
+          const parts = [`${r.pages} ${r.pages === 1 ? "page" : "pages"}`];
+          if (r.databases) parts.push(`${r.databases} ${r.databases === 1 ? "database" : "databases"} (${r.rows} ${r.rows === 1 ? "row" : "rows"})`);
+          toast.success(`Imported ${parts.join(" and ")} from Notion.${r.missing ? ` ${r.missing} pictures could not be read.` : ""}`);
+          if (r.first) ids.push(r.first);
+        } finally {
+          toast.dismiss(busy);
+        }
+      }
+      files = files.filter((f) => !ZIP.test(f.name));
+      const csv = files.filter((f) => CSV.test(f.name));
       for (const file of csv) {
         const { id, rows } = await importAsDatabase(props.ws, parent, file, parseCsv(await file.text()));
         toast.success(`Imported ${file.name}: ${rows === 1 ? "1 row" : `${rows} rows`}.`);
@@ -192,7 +208,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
       );
       if (pages.length) toast.success(pages.length === 1 ? "Imported 1 page." : `Imported ${pages.length} pages.`);
       ids.push(...pages);
-      if (!ids.length) return toast.error("Pick Markdown (.md) or CSV (.csv) files to import.");
+      if (!ids.length) return toast.error("Pick Markdown (.md), CSV (.csv) or Notion export (.zip) files to import.");
       go({ name: "page", id: ids[0]! });
     } catch (e) {
       toast.error(`Could not import: ${(e as Error).message}`);
@@ -316,8 +332,8 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           type="file"
           multiple
           hidden
-          accept=".md,.markdown,.mdown,.txt,.csv,.tsv,text/markdown,text/plain,text/csv,image/*"
-          aria-label="Markdown or CSV files to import"
+          accept=".md,.markdown,.mdown,.txt,.csv,.tsv,.zip,text/markdown,text/plain,text/csv,application/zip,image/*"
+          aria-label="Markdown, CSV or Notion export files to import"
           onChange={(e) => void runImport([...(e.currentTarget.files ?? [])])}
         />
         <For each={spaces()}>
@@ -333,7 +349,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 <Show when={canArrange}>
                   <span class="dt-space-actions">
                     <RowButton label={`New page from a template in ${space.name}`} icon="book" onClick={() => setTemplateFor(space.id)} />
-                    <RowButton label={`Import Markdown or CSV into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
+                    <RowButton label={`Import Markdown, CSV or a Notion export into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
                     <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
                     <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
                   </span>

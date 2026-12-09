@@ -81,21 +81,30 @@ export async function importIntoDatabase(
   return result;
 }
 
-/** A new database page from a CSV file, under `parentId`. Returns the page's id and how many rows it got. */
-export async function importAsDatabase(ws: Workspace, parentId: string, file: File, table: string[][]): Promise<{ id: string; rows: number }> {
+/** A new database page from a CSV file, under `parentId`. Returns the page's id and its rows' ids. */
+export async function importAsDatabase(
+  ws: Workspace,
+  parentId: string,
+  file: { name: string },
+  table: string[][],
+  page: { id?: string; name?: string } = {},
+): Promise<{ id: string; rows: number; rowIds: string[]; titles: string[] }> {
   if (!table.length || !table[0]!.some((h) => h.trim())) throw new Error(`${file.name} has no columns.`);
-  const id = crypto.randomUUID();
+  const id = page.id ?? crypto.randomUUID();
   const h = ws.openCollab(id, CollabKind.Database, { fresh: true });
-  let rows = 0;
+  let rowIds: string[] = [];
+  let titles: string[] = [];
   try {
     await h.ready;
     const db = new Database(h.doc);
     const result = importCsv(db, table, csvLookups(ws));
-    rows = (await writeRows(ws, db, result.rows)).length;
+    const title = db.primaryField()?.id;
+    titles = result.rows.map((r) => (title && typeof r[title] === "string" ? (r[title] as string) : ""));
+    rowIds = await writeRows(ws, db, result.rows);
   } finally {
     await h.destroy();
   }
   // The page last, so nobody opens it before its rows are there.
-  ws.folder.addPage(parentId, { id, name: file.name.replace(/\.(csv|tsv|txt)$/i, ""), kind: "database" }, ws.userId);
-  return { id, rows };
+  ws.folder.addPage(parentId, { id, name: page.name ?? file.name.replace(/\.(csv|tsv|txt)$/i, ""), kind: "database" }, ws.userId);
+  return { id, rows: rowIds.length, rowIds, titles };
 }

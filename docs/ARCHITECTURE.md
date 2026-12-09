@@ -755,3 +755,26 @@ data URLs (5 MB each, 25 MB in all). Both follow the same rules: raw HTML in
 the Markdown shows as text, links keep only http(s), mailto and in-page
 targets, and pictures only web and inlined ones. The API's response is a
 download with a sandboxing CSP.
+
+## Notion import
+
+Notion exports a workspace as "Markdown & CSV" in a ZIP: sometimes a ZIP of
+ZIPs. The import runs in the app (`apps/web/src/notionImport.ts`), so it
+works for local workspaces too:
+
+1. `zip.ts` reads the archive with the browser's `DecompressionStream`, one
+   entry at a time. It understands zip64 and refuses archives that unpack to
+   more than 2 GB, or entries that unpack to other than they claim.
+2. `notion.ts` plans the pages. `Name <id>.md` is a page, and the pages inside
+   it are in the folder of the same name. `Name <id>.csv` (or its `_all.csv`)
+   is a database, and its folder holds its rows' pages. Those become the rows'
+   bodies, without the property lines Notion writes at the top. Names lose the
+   id.
+3. Links between pages become page mentions. A line that only links to a page
+   inside this one becomes that page's block. Pictures in the export are
+   stored like uploaded ones. Databases go through the CSV import, which
+   guesses each column's type.
+
+Parents are made before their pages. Each database page shows only once its
+rows are in. There is no import endpoint in the API: an API client can make
+the same pages and databases with the pages and databases endpoints.
