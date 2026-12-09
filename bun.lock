@@ -19,7 +19,7 @@
       "name": "@doctree/web",
       "version": "0.1.0",
       "dependencies": {
-        "@algorisys/zen-ui-solid": "14.2.4",
+        "@algorisys/zen-ui-solid": "14.3.0",
         "@doctree/block-editor-core": "workspace:*",
         "@doctree/block-editor-solid": "workspace:*",
         "@doctree/model": "workspace:*",
@@ -508,7 +508,7 @@
 
     "yjs": ["yjs@13.6.33", "", { "dependencies": { "lib0": "^0.2.99" } }, "sha512-q/UYvr1gOk4XII+Cu1CW2dINjYqJJFifTzogEaIARznrvX7uOlHsdTEXcnOBMuIsrCGEEKdNxi74kyMLZlKVfw=="],
 
-    "@doctree/web/@algorisys/zen-ui-solid": ["@algorisys/zen-ui-solid@14.2.4", "", { "dependencies": { "@kobalte/core": "^0.13.7", "@modular-forms/solid": "^0.25.0", "@tanstack/solid-table": "^8.21.3", "@tanstack/solid-virtual": "^3.13.0", "@thisbeyond/solid-dnd": "^0.7.5", "class-variance-authority": "^0.7.1", "clsx": "^2.1.1", "solid-toast": "^0.5.0" }, "peerDependencies": { "@monaco-editor/loader": "^1.7.0", "echarts": "^6.0.0", "jodit": "^4.0.0", "katex": ">=0.16.0 <0.20.0", "leaflet": "^1.9.0", "pdfjs-dist": "^5.0.0 || ^6.0.0", "solid-js": "^1.9.0" }, "optionalPeers": ["@monaco-editor/loader", "echarts", "jodit", "katex", "leaflet", "pdfjs-dist"] }, "sha512-i4/ndtUl/JtEViIdUO9/agIiqpiWxdJhBT7LX9ROo4yWSHYymlU4QHznpU6vaSjfdda9avCc6W4ASP2ug5zcnw=="],
+    "@doctree/web/@algorisys/zen-ui-solid": ["@algorisys/zen-ui-solid@14.3.0", "", { "dependencies": { "@kobalte/core": "^0.13.7", "@modular-forms/solid": "^0.25.0", "@tanstack/solid-table": "^8.21.3", "@tanstack/solid-virtual": "^3.13.0", "@thisbeyond/solid-dnd": "^0.7.5", "class-variance-authority": "^0.7.1", "clsx": "^2.1.1", "solid-toast": "^0.5.0" }, "peerDependencies": { "@monaco-editor/loader": "^1.7.0", "echarts": "^6.0.0", "jodit": "^4.0.0", "katex": ">=0.16.0 <0.20.0", "leaflet": "^1.9.0", "pdfjs-dist": "^5.0.0 || ^6.0.0", "solid-js": "^1.9.0" }, "optionalPeers": ["@monaco-editor/loader", "echarts", "jodit", "katex", "leaflet", "pdfjs-dist"] }, "sha512-3YhkWjxKokOM55rzY/TeZ2Y8sZfYwczIMNndkLGzrvo9736QpDVgC+epoDrRBFneTEraYHeYMnSHm7d1vIQkdQ=="],
 
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
