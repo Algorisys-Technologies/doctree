@@ -780,3 +780,154 @@ async fn databases_give_rows_with_cells_worked_out() {
         .await;
     assert_eq!(read["rows"][0]["cells"]["Unit price"], 100.0);
 }
+
+#[tokio::test]
+async fn views_of_every_layout_are_made_changed_and_deleted() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let made = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Plan", "kind": "database", "fields": [
+                {"name": "Start", "type": "date"}, {"name": "End", "type": "date"},
+                {"name": "Photos", "type": "media"}, {"name": "Stage", "type": "select", "options": ["A"]}
+            ]}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let base = format!(
+        "/api/v1/workspaces/{ws}/databases/{}",
+        made["id"].as_str().unwrap()
+    );
+    let schema = server
+        .ok("GET", &base, &token, Value::Null, StatusCode::OK)
+        .await;
+    let field = |name: &str| {
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap()["id"]
+            .clone()
+    };
+
+    let timeline = server
+        .ok(
+            "POST",
+            &format!("{base}/views"),
+            &token,
+            json!({"name": "Roadmap", "layout": "timeline"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(
+        (
+            timeline["date_field"].clone(),
+            timeline["end_field"].clone()
+        ),
+        (field("Start"), field("End"))
+    );
+    let gallery = server
+        .ok(
+            "POST",
+            &format!("{base}/views"),
+            &token,
+            json!({"name": "Photos", "layout": "gallery"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(gallery["cover_field"], field("Photos"));
+    let list = server
+        .ok(
+            "POST",
+            &format!("{base}/views"),
+            &token,
+            json!({"name": "All", "layout": "list"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(list["layout"], "list");
+    let (status, body) = server
+        .call(
+            "POST",
+            &format!("{base}/views"),
+            &token,
+            json!({"name": "X", "layout": "mindmap"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_layout"))
+    );
+
+    // Change by field name; null clears; a field of the wrong type is refused.
+    let tid = timeline["id"].as_str().unwrap();
+    let changed = server
+        .ok(
+            "PATCH",
+            &format!("{base}/views/{tid}"),
+            &token,
+            json!({"name": "Plan", "end_field": null, "date_field": "End"}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(changed["name"], "Plan");
+    assert_eq!(changed["date_field"], field("End"));
+    assert!(changed.get("end_field").is_none());
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &format!("{base}/views/{tid}"),
+            &token,
+            json!({"date_field": "Stage"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Delete all but one; the last stays.
+    let views = server
+        .ok("GET", &base, &token, Value::Null, StatusCode::OK)
+        .await["views"]
+        .clone();
+    let ids: Vec<&str> = views
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    for id in &ids[1..] {
+        server
+            .ok(
+                "DELETE",
+                &format!("{base}/views/{id}"),
+                &token,
+                Value::Null,
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+    }
+    let (status, body) = server
+        .call(
+            "DELETE",
+            &format!("{base}/views/{}", ids[0]),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("last_view"))
+    );
+}

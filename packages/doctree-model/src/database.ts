@@ -113,7 +113,7 @@ export interface FieldInfo {
   formula?: string;
 }
 
-export type ViewLayout = "grid" | "board" | "calendar";
+export type ViewLayout = "grid" | "board" | "calendar" | "gallery" | "list" | "timeline";
 
 export interface Sort {
   fieldId: string;
@@ -136,8 +136,12 @@ export interface ViewInfo {
   layout: ViewLayout;
   /** For boards: the select field that makes the columns. */
   groupBy?: string;
-  /** For calendars: the date field that places rows on days. */
+  /** For calendars and timelines: the date field that places rows (a timeline's start). */
   dateField?: string;
+  /** For timelines: where a row's bar ends (none: one day long). */
+  endField?: string;
+  /** For galleries: the media field whose first picture tops each card (none: no pictures). */
+  coverField?: string;
 }
 
 /** What a cell holds, by field type. */
@@ -308,8 +312,7 @@ export class Database {
           filters,
           filters.toArray().filter((x) => x.fieldId !== id),
         );
-        if (v.get("groupBy") === id) v.delete("groupBy");
-        if (v.get("dateField") === id) v.delete("dateField");
+        for (const key of ["groupBy", "dateField", "endField", "coverField"]) if (v.get(key) === id) v.delete(key);
       }
     });
   }
@@ -390,9 +393,14 @@ export class Database {
         const group = [...this.fields.keys()].find((f) => this.field(f)?.type === "select");
         if (group) v.set("groupBy", group);
       }
-      if (layout === "calendar") {
-        const date = [...this.fields.keys()].find((f) => this.field(f)?.type === "date");
-        if (date) v.set("dateField", date);
+      if (layout === "calendar" || layout === "timeline") {
+        const dates = fieldOrder.filter((f) => this.field(f)?.type === "date");
+        if (dates[0]) v.set("dateField", dates[0]);
+        if (layout === "timeline" && dates[1]) v.set("endField", dates[1]);
+      }
+      if (layout === "gallery") {
+        const media = fieldOrder.find((f) => this.field(f)?.type === "media");
+        if (media) v.set("coverField", media);
       }
     });
     return id;
@@ -414,6 +422,8 @@ export class Database {
       layout: (v.get("layout") as ViewLayout) ?? "grid",
       groupBy: v.get("groupBy") as string | undefined,
       dateField: v.get("dateField") as string | undefined,
+      endField: v.get("endField") as string | undefined,
+      coverField: v.get("coverField") as string | undefined,
     };
   }
 
@@ -430,6 +440,20 @@ export class Database {
 
   setDateField(viewId: string, fieldId: string) {
     this.views.get(viewId)?.set("dateField", fieldId);
+  }
+
+  /** A timeline's end date field, or none (null): bars are one day long. */
+  setEndField(viewId: string, fieldId: string | null) {
+    const v = this.views.get(viewId);
+    if (fieldId) v?.set("endField", fieldId);
+    else v?.delete("endField");
+  }
+
+  /** A gallery's cover pictures: a media field, or none (null). */
+  setCoverField(viewId: string, fieldId: string | null) {
+    const v = this.views.get(viewId);
+    if (fieldId) v?.set("coverField", fieldId);
+    else v?.delete("coverField");
   }
 
   /** The last view cannot be deleted. */

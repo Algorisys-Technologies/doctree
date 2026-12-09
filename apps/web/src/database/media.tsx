@@ -6,7 +6,7 @@ import type { CellValue, FieldInfo } from "@doctree/model";
 const srcsOf = (v: CellValue): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 /** One picture, loaded through the workspace's files (which may fetch it). */
-function Thumb(props: { files: FileHandler; src: string; class: string }) {
+export function Thumb(props: { files: FileHandler; src: string; class: string }) {
   const [url] = createResource(
     () => props.src,
     async (src) => (props.files.resolve ? await props.files.resolve(src) : src),

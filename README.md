@@ -41,8 +41,11 @@ web, the desktop and mobile.
 
 ### Databases
 
-- Grid, board and calendar views. Each database can have several views, each
-  with its own filters and sorts. Grids can group rows by a select field.
+- Grid, board, calendar, gallery, list and timeline views. Each database can
+  have several views, each with its own filters and sorts. Grids can group
+  rows by a select field. Galleries show cards topped by a picture. Timelines
+  draw rows from a start date to an end date: drag a bar to move it, or its
+  ends to change one date.
 - Field types: text, number, select, multi-select, checkbox, date, link,
   checklist, files and media, person, relation, rollup, formula, created time,
   last edited, created by and last edited by.

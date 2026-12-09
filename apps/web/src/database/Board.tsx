@@ -248,9 +248,9 @@ export function Board(props: { ws: Workspace; open: OpenDatabase; viewId: string
 
 const CARDS_PER_PAGE = 50;
 
-const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
+export const isEmpty = (v: CellValue) => v === null || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
-function CardValue(props: { field: FieldInfo; value: CellValue; names?: PersonNames }) {
+export function CardValue(props: { field: FieldInfo; value: CellValue; names?: PersonNames }) {
   const f = () => props.field;
   return (
     <span class="dt-card-value">

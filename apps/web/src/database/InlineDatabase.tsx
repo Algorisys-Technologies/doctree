@@ -69,7 +69,7 @@ export function documentBlockItems(ws: Workspace, pageId: string): BlockItem[] {
       title: "Database",
       description: "A grid inside this page",
       icon: "▦",
-      keywords: ["database", "table", "grid", "board", "calendar"],
+      keywords: ["database", "table", "grid", "board", "calendar", "gallery", "list", "timeline"],
       command: (state, dispatch, view) => {
         if (!dispatch) return true;
         const { id } = createDatabasePage(ws, pageId);

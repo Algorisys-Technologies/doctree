@@ -4,6 +4,9 @@ import type { Workspace } from "../workspace";
 import { isDateLike, parseCsv } from "@doctree/model";
 import { Board } from "./Board";
 import { Calendar } from "./Calendar";
+import { Gallery } from "./Gallery";
+import { List } from "./List";
+import { Timeline } from "./Timeline";
 import { exportViewCsv } from "./csv";
 import { CsvImportDialog } from "./CsvImportDialog";
 import { Grid } from "./Grid";
@@ -11,7 +14,8 @@ import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
 import { ViewBar } from "./ViewBar";
 
-const LAYOUT_ICON = { grid: "menu", board: "chart", calendar: "calendar" } as const;
+const LAYOUT_ICON = { grid: "menu", board: "chart", calendar: "calendar", gallery: "eye", list: "file", timeline: "clock" } as const;
+const LAYOUT_NAME = { grid: "Grid", board: "Board", calendar: "Calendar", gallery: "Gallery", list: "List", timeline: "Timeline" } as const;
 
 /** A database's views as tabs, and the current view. Shown on the database's page and inline in documents. */
 export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?: boolean }) {
@@ -126,15 +130,13 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
                       <Icon name="plus" size={14} />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent>
-                      <DropdownMenuItem onSelect={() => setChosen(db.addView(`Grid ${views().length + 1}`, "grid"))}>
-                        <Icon name="menu" size={14} /> Grid
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => setChosen(db.addView(`Board ${views().length + 1}`, "board"))}>
-                        <Icon name="chart" size={14} /> Board
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => setChosen(db.addView(`Calendar ${views().length + 1}`, "calendar"))}>
-                        <Icon name="calendar" size={14} /> Calendar
-                      </DropdownMenuItem>
+                      <For each={Object.keys(LAYOUT_NAME) as Array<keyof typeof LAYOUT_NAME>}>
+                        {(layout) => (
+                          <DropdownMenuItem onSelect={() => setChosen(db.addView(`${LAYOUT_NAME[layout]} ${views().length + 1}`, layout))}>
+                            <Icon name={LAYOUT_ICON[layout]} size={14} /> {LAYOUT_NAME[layout]}
+                          </DropdownMenuItem>
+                        )}
+                      </For>
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <Show when={views().length > 1}>
@@ -196,6 +198,15 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
                       </Match>
                       <Match when={(open.version(), db.view(id)?.layout === "calendar")}>
                         <Calendar ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                      </Match>
+                      <Match when={(open.version(), db.view(id)?.layout === "gallery")}>
+                        <Gallery ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                      </Match>
+                      <Match when={(open.version(), db.view(id)?.layout === "list")}>
+                        <List ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
+                      </Match>
+                      <Match when={(open.version(), db.view(id)?.layout === "timeline")}>
+                        <Timeline ws={props.ws} open={open} viewId={id} readOnly={readOnly()} onOpenRow={setOpenRow} />
                       </Match>
                     </Switch>
                     <RowSheet

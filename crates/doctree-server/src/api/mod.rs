@@ -224,6 +224,9 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         databases::create_field,
         databases::update_field,
         databases::delete_field,
+        databases::create_view,
+        databases::update_view,
+        databases::delete_view,
     ),
     modifiers(&TokenAuth),
     tags(
@@ -277,5 +280,13 @@ pub fn routes() -> Router<AppState> {
         .route(
             &format!("{ws}/databases/{{database}}/fields/{{field}}"),
             axum::routing::patch(databases::update_field).delete(databases::delete_field),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/views"),
+            post(databases::create_view),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/views/{{view}}"),
+            axum::routing::patch(databases::update_view).delete(databases::delete_view),
         )
 }

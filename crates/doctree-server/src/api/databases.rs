@@ -85,7 +85,7 @@ pub struct Filter {
 pub struct View {
     pub id: String,
     pub name: String,
-    /// grid, board or calendar.
+    /// grid, board, calendar, gallery, list or timeline.
     pub layout: String,
     /// Shown fields, in order.
     pub fields: Vec<String>,
@@ -93,8 +93,15 @@ pub struct View {
     pub filters: Vec<Filter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_by: Option<String>,
+    /// Calendars and timelines: the date that places a row (a timeline's start).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_field: Option<String>,
+    /// Timelines: the date a row's bar ends (none: one day).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_field: Option<String>,
+    /// Galleries: the media field whose first picture tops each card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_field: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -175,6 +182,8 @@ fn database_view(id: Uuid, name: &str, db: &DatabaseSchema) -> Database {
                     .collect(),
                 group_by: v.group_by.clone(),
                 date_field: v.date_field.clone(),
+                end_field: v.end_field.clone(),
+                cover_field: v.cover_field.clone(),
             })
             .collect(),
         row_count: db.rows.len(),
@@ -1056,6 +1065,221 @@ pub async fn delete_field(
     store
         .edit(id, |doc| {
             database::delete_field(doc, &field);
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- views -----------------------------------------------------------------
+
+fn no_view() -> ApiError {
+    ApiError::not_found("no_view", "This database has no such view.")
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewView {
+    pub name: String,
+    /// grid, board, calendar, gallery, list or timeline. Boards, calendars,
+    /// timelines and galleries start with the first fields of the right type.
+    pub layout: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/views",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path)),
+    request_body = NewView,
+    responses((status = 201, body = View), (status = 400, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Add a view, with the fields and row order of the first.
+pub async fn create_view(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<NewView>,
+) -> ApiResult<(StatusCode, Json<View>)> {
+    caller.check_write(&state, workspace).await?;
+    let store = Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    if !database::LAYOUTS.contains(&body.layout.as_str()) {
+        return Err(ApiError::bad_request(
+            "bad_layout",
+            format!(
+                "A view's layout is one of: {}.",
+                database::LAYOUTS.join(", ")
+            ),
+        ));
+    }
+    let name: String = body.name.trim().chars().take(100).collect();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("bad_view", "Give the view a name."));
+    }
+    open(&store, id).await?;
+    let view_id = store
+        .edit(id, |doc| {
+            let maps = database::database_maps(doc);
+            Ok(database::add_view(
+                &mut doc.transact_mut(),
+                &maps,
+                &name,
+                &body.layout,
+            ))
+        })
+        .await?;
+    let db = open(&store, id).await?;
+    let view = database_view(id, &db.name, &db.schema)
+        .views
+        .into_iter()
+        .find(|v| v.id == view_id)
+        .ok_or_else(no_view)?;
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// A setting that may be left as it is (absent), cleared (null) or set.
+fn setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct ViewChange {
+    pub name: Option<String>,
+    /// Boards: a select field. Null to clear.
+    #[serde(default, deserialize_with = "setting")]
+    #[schema(value_type = Option<String>)]
+    pub group_by: Option<Option<String>>,
+    /// Calendars and timelines: a date field.
+    #[serde(default, deserialize_with = "setting")]
+    #[schema(value_type = Option<String>)]
+    pub date_field: Option<Option<String>>,
+    /// Timelines: a date field. Null for one-day bars.
+    #[serde(default, deserialize_with = "setting")]
+    #[schema(value_type = Option<String>)]
+    pub end_field: Option<Option<String>>,
+    /// Galleries: a media field. Null for no pictures.
+    #[serde(default, deserialize_with = "setting")]
+    #[schema(value_type = Option<String>)]
+    pub cover_field: Option<Option<String>>,
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/views/{view}",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path), ("view" = String, Path)),
+    request_body = ViewChange,
+    responses((status = 200, body = View), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Rename a view or change what it groups, dates or pictures by (by field id or name).
+pub async fn update_view(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, id, view)): Path<(Uuid, Uuid, String)>,
+    Json(body): Json<ViewChange>,
+) -> ApiResult<Json<View>> {
+    caller.check_write(&state, workspace).await?;
+    let store = Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    let db = open(&store, id).await?;
+    if db.schema.view(&view).is_none() {
+        return Err(no_view());
+    }
+    // A field of the right type, by id or name.
+    let pick = |value: &Option<Option<String>>,
+                kind: &str,
+                what: &str|
+     -> ApiResult<Option<Option<String>>> {
+        match value {
+            Some(Some(key)) => {
+                let f = db
+                    .schema
+                    .find_field(key)
+                    .filter(|f| f.kind == kind)
+                    .ok_or_else(|| {
+                        ApiError::bad_request(
+                            "bad_view",
+                            format!("`{what}` must be a {kind} field of this database."),
+                        )
+                    })?;
+                Ok(Some(Some(f.id.clone())))
+            }
+            other => Ok(other.clone()),
+        }
+    };
+    let name = match &body.name {
+        Some(n) => {
+            let n: String = n.trim().chars().take(100).collect();
+            if n.is_empty() {
+                return Err(ApiError::bad_request("bad_view", "Give the view a name."));
+            }
+            Some(n)
+        }
+        None => None,
+    };
+    let change = database::ViewChange {
+        name,
+        group_by: pick(&body.group_by, "select", "group_by")?,
+        date_field: pick(&body.date_field, "date", "date_field")?,
+        end_field: pick(&body.end_field, "date", "end_field")?,
+        cover_field: pick(&body.cover_field, "media", "cover_field")?,
+    };
+    store
+        .edit(id, |doc| {
+            database::update_view(doc, &view, &change);
+            Ok(())
+        })
+        .await?;
+    let db = open(&store, id).await?;
+    let found = database_view(id, &db.name, &db.schema)
+        .views
+        .into_iter()
+        .find(|v| v.id == view)
+        .ok_or_else(no_view)?;
+    Ok(Json(found))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/views/{view}",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path), ("view" = String, Path)),
+    responses((status = 204), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Delete a view (not the last one).
+pub async fn delete_view(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, id, view)): Path<(Uuid, Uuid, String)>,
+) -> ApiResult<StatusCode> {
+    caller.check_write(&state, workspace).await?;
+    let store = Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    let db = open(&store, id).await?;
+    if db.schema.view(&view).is_none() {
+        return Err(no_view());
+    }
+    if db.schema.views.len() <= 1 {
+        return Err(ApiError::bad_request(
+            "last_view",
+            "A database keeps at least one view.",
+        ));
+    }
+    store
+        .edit(id, |doc| {
+            database::delete_view(doc, &view);
             Ok(())
         })
         .await?;

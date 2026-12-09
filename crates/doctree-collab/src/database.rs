@@ -64,7 +64,7 @@ pub const ROLLUP_CALCS: &[&str] = &[
 pub const OPTION_COLORS: &[&str] = &[
     "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red",
 ];
-pub const LAYOUTS: &[&str] = &["grid", "board", "calendar"];
+pub const LAYOUTS: &[&str] = &["grid", "board", "calendar", "gallery", "list", "timeline"];
 
 pub fn is_computed(kind: &str) -> bool {
     COMPUTED_TYPES.contains(&kind)
@@ -129,7 +129,12 @@ pub struct ViewInfo {
     pub name: String,
     pub layout: String,
     pub group_by: Option<String>,
+    /// Calendars and timelines: the date that places a row (a timeline's start).
     pub date_field: Option<String>,
+    /// Timelines: where a row's bar ends.
+    pub end_field: Option<String>,
+    /// Galleries: the media field whose first picture tops a card.
+    pub cover_field: Option<String>,
     /// Every field, hidden ones included, in the view's order.
     pub field_order: Vec<String>,
     pub hidden: Vec<String>,
@@ -323,6 +328,8 @@ pub fn read_database<T: ReadTxn>(txn: &T) -> DatabaseSchema {
                     layout: str_of(v.get(txn, "layout")).unwrap_or_else(|| "grid".into()),
                     group_by: str_of(v.get(txn, "groupBy")),
                     date_field: str_of(v.get(txn, "dateField")),
+                    end_field: str_of(v.get(txn, "endField")),
+                    cover_field: str_of(v.get(txn, "coverField")),
                     field_order,
                     hidden,
                     row_order,
@@ -1289,7 +1296,7 @@ pub fn add_view(
         ("position", Any::from(position).into()),
         (
             "fieldOrder",
-            ArrayPrelim::from_iter(field_order.into_iter().map(Any::from)).into(),
+            ArrayPrelim::from_iter(field_order.iter().map(|f| Any::from(f.as_str()))).into(),
         ),
         (
             "rowOrder",
@@ -1300,23 +1307,87 @@ pub fn add_view(
         ("sorts", ArrayPrelim::default().into()),
         ("filters", ArrayPrelim::default().into()),
     ];
-    let first = |kind: &str| {
-        let mut ids: Vec<&FieldInfo> = db.fields.values().filter(|f| f.kind == kind).collect();
-        ids.sort_by(|a, b| a.id.cmp(&b.id));
-        ids.first().map(|f| f.id.clone())
+    // As the app does: the first fields of the right type, in the view's order.
+    let of_kind = |kind: &str| -> Vec<String> {
+        field_order
+            .iter()
+            .filter(|id| db.fields.get(*id).is_some_and(|f| f.kind == kind))
+            .cloned()
+            .collect()
     };
+    let (selects, dates, media) = (of_kind("select"), of_kind("date"), of_kind("media"));
     if layout == "board"
-        && let Some(f) = first("select")
+        && let Some(f) = selects.first()
     {
-        props.push(("groupBy", Any::from(f).into()));
+        props.push(("groupBy", Any::from(f.as_str()).into()));
     }
-    if layout == "calendar"
-        && let Some(f) = first("date")
+    if matches!(layout, "calendar" | "timeline")
+        && let Some(f) = dates.first()
     {
-        props.push(("dateField", Any::from(f).into()));
+        props.push(("dateField", Any::from(f.as_str()).into()));
+    }
+    if layout == "timeline"
+        && let Some(f) = dates.get(1)
+    {
+        props.push(("endField", Any::from(f.as_str()).into()));
+    }
+    if layout == "gallery"
+        && let Some(f) = media.first()
+    {
+        props.push(("coverField", Any::from(f.as_str()).into()));
     }
     views.insert(txn, id.as_str(), MapPrelim::from_iter(props));
     id
+}
+
+/// A view's settings to change: `Some(None)` clears one.
+#[derive(Debug, Clone, Default)]
+pub struct ViewChange {
+    pub name: Option<String>,
+    pub group_by: Option<Option<String>>,
+    pub date_field: Option<Option<String>>,
+    pub end_field: Option<Option<String>>,
+    pub cover_field: Option<Option<String>>,
+}
+
+/// Change a view's name and settings. False: there is no such view.
+pub fn update_view(doc: &Doc, id: &str, change: &ViewChange) -> bool {
+    let (_, _, views) = database_maps(doc);
+    let mut txn = doc.transact_mut();
+    let Some(Out::YMap(v)) = views.get(&txn, id) else {
+        return false;
+    };
+    if let Some(name) = &change.name {
+        v.insert(&mut txn, "name", name.as_str());
+    }
+    for (key, value) in [
+        ("groupBy", &change.group_by),
+        ("dateField", &change.date_field),
+        ("endField", &change.end_field),
+        ("coverField", &change.cover_field),
+    ] {
+        match value {
+            Some(Some(f)) => {
+                v.insert(&mut txn, key, f.as_str());
+            }
+            Some(None) => {
+                v.remove(&mut txn, key);
+            }
+            None => {}
+        }
+    }
+    true
+}
+
+/// Delete a view, never the last one. False: nothing was deleted.
+pub fn delete_view(doc: &Doc, id: &str) -> bool {
+    let (_, _, views) = database_maps(doc);
+    let mut txn = doc.transact_mut();
+    if views.len(&txn) <= 1 || views.get(&txn, id).is_none() {
+        return false;
+    }
+    views.remove(&mut txn, id);
+    true
 }
 
 /// What a new field is set up with.
@@ -1544,7 +1615,7 @@ pub fn delete_field(doc: &Doc, id: &str) {
                 }
             }
         }
-        for key in ["groupBy", "dateField"] {
+        for key in ["groupBy", "dateField", "endField", "coverField"] {
             if str_of(v.get(&txn, key)).as_deref() == Some(id) {
                 v.remove(&mut txn, key);
             }
@@ -1886,6 +1957,53 @@ mod tests {
             projects.cell(&projects.fields[&sum], "p1", Some(&p), &ctx),
             serde_json::json!(3.5)
         );
+    }
+
+    #[test]
+    fn new_views_pick_their_fields_as_the_app_does_and_can_be_changed() {
+        let doc = Doc::new();
+        let maps = database_maps(&doc);
+        let f = |name: &str, kind: &str| NewField {
+            name: name.into(),
+            kind: kind.into(),
+            ..NewField::default()
+        };
+        let (start, end, pics, timeline, gallery) = {
+            let mut txn = doc.transact_mut();
+            init_database(&mut txn, &maps, "Name");
+            let start = add_field(&mut txn, &maps, &f("Start", "date"));
+            let end = add_field(&mut txn, &maps, &f("End", "date"));
+            let pics = add_field(&mut txn, &maps, &f("Pictures", "media"));
+            let timeline = add_view(&mut txn, &maps, "Plan", "timeline");
+            let gallery = add_view(&mut txn, &maps, "Pictures", "gallery");
+            (start, end, pics, timeline, gallery)
+        };
+        let db = read_database(&doc.transact());
+        let tl = db.view(&timeline).unwrap();
+        assert_eq!(
+            (
+                tl.layout.as_str(),
+                tl.date_field.as_ref(),
+                tl.end_field.as_ref()
+            ),
+            ("timeline", Some(&start), Some(&end))
+        );
+        assert_eq!(db.view(&gallery).unwrap().cover_field.as_ref(), Some(&pics));
+
+        let change = ViewChange {
+            name: Some("Roadmap".into()),
+            end_field: Some(None),
+            ..ViewChange::default()
+        };
+        assert!(update_view(&doc, &timeline, &change));
+        assert!(!update_view(&doc, "nope", &change));
+        let db = read_database(&doc.transact());
+        let tl = db.view(&timeline).unwrap();
+        assert_eq!((tl.name.as_str(), tl.end_field.as_ref()), ("Roadmap", None));
+
+        assert!(delete_view(&doc, &timeline) && delete_view(&doc, &gallery));
+        let last = read_database(&doc.transact()).views[0].id.clone();
+        assert!(!delete_view(&doc, &last), "the last view stays");
     }
 
     #[test]
