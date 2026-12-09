@@ -265,7 +265,7 @@ function FilterValue(props: { field: FieldInfo; filter: Filter; people: Person[]
           onChange={(e) => props.onChange(e.currentTarget.value || undefined)}
         >
           <option value="">Choose someone…</option>
-          <For each={props.people}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+          <For each={props.people.filter((p) => !p.bot)}>{(p) => <option value={p.id}>{p.name}</option>}</For>
         </NativeSelect>
       }
     >

@@ -60,7 +60,7 @@ export function CommentsPanel(props: {
   /** People who can be mentioned: the workspace's members, and the threads' own people (for guests). */
   const people = createMemo<Mentionable[]>(() => {
     const list = new Map<string, string>();
-    for (const p of props.ws.people()) if (p.id !== props.ws.userId) list.set(p.id, p.name);
+    for (const p of props.ws.people()) if (p.id !== props.ws.userId && !p.bot) list.set(p.id, p.name);
     for (const [id, name] of Object.entries(s.data().people)) if (id !== props.ws.userId && !list.has(id)) list.set(id, name);
     return [...list].map(([id, name]) => ({ id, name }));
   });

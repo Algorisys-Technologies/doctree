@@ -74,7 +74,7 @@ export function ShareDialog(props: { session: Session; workspaceId: string; open
           </Alert>
         </Show>
         <ul class="dt-members" aria-label="Members">
-          <For each={members() ?? []}>
+          <For each={(members() ?? []).filter((m) => !m.bot)}>
             {(m) => (
               <li>
                 <span class="dt-member-name">{m.name || m.email}</span>

@@ -539,11 +539,13 @@ pub struct Member {
     pub email: String,
     pub name: String,
     pub role: String,
+    /// A bot of an API token: it cannot sign in.
+    pub bot: bool,
 }
 
 pub async fn members(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Member>> {
     sqlx::query_as(
-        "SELECT u.id AS user_id, u.email, u.name, m.role::text AS role
+        "SELECT u.id AS user_id, u.email, u.name, m.role::text AS role, u.bot
          FROM workspace_member m JOIN app_user u ON u.id = m.user_id
          WHERE m.workspace_id = $1 ORDER BY m.joined_at",
     )
@@ -1748,4 +1750,161 @@ pub async fn clear_workspace_ai(pool: &PgPool, workspace: Uuid) -> sqlx::Result<
         .execute(pool)
         .await?;
     Ok(())
+}
+
+// ---- API tokens -------------------------------------------------------------
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct ApiToken {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    /// Who it acts as: its maker (personal) or its bot.
+    pub user_id: Uuid,
+    pub kind: String,
+    pub name: String,
+    pub can_write: bool,
+    pub created_by: Option<Uuid>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
+}
+
+/// The columns of an `ApiToken`, from `api_token` as `t`.
+macro_rules! api_token_columns {
+    () => {
+        "t.id, t.workspace_id, t.user_id, t.kind::text AS kind, t.name, t.can_write, t.created_by, t.created_at, t.last_used_at"
+    };
+}
+
+/// A bot user, made a member of the workspace. Returns its id.
+pub async fn create_bot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace: Uuid,
+    name: &str,
+) -> sqlx::Result<Uuid> {
+    let id = Uuid::new_v4();
+    // Never a real address: nobody can sign in as a bot or get its mail.
+    sqlx::query("INSERT INTO app_user (id, email, name, bot) VALUES ($1, $2, $3, true)")
+        .bind(id)
+        .bind(format!("bot-{}@bots.invalid", id.simple()))
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'member')",
+    )
+    .bind(workspace)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(id)
+}
+
+pub struct NewApiToken<'a> {
+    pub id: Uuid,
+    pub token_hash: &'a str,
+    pub workspace: Uuid,
+    pub user: Uuid,
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub can_write: bool,
+    pub created_by: Uuid,
+}
+
+pub async fn create_api_token<'e, E: sqlx::PgExecutor<'e>>(
+    db: E,
+    t: &NewApiToken<'_>,
+) -> sqlx::Result<ApiToken> {
+    sqlx::query_as(concat!(
+        "INSERT INTO api_token AS t (id, token_hash, workspace_id, user_id, kind, name, can_write, created_by)
+         VALUES ($1, $2, $3, $4, $5::api_token_kind, $6, $7, $8) RETURNING ",
+        api_token_columns!()
+    ))
+    .bind(t.id)
+    .bind(t.token_hash)
+    .bind(t.workspace)
+    .bind(t.user)
+    .bind(t.kind)
+    .bind(t.name)
+    .bind(t.can_write)
+    .bind(t.created_by)
+    .fetch_one(db)
+    .await
+}
+
+/// A workspace's bot tokens and `user`'s own personal ones, newest first.
+pub async fn api_tokens(pool: &PgPool, workspace: Uuid, user: Uuid) -> sqlx::Result<Vec<ApiToken>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        api_token_columns!(),
+        " FROM api_token t WHERE t.workspace_id = $1 AND (t.kind = 'bot' OR t.user_id = $2)
+         ORDER BY t.created_at DESC"
+    ))
+    .bind(workspace)
+    .bind(user)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn api_token(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<Option<ApiToken>> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        api_token_columns!(),
+        " FROM api_token t WHERE t.workspace_id = $1 AND t.id = $2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Delete a token. A bot's token takes the bot out of the workspace too (its
+/// user stays, so its edits keep their name).
+pub async fn delete_api_token(pool: &PgPool, workspace: Uuid, id: Uuid) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let gone: Option<(String, Uuid)> = sqlx::query_as(
+        "DELETE FROM api_token WHERE workspace_id = $1 AND id = $2 RETURNING kind::text, user_id",
+    )
+    .bind(workspace)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((kind, user)) = &gone
+        && kind == "bot"
+    {
+        sqlx::query("DELETE FROM workspace_member WHERE workspace_id = $1 AND user_id = $2")
+            .bind(workspace)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(gone.is_some())
+}
+
+/// The token with this hash, if its user is still a member (not a guest) of
+/// its workspace. Notes the use (at most once a minute).
+pub async fn api_token_by_hash(pool: &PgPool, hash: &str) -> sqlx::Result<Option<ApiToken>> {
+    let found: Option<ApiToken> = sqlx::query_as(concat!(
+        "SELECT ",
+        api_token_columns!(),
+        " FROM api_token t
+         JOIN workspace_member m ON m.workspace_id = t.workspace_id AND m.user_id = t.user_id
+         JOIN workspace w ON w.id = t.workspace_id
+         WHERE t.token_hash = $1 AND m.role <> 'guest' AND w.deleted_at IS NULL"
+    ))
+    .bind(hash)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(t) = &found
+        && t.last_used_at
+            .is_none_or(|at| OffsetDateTime::now_utc() - at > time::Duration::minutes(1))
+    {
+        sqlx::query("UPDATE api_token SET last_used_at = now() WHERE id = $1")
+            .bind(t.id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(found)
 }

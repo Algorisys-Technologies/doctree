@@ -252,9 +252,12 @@ async fn compact(server: &Server) {
 /// Compact, then index every page whose text is stale.
 async fn compact_and_index(server: &Server) {
     let _one_at_a_time = BACKGROUND.lock().await;
-    doctree_server::compactor::run_once(&server.db, 1, 0.0)
+    // A run takes at most 100 docs; other tests may have written many more.
+    while doctree_server::compactor::run_once(&server.db, 1, 0.0)
         .await
-        .unwrap();
+        .unwrap()
+        > 0
+    {}
     while doctree_server::search::index_pass(&server.db)
         .await
         .unwrap()
@@ -3755,11 +3758,16 @@ async fn updates_sent_back_to_back_are_stored_together_and_acked_in_order() {
     let name = cells.get(&watched.transact(), "name").unwrap();
     assert_eq!(name.to_string(&watched.transact()), "row 7");
 
-    let stored: (i64,) =
-        doctree_db::sqlx::query_as("SELECT count(*) FROM collab_update WHERE oid = ANY($1)")
-            .bind(&sent)
-            .fetch_one(&server.db)
-            .await
-            .unwrap();
-    assert_eq!(stored.0, sent.len() as i64);
+    // What the server holds, read back fresh. (Not by counting stored updates:
+    // other tests compact every doc, which merges them.)
+    let mut c = server.socket(workspace, token).await;
+    ready(&mut c).await;
+    for i in [0usize, 149, 299] {
+        let fresh = yrs::Doc::new();
+        let state = attach(&mut c, rows[i].0, CollabKind::Row, &fresh).await;
+        apply(&fresh, &state);
+        let cells = fresh.get_or_insert_map("cells");
+        let name = cells.get(&fresh.transact(), "name").unwrap();
+        assert_eq!(name.to_string(&fresh.transact()), format!("row {i}"));
+    }
 }

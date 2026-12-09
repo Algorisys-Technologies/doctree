@@ -60,6 +60,8 @@ export interface Person {
   id: string;
   name: string;
   email?: string;
+  /** A bot: named where it acted, never offered in pickers. */
+  bot?: boolean;
 }
 
 /** A person's name, or "Someone" for people we cannot see (a guest does not get the member list). */
@@ -250,7 +252,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   const refreshPeople = async () => {
     if (role === "guest") return;
     try {
-      const list = (await session.members(workspaceId)).map((m) => ({ id: m.user_id, name: m.name || m.email, email: m.email }));
+      const list = (await session.members(workspaceId)).map((m) => ({ id: m.user_id, name: m.name || m.email, email: m.email, bot: m.bot || undefined }));
       localStorage.setItem(peopleKey, JSON.stringify(list));
       setPeople(withSelf(list));
     } catch {

@@ -101,6 +101,15 @@ web, the desktop and mobile.
 - Change your name and password in your profile.
 - Images and files go to a folder on the server, or to S3-compatible storage.
 
+### API
+
+- Every workspace has a REST API at `/api/v1`, described by OpenAPI at
+  `/api/v1/openapi.json`: pages as Markdown, databases with their rows and
+  computed cells, the page tree, members and search.
+- Make tokens in Settings → API tokens: personal tokens act as you; bots are
+  members of their own. Read-only or read and write.
+- What the API writes shows at once to everyone who has the page open.
+
 ### AI (optional)
 
 - Writer actions in the editor: select text and choose "Ask AI".

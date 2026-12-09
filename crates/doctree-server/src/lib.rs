@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod ai_settings;
+pub mod api;
 pub mod ask;
 pub mod auth;
 pub mod comments;
@@ -17,6 +18,7 @@ pub mod publish;
 pub mod ratelimit;
 pub mod search;
 pub mod sync;
+pub mod tokens;
 pub mod vault;
 pub mod versions;
 pub mod workspaces;
@@ -199,7 +201,16 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
             "/workspaces/{id}/pages/{page}/invites",
             post(guests::invite_to_page),
         )
-        .route("/workspaces/{id}/sync", get(sync::upgrade));
+        .route(
+            "/workspaces/{id}/api-tokens",
+            get(tokens::list).post(tokens::create),
+        )
+        .route(
+            "/workspaces/{id}/api-tokens/{token}",
+            axum::routing::delete(tokens::delete),
+        )
+        .route("/workspaces/{id}/sync", get(sync::upgrade))
+        .nest("/v1", api::routes());
 
     // Tokens travel in headers, never cookies, so any origin may call the API
     // (the desktop and mobile apps are their own origins).

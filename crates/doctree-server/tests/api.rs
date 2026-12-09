@@ -1,0 +1,782 @@
+//! End-to-end: the public API (/api/v1) and API tokens, against a real Postgres.
+//! Skipped unless DATABASE_URL is set (CI sets it).
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use doctree_proto::sync::{CollabKind, Hello, SyncRequest};
+use doctree_proto::{Body as Frame, Envelope};
+use doctree_server::auth::Keys;
+use doctree_server::{AppState, router};
+use futures_util::{SinkExt, StreamExt};
+use http_body_util::BodyExt;
+use prost::Message as _;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
+use tower::ServiceExt;
+use uuid::Uuid;
+use yrs::updates::decoder::Decode;
+use yrs::{GetString, StateVector, Transact, XmlFragment};
+
+struct Server {
+    app: axum::Router,
+    addr: std::net::SocketAddr,
+}
+
+async fn start() -> Option<Server> {
+    let url = std::env::var("DATABASE_URL").ok()?;
+    let db = doctree_db::connect_and_migrate(&url)
+        .await
+        .expect("database");
+    let (mailer, _) = doctree_server::mail::Mailer::memory("http://app.test");
+    let app = router(AppState::new(Some(db), Keys::random(), mailer), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let served = app.clone();
+    tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+    Some(Server { app, addr })
+}
+
+impl Server {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(if body.is_null() {
+                String::new()
+            } else {
+                body.to_string()
+            }))
+            .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    /// Call and insist on `want`; returns the body.
+    async fn ok(
+        &self,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Value,
+        want: StatusCode,
+    ) -> Value {
+        let (status, got) = self.call(method, path, token, body).await;
+        assert_eq!(status, want, "{method} {path}: {got}");
+        got
+    }
+
+    async fn sign_up(&self) -> (String, String, Uuid) {
+        let email = format!("{}@test.doctree", Uuid::new_v4());
+        let req = Request::post("/api/auth/signup")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"email": email, "password": "long enough"}).to_string(),
+            ))
+            .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let body: Value =
+            serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        (
+            body["access_token"].as_str().unwrap().to_owned(),
+            body["new_workspace"].as_str().unwrap().to_owned(),
+            body["user"]["id"].as_str().unwrap().parse().unwrap(),
+        )
+    }
+
+    async fn token(&self, session: &str, ws: &str, kind: &str, access: &str) -> (String, String) {
+        let t = self
+            .ok(
+                "POST",
+                &format!("/api/workspaces/{ws}/api-tokens"),
+                session,
+                json!({"name": format!("{kind} {access}"), "kind": kind, "access": access}),
+                StatusCode::CREATED,
+            )
+            .await;
+        (
+            t["token"].as_str().unwrap().to_owned(),
+            t["id"].as_str().unwrap().to_owned(),
+        )
+    }
+}
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn send(ws: &mut Socket, body: Frame) {
+    ws.send(Message::Binary(
+        Envelope { body: Some(body) }.encode_to_vec().into(),
+    ))
+    .await
+    .unwrap();
+}
+
+async fn next(ws: &mut Socket) -> Frame {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out")
+            .expect("socket ended")
+            .unwrap();
+        if let Message::Binary(b) = msg {
+            return Envelope::decode(b).unwrap().body.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn tokens_act_as_their_owner_or_bot_and_no_further() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, user) = server.sign_up().await;
+    let (_, other_ws, _) = server.sign_up().await;
+    let (write, _) = server.token(&session, &ws, "personal", "write").await;
+    let (read, _) = server.token(&session, &ws, "personal", "read").await;
+    let (bot, bot_id) = server.token(&session, &ws, "bot", "write").await;
+    assert!(write.starts_with("dt_") && write.len() == 67);
+
+    let me = server
+        .ok("GET", "/api/v1/me", &write, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(me["user_id"], user.to_string());
+    assert_eq!(me["workspace_id"], ws);
+    let me = server
+        .ok("GET", "/api/v1/me", &bot, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(me["bot"], true);
+    assert_eq!(me["name"], "bot write");
+    // A session works too.
+    server
+        .ok("GET", "/api/v1/me", &session, Value::Null, StatusCode::OK)
+        .await;
+
+    // The bot is a member, marked as one.
+    let members = server
+        .ok(
+            "GET",
+            &format!("/api/v1/workspaces/{ws}/members"),
+            &read,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        members
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["bot"] == true)
+            .count(),
+        1
+    );
+
+    // Read-only tokens read; nobody reaches another workspace.
+    let page = json!({"name": "Note", "markdown": "Hello"});
+    let (status, body) = server
+        .call(
+            "POST",
+            &format!("/api/v1/workspaces/{ws}/pages"),
+            &read,
+            page.clone(),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("read_only"))
+    );
+    let (status, body) = server
+        .call(
+            "GET",
+            &format!("/api/v1/workspaces/{other_ws}/pages"),
+            &write,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_workspace"))
+    );
+    let (status, _) = server
+        .call("GET", "/api/v1/me", "dt_nope", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Tokens are listed without their secret; revoking a bot removes it.
+    let list = server
+        .ok(
+            "GET",
+            &format!("/api/workspaces/{ws}/api-tokens"),
+            &session,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert!(!list.to_string().contains(&write[3..]));
+    server
+        .ok(
+            "DELETE",
+            &format!("/api/workspaces/{ws}/api-tokens/{bot_id}"),
+            &session,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let (status, _) = server.call("GET", "/api/v1/me", &bot, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let members = server
+        .ok(
+            "GET",
+            &format!("/api/v1/workspaces/{ws}/members"),
+            &read,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert!(
+        members
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["bot"] == false)
+    );
+
+    // The spec is served.
+    let (status, spec) = server
+        .call("GET", "/api/v1/openapi.json", "", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        spec["paths"]["/api/v1/workspaces/{workspace}/databases/{database}/rows"]["post"]
+            .is_object()
+    );
+}
+
+#[tokio::test]
+async fn pages_are_written_as_markdown_and_reach_open_editors_live() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let (bot, _) = server.token(&session, &ws, "bot", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(tree["pages"][0]["kind"], "space");
+
+    let md = "# Plan\n\n- [x] book **trains**\n- [ ] pack\n";
+    let page = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Trip", "icon": "🚆", "markdown": md}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let id = page["id"].as_str().unwrap().to_owned();
+    assert_eq!(page["parent_id"], general);
+    let got = server
+        .ok(
+            "GET",
+            &format!("{pages}/{id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(got["markdown"], md);
+    assert_eq!(got["icon"], "🚆");
+
+    // Someone has the page open: what the API writes reaches them.
+    let url = format!("ws://{}/api/workspaces/{ws}/sync", server.addr);
+    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    send(
+        &mut socket,
+        Frame::Hello(Hello {
+            access_token: session.clone(),
+        }),
+    )
+    .await;
+    let Frame::Notice(n) = next(&mut socket).await else {
+        panic!("expected ready")
+    };
+    assert_eq!(n.code, "ready");
+    let oid: Uuid = id.parse().unwrap();
+    send(
+        &mut socket,
+        Frame::SyncRequest(SyncRequest {
+            oid: oid.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            state_vector: yrs::updates::encoder::Encode::encode_v1(&StateVector::default()),
+        }),
+    )
+    .await;
+    let doc = yrs::Doc::new();
+    let Frame::Update(first) = next(&mut socket).await else {
+        panic!("expected the page")
+    };
+    doc.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&first.update).unwrap())
+        .unwrap();
+    let Frame::SyncRequest(_) = next(&mut socket).await else {
+        panic!("expected the server's state")
+    };
+
+    server
+        .ok(
+            "POST",
+            &format!("{pages}/{id}/content"),
+            &bot,
+            json!({"markdown": "Added by a bot."}),
+            StatusCode::OK,
+        )
+        .await;
+    let Frame::Update(live) = next(&mut socket).await else {
+        panic!("expected the bot's edit")
+    };
+    doc.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&live.update).unwrap())
+        .unwrap();
+    let content = doc.get_or_insert_xml_fragment("content");
+    let txn = doc.transact();
+    let last = content.get(&txn, content.len(&txn) - 1).unwrap();
+    let yrs::XmlOut::Element(p) = last else {
+        panic!("expected a block")
+    };
+    // The block as XML (attributes in any order): a paragraph with an id, holding the text.
+    let xml = p.get_string(&txn);
+    assert!(
+        xml.starts_with("<paragraph ")
+            && xml.contains(" id=\"")
+            && xml.ends_with(">Added by a bot.</paragraph>"),
+        "{xml}"
+    );
+    drop(txn);
+
+    // Rename and move under another page; replace the content.
+    let other = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Holidays"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let other_id = other["id"].as_str().unwrap();
+    let moved = server
+        .ok(
+            "PATCH",
+            &format!("{pages}/{id}"),
+            &token,
+            json!({"name": "Train trip", "parent_id": other_id}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        (moved["name"].as_str(), moved["parent_id"].as_str()),
+        (Some("Train trip"), Some(other_id))
+    );
+    let (status, body) = server
+        .call(
+            "PATCH",
+            &format!("{pages}/{other_id}"),
+            &token,
+            json!({"parent_id": id}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("bad_parent"))
+    );
+    let replaced = server
+        .ok(
+            "PUT",
+            &format!("{pages}/{id}/content"),
+            &token,
+            json!({"markdown": "Only this."}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(replaced["markdown"], "Only this.\n");
+
+    // Trash takes the page and what is under it out of the tree; restore brings it back.
+    server
+        .ok(
+            "DELETE",
+            &format!("{pages}/{other_id}"),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    assert!(!tree.to_string().contains(&id));
+    let (status, _) = server
+        .call("GET", &format!("{pages}/{id}"), &token, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server
+        .ok(
+            "POST",
+            &format!("{pages}/{other_id}/restore"),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    server
+        .ok(
+            "GET",
+            &format!("{pages}/{id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+
+    // A private page: its maker's token sees it, the bot does not.
+    let secret = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"private": true, "name": "Diary", "markdown": "Dear diary"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(secret["private"], true);
+    let secret_id = secret["id"].as_str().unwrap();
+    server
+        .ok(
+            "GET",
+            &format!("{pages}/{secret_id}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    let (status, _) = server
+        .call("GET", &format!("{pages}/{secret_id}"), &bot, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let bot_tree = server
+        .ok("GET", &pages, &bot, Value::Null, StatusCode::OK)
+        .await;
+    assert!(!bot_tree.to_string().contains(secret_id));
+}
+
+#[tokio::test]
+async fn databases_give_rows_with_cells_worked_out() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, user) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+
+    let made = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({
+                "parent_id": general, "name": "Orders", "kind": "database", "title_field": "Item",
+                "fields": [
+                    {"name": "Price", "type": "number"},
+                    {"name": "Qty", "type": "number"},
+                    {"name": "Status", "type": "select", "options": ["Open", {"name": "Done", "color": "green"}]},
+                    {"name": "Total", "type": "formula", "formula": "prop(\"Price\") * prop(\"Qty\")"},
+                    {"name": "Owner", "type": "person"},
+                    {"name": "Due", "type": "date"},
+                    {"name": "Steps", "type": "checklist"},
+                ]
+            }),
+            StatusCode::CREATED,
+        )
+        .await;
+    let orders = made["id"].as_str().unwrap().to_owned();
+    let base = format!("/api/v1/workspaces/{ws}/databases/{orders}");
+    let schema = server
+        .ok("GET", &base, &token, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(schema["fields"][0]["name"], "Item");
+    assert_eq!(schema["fields"][0]["primary"], true);
+    assert_eq!(schema["fields"].as_array().unwrap().len(), 8);
+    assert_eq!(schema["views"][0]["layout"], "grid");
+
+    // A bad formula is refused with its message.
+    let (status, body) = server
+        .call(
+            "POST",
+            &format!("{base}/fields"),
+            &token,
+            json!({"name": "Bad", "type": "formula", "formula": "1 +"}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["message"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("The formula ends too early"))
+    );
+
+    // Rows by field name, options by name, people by email.
+    let email: String = {
+        let members = server
+            .ok(
+                "GET",
+                &format!("/api/v1/workspaces/{ws}/members"),
+                &token,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+        members[0]["email"].as_str().unwrap().to_owned()
+    };
+    let rows = server
+        .ok(
+            "POST",
+            &format!("{base}/rows"),
+            &token,
+            json!({"rows": [
+                {"cells": {"Item": "Lamp", "Price": 12.5, "Qty": 2, "Status": "done", "Owner": [email], "Due": "2026-12-24",
+                           "Steps": [{"text": "pay", "done": true}, "ship"]}},
+                {"cells": {"Item": "Desk", "Price": "100", "Qty": 1}},
+                {"cells": {"Item": "Chair", "Price": 40, "Qty": 4, "Status": "Open"}},
+            ]}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let lamp = &rows["rows"][0];
+    let lamp_id = lamp["id"].as_str().unwrap().to_owned();
+    let field = |name: &str| {
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(lamp["title"], "Lamp");
+    assert_eq!(lamp["cells"][field("Total")], 25.0);
+    assert_eq!(lamp["cells"][field("Status")]["name"], "Done");
+    assert_eq!(lamp["cells"][field("Status")]["color"], "green");
+    assert_eq!(lamp["cells"][field("Owner")][0]["id"], user.to_string());
+    assert_eq!(
+        lamp["cells"][field("Steps")],
+        json!([{"text": "pay", "done": true}, {"text": "ship", "done": false}])
+    );
+    assert_eq!(lamp["created_by"], user.to_string());
+
+    let (status, body) = server
+        .call(
+            "POST",
+            &format!("{base}/rows"),
+            &token,
+            json!({"cells": {"Status": "Lost"}}),
+        )
+        .await;
+    assert_eq!(
+        (status, body["message"].as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            Some("\"Status\" has no option \"Lost\".")
+        )
+    );
+    let (status, _) = server
+        .call(
+            "POST",
+            &format!("{base}/rows"),
+            &token,
+            json!({"cells": {"Total": 3}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Pages of rows, keyed by name.
+    let page1 = server
+        .ok(
+            "GET",
+            &format!("{base}/rows?limit=2&keys=name"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page1["total"], 3);
+    assert_eq!(page1["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(page1["rows"][1]["cells"]["Total"], 100.0);
+    let cursor = page1["next_cursor"].as_str().unwrap();
+    let page2 = server
+        .ok(
+            "GET",
+            &format!("{base}/rows?limit=2&cursor={cursor}"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(page2["rows"][0]["title"], "Chair");
+    assert!(page2["next_cursor"].is_null());
+
+    // Change a cell; empty one.
+    let changed = server
+        .ok(
+            "PATCH",
+            &format!("{base}/rows/{lamp_id}"),
+            &token,
+            json!({"cells": {"Qty": 3, "Due": null}}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(changed["cells"][field("Total")], 37.5);
+    assert!(changed["cells"].get(field("Due")).is_none());
+
+    // A second database links to the first and sums it up.
+    let projects = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Projects", "kind": "database",
+                   "fields": [{"name": "Orders", "type": "relation", "relation_database_id": orders}]}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let pbase = format!(
+        "/api/v1/workspaces/{ws}/databases/{}",
+        projects["id"].as_str().unwrap()
+    );
+    server
+        .ok(
+            "POST",
+            &format!("{pbase}/fields"),
+            &token,
+            json!({"name": "Spent", "type": "rollup", "rollup": {"relation_field": "Orders", "target_field": field("Total"), "calc": "sum"}}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let all: Vec<String> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect();
+    let p = server
+        .ok(
+            "POST",
+            &format!("{pbase}/rows"),
+            &token,
+            json!({"cells": {"Name": "Office", "Orders": all}}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let pid = p["rows"][0]["id"].as_str().unwrap();
+    let got = server
+        .ok(
+            "GET",
+            &format!("{pbase}/rows/{pid}?keys=name"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(got["cells"]["Spent"], 37.5 + 100.0 + 160.0);
+
+    // Delete a row and a field.
+    server
+        .ok(
+            "DELETE",
+            &format!("{base}/rows/{lamp_id}"),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{base}/rows/{lamp_id}"),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server
+        .ok(
+            "DELETE",
+            &format!("{base}/fields/{}", field("Due")),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let (status, body) = server
+        .call(
+            "DELETE",
+            &format!("{base}/fields/{}", field("Item")),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("primary_field"))
+    );
+    let schema = server
+        .ok("GET", &base, &token, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(schema["row_count"], 2);
+    assert!(!schema.to_string().contains("\"Due\""));
+
+    // The row docs hold the cells the app reads.
+    let (status, _) = server
+        .call(
+            "PATCH",
+            &format!("{base}/fields/{}", field("Price")),
+            &token,
+            json!({"name": "Unit price"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let read = server
+        .ok(
+            "GET",
+            &format!("{base}/rows?keys=name"),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(read["rows"][0]["cells"]["Unit price"], 100.0);
+}

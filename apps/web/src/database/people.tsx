@@ -31,7 +31,7 @@ export function PersonCell(props: {
   const [query, setQuery] = createSignal("");
   const shown = () => {
     const q = query().trim().toLowerCase();
-    return props.people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.email?.toLowerCase().includes(q));
+    return props.people.filter((p) => !p.bot).filter((p) => !q || p.name.toLowerCase().includes(q) || p.email?.toLowerCase().includes(q));
   };
   const toggle = (id: string) => {
     const now = chosen();

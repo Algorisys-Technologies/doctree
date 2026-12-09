@@ -616,6 +616,36 @@ rows to the database in one change (`Database.addRows`), so nobody sees
 half-filled rows and a big file syncs and renders once. 3,000 rows take about
 5 seconds on one device.
 
+## The public API (`/api/v1`)
+
+Other apps read and write a workspace over REST and JSON
+(`crates/doctree-server/src/api/`). The OpenAPI description is generated from
+the handlers (utoipa) and served at `/api/v1/openapi.json`.
+
+- **Who calls.** An API token (`dt_` and 64 hex digits, made in Settings → API
+  tokens) or a session's access token. A personal token acts as its maker. A
+  bot token acts as a bot: an `app_user` with `bot = true`, a member of the
+  workspace, so authorship, "edited by" and privacy work as for people. Bots
+  are never offered in people pickers. A token is for one workspace, read only
+  or read and write. Guests cannot use the API yet. 600 requests a minute per
+  caller.
+- **Writes are Yjs updates.** The server opens the doc (state plus pending
+  updates), makes the change with yrs, stores the diff with `append_update`,
+  and relays it to every socket that has the doc open. So an open editor shows
+  an API write at once, and offline devices merge it like any other edit.
+- **Pages** are given and taken as Markdown. `doctree-collab/src/markdown.rs`
+  ports the editor's Markdown reader and writer to Rust, and writes the same
+  y-prosemirror layout the editor does (checked against the editor's own
+  `toMarkdown` and `check()`).
+- **Databases.** `doctree-collab/src/database.rs` reads fields, views and rows
+  and computes cells as the app does: `formula.rs` ports the formula language
+  (same functions, same errors, JS number formatting), and rollups read the
+  linked rows of other databases. `GET …/rows` applies a view's filters and
+  sorts and pages with a cursor. Inputs take option names, members' emails and
+  `YYYY-MM-DD` dates. New rows of a private database are private too.
+- **The tree.** `folder.rs` reads and edits the folder doc: create, rename,
+  move within a space, trash and restore.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell

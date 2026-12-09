@@ -28,6 +28,7 @@ import { importAsDatabase } from "./database/csv";
 import { parseCsv } from "@doctree/model";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
+import { ApiTokensDialog } from "./ApiTokensDialog";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -113,6 +114,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [filter, setFilter] = createSignal("");
   const [sharing, setSharing] = createSignal(false);
+  const [tokens, setTokens] = createSignal(false);
   const [aiSettings, setAiSettings] = createSignal(false);
   const isOwner = () => props.ws.role === "owner";
   const [profile, setProfile] = createSignal(false);
@@ -371,6 +373,10 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 <button type="button" class="dt-footer-btn" onClick={() => setSharing(true)}>
                   <Icon name="users" size={16} /> Share
                 </button>
+                <button type="button" class="dt-footer-btn" onClick={() => setTokens(true)}>
+                  <Icon name="lock" size={16} /> API tokens
+                </button>
+                <ApiTokensDialog session={props.ws.session} workspaceId={props.ws.id} open={tokens()} onOpenChange={setTokens} />
               </Show>
               <Show when={isOwner()}>
                 <button type="button" class="dt-footer-btn" onClick={() => setAiSettings(true)}>

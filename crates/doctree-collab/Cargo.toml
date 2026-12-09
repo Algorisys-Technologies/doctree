@@ -11,6 +11,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 yrs.workspace = true
 uuid.workspace = true
+regex = "1.13.2"
 
 [lints]
 workspace = true

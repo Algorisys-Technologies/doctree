@@ -25,6 +25,21 @@ export interface Member {
   email: string;
   name: string;
   role: string;
+  /** A workspace bot (made with an API token). */
+  bot?: boolean;
+}
+
+/** A token other apps use to call the API (`/api/v1`). */
+export interface ApiToken {
+  id: string;
+  name: string;
+  /** personal: acts as its maker. bot: acts as a bot member of the workspace. */
+  kind: "personal" | "bot";
+  can_write: boolean;
+  user_id: string;
+  created_by: string | null;
+  created_at: string;
+  last_used_at: string | null;
 }
 
 export class ApiError extends Error {
@@ -397,6 +412,23 @@ export class Session {
 
   invite(workspaceId: string, email: string) {
     return this.authed<void>(`/api/workspaces/${workspaceId}/invites`, { method: "POST", body: JSON.stringify({ email }) });
+  }
+
+  /** The workspace's bots and your own API tokens (never the secrets). */
+  apiTokens(workspaceId: string) {
+    return this.authed<ApiToken[]>(`/api/workspaces/${workspaceId}/api-tokens`);
+  }
+
+  /** Make a token; the secret comes back this once. Bots: owners only. */
+  createApiToken(workspaceId: string, token: { name: string; kind: "personal" | "bot"; access: "read" | "write" }) {
+    return this.authed<ApiToken & { token: string }>(`/api/workspaces/${workspaceId}/api-tokens`, {
+      method: "POST",
+      body: JSON.stringify(token),
+    });
+  }
+
+  deleteApiToken(workspaceId: string, id: string) {
+    return this.authed<void>(`/api/workspaces/${workspaceId}/api-tokens/${id}`, { method: "DELETE" });
   }
 
   revokeInvite(workspaceId: string, email: string) {

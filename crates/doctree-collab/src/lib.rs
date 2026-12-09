@@ -5,6 +5,10 @@
 //! log into the state and to answer sync requests.
 
 mod awareness;
+pub mod database;
+pub mod folder;
+pub mod formula;
+pub mod markdown;
 mod shared;
 mod table;
 mod text;
@@ -50,6 +54,11 @@ fn load(state: &[u8], updates: &[Vec<u8>]) -> Result<Doc, CollabError> {
         }
     }
     Ok(doc)
+}
+
+/// A doc from its stored state and pending updates, for reading or editing.
+pub fn open_doc(state: &[u8], updates: &[Vec<u8>]) -> Result<Doc, CollabError> {
+    load(state, updates)
 }
 
 /// Merge a log of updates into a stored state. `state` may be empty for a new doc.

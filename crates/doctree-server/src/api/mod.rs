@@ -1,0 +1,281 @@
+//! The public API, `/api/v1`: what other apps use to read and write a
+//! workspace. Callers send an API token (made in the app) or a session token.
+//! The OpenAPI description is at `/api/v1/openapi.json`.
+//!
+//! Writes go through the same docs the app edits: the server makes the change
+//! as a Yjs update, stores it, and relays it to everyone who has the page open.
+
+pub mod caller;
+pub mod databases;
+pub mod pages;
+pub mod store;
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::error::ApiResult;
+use caller::Caller;
+
+/// An error: a stable code for programs and a message for people.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ErrorBody {
+    pub error: String,
+    pub message: String,
+}
+
+/// ms since 1970 as RFC 3339 (UTC, to the millisecond).
+pub fn rfc3339(ms: f64) -> String {
+    let t = time::OffsetDateTime::from_unix_timestamp_nanos((ms * 1_000_000.0) as i128)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Me {
+    /// Who the caller acts as.
+    pub user_id: Uuid,
+    pub name: String,
+    /// A bot of a workspace token.
+    pub bot: bool,
+    /// The workspace the token is for (null for a session, which may use any of the user's).
+    pub workspace_id: Option<Uuid>,
+    pub can_write: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/me",
+    tag = "workspace",
+    responses((status = 200, body = Me), (status = 401, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Who this token acts as, and where.
+pub async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json<Me>> {
+    let db = state.db()?;
+    let (name, bot): (String, bool) =
+        doctree_db::sqlx::query_as("SELECT name, bot FROM app_user WHERE id = $1")
+            .bind(caller.user)
+            .fetch_one(db)
+            .await?;
+    Ok(Json(Me {
+        user_id: caller.user,
+        name,
+        bot,
+        workspace_id: caller.token_workspace,
+        can_write: caller.can_write,
+    }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Member {
+    pub user_id: Uuid,
+    pub name: String,
+    pub email: String,
+    /// owner, member or guest.
+    pub role: String,
+    pub bot: bool,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{workspace}/members",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path)),
+    responses((status = 200, body = Vec<Member>), (status = 403, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// The workspace's members, for person fields.
+pub async fn members(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(workspace): Path<Uuid>,
+) -> ApiResult<Json<Vec<Member>>> {
+    caller.check(&state, workspace).await?;
+    Ok(Json(
+        doctree_db::members(state.db()?, workspace)
+            .await?
+            .into_iter()
+            .map(|m| Member {
+                user_id: m.user_id,
+                name: m.name,
+                email: m.email,
+                role: m.role,
+                bot: m.bot,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct SearchQuery {
+    /// Words to find; the last may be the start of a word.
+    pub q: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SearchHit {
+    pub page_id: Uuid,
+    pub name: String,
+    /// Some text around the match.
+    pub snippet: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SearchResults {
+    pub hits: Vec<SearchHit>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{workspace}/search",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path), SearchQuery),
+    responses((status = 200, body = SearchResults)),
+    security(("token" = []))
+)]
+/// Pages whose text matches, best first (at most 30). Text is indexed a few seconds after it changes.
+pub async fn search(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(workspace): Path<Uuid>,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<Json<SearchResults>> {
+    caller.check(&state, workspace).await?;
+    let Some(tsquery) = crate::search::to_tsquery(&q.q) else {
+        return Ok(Json(SearchResults { hits: vec![] }));
+    };
+    let found = doctree_db::search(state.db()?, workspace, caller.user, &tsquery, 30).await?;
+    let store = store::Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    let folders = pages::Folders::load(&store).await?;
+    let hits = found
+        .into_iter()
+        .filter_map(|h| {
+            let id = h.oid.to_string();
+            let (f, _) = folders.find(&id)?;
+            if f.is_trashed(&id) {
+                return None;
+            }
+            Some(SearchHit {
+                page_id: h.oid,
+                name: f.pages[&id].name.clone(),
+                snippet: h.snippet.replace(['\u{2}', '\u{3}'], ""),
+            })
+        })
+        .collect();
+    Ok(Json(SearchResults { hits }))
+}
+
+struct TokenAuth;
+
+impl Modify for TokenAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "token",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some(
+                        "An API token from Settings → API tokens (dt_…), or a session's access token.",
+                    ))
+                    .build(),
+            ),
+        );
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "Doctree API",
+        version = "1",
+        description = "Read and write a Doctree workspace: pages as Markdown, databases with their rows. \
+Changes show at once to everyone who has the page open. Errors are `{\"error\": code, \"message\": text}`."
+    ),
+    paths(
+        me,
+        members,
+        search,
+        pages::list,
+        pages::get,
+        pages::create,
+        pages::update,
+        pages::trash,
+        pages::restore,
+        pages::replace_content,
+        pages::append_content,
+        databases::get,
+        databases::rows,
+        databases::row,
+        databases::create_rows,
+        databases::update_row,
+        databases::delete_row,
+        databases::create_field,
+        databases::update_field,
+        databases::delete_field,
+    ),
+    modifiers(&TokenAuth),
+    tags(
+        (name = "workspace", description = "Who you are, members and search"),
+        (name = "pages", description = "The page tree and documents"),
+        (name = "databases", description = "Fields, views and rows"),
+    )
+)]
+pub struct ApiDoc;
+
+async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+/// The routes, to nest at `/api/v1`.
+pub fn routes() -> Router<AppState> {
+    let ws = "/workspaces/{workspace}";
+    Router::new()
+        .route("/openapi.json", get(openapi))
+        .route("/me", get(me))
+        .route(&format!("{ws}/members"), get(members))
+        .route(&format!("{ws}/search"), get(search))
+        .route(&format!("{ws}/pages"), get(pages::list).post(pages::create))
+        .route(
+            &format!("{ws}/pages/{{page}}"),
+            get(pages::get).patch(pages::update).delete(pages::trash),
+        )
+        .route(
+            &format!("{ws}/pages/{{page}}/restore"),
+            post(pages::restore),
+        )
+        .route(
+            &format!("{ws}/pages/{{page}}/content"),
+            post(pages::append_content).put(pages::replace_content),
+        )
+        .route(&format!("{ws}/databases/{{database}}"), get(databases::get))
+        .route(
+            &format!("{ws}/databases/{{database}}/rows"),
+            get(databases::rows).post(databases::create_rows),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/rows/{{row}}"),
+            get(databases::row)
+                .patch(databases::update_row)
+                .delete(databases::delete_row),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/fields"),
+            post(databases::create_field),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/fields/{{field}}"),
+            axum::routing::patch(databases::update_field).delete(databases::delete_field),
+        )
+}
