@@ -7,6 +7,9 @@ import "@doctree/block-editor-solid/styles.css";
 import "./app.css";
 import { App } from "./App";
 import { PublicPage, publishedSlug } from "./PublicPage";
+import { startAppearance } from "./theme";
+
+startAppearance();
 
 // A published page's link shows just that page: no sign-in, no workspace.
 const slug = publishedSlug();

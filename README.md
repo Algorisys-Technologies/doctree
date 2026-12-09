@@ -110,6 +110,8 @@ web, the desktop and mobile.
   overlay.
 - Quick find: Ctrl/Cmd+P or Ctrl/Cmd+K opens any page by its title, and
   searches the text of every page.
+- Light and dark: "Appearance" in the sidebar. It follows the system by
+  default. Each device keeps its own choice.
 
 | Phone | Phone, with the sidebar open |
 | --- | --- |

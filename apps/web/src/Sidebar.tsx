@@ -1,8 +1,10 @@
-import { For, Show, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuLabel,
   DropdownMenuTrigger,
@@ -32,6 +34,7 @@ import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { AuditDialog } from "./AuditDialog";
+import { type Appearance, appearance, appearances, isAppearance, onAppearance, setAppearance } from "./theme";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -167,6 +170,24 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
         }}
       />
     </Show>
+  );
+}
+
+/** Light, dark, or as the system is: this device's choice. */
+function AppearanceMenu() {
+  const [choice, setChoice] = createSignal<Appearance>(appearance());
+  onCleanup(onAppearance(setChoice));
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger class="dt-footer-btn" aria-label="Appearance">
+        <Icon name="eye" size={16} /> Appearance
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuRadioGroup value={choice()} onChange={(v) => isAppearance(v) && setAppearance(v)}>
+          <For each={appearances}>{([value, label]) => <DropdownMenuRadioItem value={value}>{label}</DropdownMenuRadioItem>}</For>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -445,6 +466,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <Icon name="trash" size={16} /> Trash
             </button>
           </Show>
+          <AppearanceMenu />
           {props.ws.session ? (
             <>
               <Show when={canArrange}>
