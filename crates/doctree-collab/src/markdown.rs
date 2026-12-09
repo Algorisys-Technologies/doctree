@@ -965,6 +965,27 @@ fn str_attr<'a>(attrs: &'a HashMap<String, Value>, k: &str) -> &'a str {
 const LIST_TYPES: &[&str] = &["bullet", "numbered", "todo", "toggle"];
 
 /// A page's content as Markdown.
+/// A table of contents: the headings, as a list nested by level.
+fn toc_markdown<T: ReadTxn>(blocks: &[ReadBlock], txn: &T, opts: &MarkdownOptions<'_>) -> String {
+    let headings: Vec<(usize, String)> = blocks
+        .iter()
+        .filter(|b| b.kind == "heading")
+        .map(|b| {
+            let level = (num_attr(&b.attrs, "level") as usize).clamp(1, 3);
+            let inline = read_inline(&b.el, txn);
+            (level, text_content(&inline), inline_markdown(&inline, opts))
+        })
+        .filter(|(_, plain, _)| !plain.trim().is_empty())
+        .map(|(level, _, md)| (level, md))
+        .collect();
+    let top = headings.iter().map(|h| h.0).min().unwrap_or(1);
+    headings
+        .iter()
+        .map(|(level, md)| format!("{}- {md}", "  ".repeat(level - top)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn content_markdown<T: ReadTxn>(
     content: &XmlFragmentRef,
     txn: &T,
@@ -974,7 +995,10 @@ pub fn content_markdown<T: ReadTxn>(
     let mut prev: Option<String> = None;
     let mut last_at: Vec<String> = Vec::new();
     let mut counters: Vec<u32> = Vec::new();
-    for block in reading_order(content, txn) {
+    let blocks = reading_order(content, txn);
+    // A table of contents lists the headings (written once, if there is one).
+    let mut toc: Option<String> = None;
+    for block in &blocks {
         let indent = ((num_attr(&block.attrs, "indent") as u32) + block.indent_shift)
             .min(MAX_INDENT) as usize;
         let pad = "  ".repeat(indent);
@@ -1042,7 +1066,7 @@ pub fn content_markdown<T: ReadTxn>(
                     format!("📎 {}", escape_text(name))
                 }
             }
-            "table" => table_markdown(&block, txn, opts),
+            "table" => table_markdown(block, txn, opts),
             "math" => {
                 let tex = str_attr(&block.attrs, "tex").trim();
                 if tex.is_empty() {
@@ -1051,6 +1075,9 @@ pub fn content_markdown<T: ReadTxn>(
                     format!("$$\n{tex}\n$$")
                 }
             }
+            "embed" if str_attr(&block.attrs, "kind") == "toc" => toc
+                .get_or_insert_with(|| toc_markdown(&blocks, txn, opts))
+                .clone(),
             "embed" => (opts.embed)(
                 str_attr(&block.attrs, "kind"),
                 str_attr(&block.attrs, "ref"),
@@ -1133,6 +1160,34 @@ mod tests {
     fn markdown_comes_back_as_it_went_in() {
         let md = "# Trip plans\n\nPack **light** and _early_, see [the list](https://example.com/a) or `code`.\n\n- one\n  - nested\n- [x] done\n- [ ] to do\n1. first\n2. second\n\n> 💡 A callout\n\n> A quote\n\n```rust\nfn main() {}\n```\n\n---\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n$$\nx^2\n$$\n\nSee [Plans](page:0b6f1c9e-3c1d-4a7e-9d2f-5e8b7a6c4d3e) and $e=mc^2$ and <u>under</u> ~~gone~~.\n";
         assert_eq!(round_trip(md), md);
+    }
+
+    #[test]
+    fn a_table_of_contents_lists_the_headings() {
+        let doc = Doc::new();
+        let content = doc.get_or_insert_xml_fragment("content");
+        let mut blocks = markdown_blocks("## Plan\n\n### Week **1**\n\n## Budget", &[]);
+        blocks.insert(
+            0,
+            Block {
+                kind: "embed".into(),
+                indent: 0,
+                attrs: vec![
+                    ("kind".into(), Any::from("toc")),
+                    ("ref".into(), Any::from("")),
+                ],
+                inline: vec![],
+                code: None,
+                rows: None,
+            },
+        );
+        write_blocks(&mut doc.transact_mut(), &content, 0, &blocks);
+        let md = content_markdown(&content, &doc.transact(), &MarkdownOptions::default());
+        // As the editor's own writer gives it.
+        assert_eq!(
+            md,
+            "- Plan\n  - Week **1**\n- Budget\n\n## Plan\n\n### Week **1**\n\n## Budget\n"
+        );
     }
 
     #[test]

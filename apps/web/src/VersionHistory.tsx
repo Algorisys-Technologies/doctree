@@ -8,6 +8,7 @@ import { databaseEmbeds } from "./database/InlineDatabase";
 import { contentOf, type Workspace } from "./workspace";
 import { renderMath } from "./math";
 import { pageEmbeds } from "./links/SubPage";
+import { tocEmbeds } from "./blocks/Toc";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
@@ -105,7 +106,7 @@ export function VersionHistory(props: { ws: Workspace; pageId: string; open: boo
                       class="dt-editor dt-version-doc"
                       adapter={jsonAdapter({ content: doc })}
                       files={props.ws.files}
-                      embeds={(host, attrs, ctx) => databaseEmbeds(props.ws)(host, attrs, ctx) ?? pageEmbeds(props.ws)(host, attrs, ctx)}
+                      embeds={(host, attrs, ctx) => databaseEmbeds(props.ws)(host, attrs, ctx) ?? pageEmbeds(props.ws)(host, attrs, ctx) ?? tocEmbeds(host, attrs, ctx)}
                       math={renderMath}
                       editable={false}
                     />

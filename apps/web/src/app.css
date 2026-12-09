@@ -610,3 +610,13 @@ button.dt-subpage:hover { background: var(--zen-color-muted, #f3f4f6); }
 .dt-reminder { display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; border-top: 1px solid var(--zen-color-border); }
 .dt-reminder-text { flex: 1; display: flex; flex-wrap: wrap; gap: 0 4px; font-size: 0.875rem; }
 .dt-reminder-note { flex-basis: 100%; }
+/* Table of contents */
+.dt-toc { padding: 4px 0; }
+.dt-toc ul { list-style: none; margin: 0; padding: 0; }
+.dt-toc-link {
+  background: none; border: 0; padding: 3px 0; font: inherit; color: var(--zen-color-muted-fg); cursor: pointer; text-align: left;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 30%, transparent); text-underline-offset: 3px;
+}
+.dt-toc-link:hover { color: var(--zen-color-foreground); }
+.dt-toc-target { animation: dt-toc-flash 1.2s ease-out; border-radius: 4px; }
+@keyframes dt-toc-flash { from { background: color-mix(in srgb, var(--zen-color-primary) 20%, transparent); } to { background: transparent; } }

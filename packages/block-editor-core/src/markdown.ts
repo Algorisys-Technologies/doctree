@@ -35,7 +35,8 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
   // Per indent level: the last block's type there, and the running number of a numbered list.
   let lastAt: string[] = [];
   const counters: number[] = [];
-  readingOrder(doc).forEach((block) => {
+  const blocks = readingOrder(doc);
+  blocks.forEach((block) => {
     const indent = Math.min(Number(block.attrs.indent ?? 0), MAX_INDENT);
     const pad = "  ".repeat(indent);
     const type = block.type.name;
@@ -91,7 +92,10 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
         break;
       }
       case "embed":
-        md = opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "";
+        md =
+          block.attrs.kind === "toc"
+            ? tocMarkdown(blocks, opts)
+            : (opts.embed?.({ kind: String(block.attrs.kind), ref: String(block.attrs.ref) }) ?? "");
         break;
       default:
         md = text;
@@ -117,6 +121,21 @@ export function toMarkdown(doc: PMNode, opts: ToMarkdownOptions = {}): string {
       .trim() + "\n"
   );
 }
+
+/**
+ * A table of contents: the headings, as a list nested by level (sub-headings
+ * under the heading before them).
+ */
+function tocMarkdown(blocks: PMNode[], opts: ToMarkdownOptions): string {
+  const lines: string[] = [];
+  let top = 3;
+  const headings = blocks.filter((b) => b.type.name === "heading" && b.textContent.trim());
+  for (const h of headings) top = Math.min(top, headingLevel(h));
+  for (const h of headings) lines.push(`${"  ".repeat(headingLevel(h) - top)}- ${inlineMarkdown(h, opts)}`);
+  return lines.join("\n");
+}
+
+const headingLevel = (h: PMNode) => Math.min(Math.max(Number(h.attrs.level) || 1, 1), 3);
 
 /**
  * The document's blocks in reading order. Markdown has no columns: the blocks

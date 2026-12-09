@@ -125,6 +125,19 @@ test("writes what has no Markdown form as its nearest kind, and embeds by callba
   expect(md).toBe("- Hidden\n\n  inside\n\n| db1 |\n| --- |\n\n**a** b\n");
 });
 
+test("a table of contents is written as the headings, nested by level", () => {
+  const n = (name: string) => schema.nodes[name]!;
+  const h = (level: number, text: string) => n("heading").create({ level }, text ? schema.text(text) : undefined);
+  const doc = n("doc").create(null, [
+    n("embed").create({ kind: "toc", ref: "" }),
+    h(2, "Plan"),
+    h(3, "Week 1"),
+    h(2, ""), // empty headings are left out
+    h(2, "Budget"),
+  ]);
+  expect(toMarkdown(doc)).toBe("- Plan\n  - Week 1\n- Budget\n\n## Plan\n\n### Week 1\n\n## \n\n## Budget\n");
+});
+
 test("line breaks inside a block", () => {
   const doc = fromMarkdown("> one<br>two\n\nthree\\\nfour  \nfive\nsix");
   expect(doc.child(0).textContent).toBe("one\ntwo");
