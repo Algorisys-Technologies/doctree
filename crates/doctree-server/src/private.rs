@@ -95,6 +95,17 @@ pub async fn set_privacy(
     }
     let owner = body.private.then_some(user);
     let changed = doctree_db::set_owner(db, workspace, &oids, owner, user).await?;
+    if !changed.is_empty() {
+        let pages: Vec<Uuid> = body.docs.iter().take(100).map(|d| d.oid).collect();
+        crate::audit::record(
+            &state,
+            workspace,
+            Some(user),
+            "page.privacy_changed",
+            serde_json::json!({"private": body.private, "pages": pages, "docs": changed.len()}),
+        )
+        .await;
+    }
     // Connections that have these docs open check whether they still may.
     for oid in &changed {
         state.hub.publish(

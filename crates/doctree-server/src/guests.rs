@@ -272,6 +272,14 @@ pub async fn invite_to_page(
         inviter.name.clone()
     };
     let what = if body.can_write { "edit" } else { "view" };
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "guest.invited",
+        serde_json::json!({"email": email, "page": page, "page_name": page_name, "can_write": body.can_write}),
+    )
+    .await;
     state.mailer.send(Email {
         to: email,
         subject: format!("{who} shared \"{page_name}\" with you on Doctree"),
@@ -305,9 +313,25 @@ pub async fn revoke_page_access(
     if let Some(guest) = q.user {
         doctree_db::revoke_grant(db, workspace, page, guest).await?;
         access_changed(&state, workspace);
+        crate::audit::record(
+            &state,
+            workspace,
+            Some(user),
+            "guest.removed",
+            serde_json::json!({"page": page, "user": guest}),
+        )
+        .await;
     }
     if let Some(email) = q.email {
         doctree_db::revoke_page_invites(db, workspace, page, email.trim()).await?;
+        crate::audit::record(
+            &state,
+            workspace,
+            Some(user),
+            "guest.removed",
+            serde_json::json!({"page": page, "email": email.trim()}),
+        )
+        .await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

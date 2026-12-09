@@ -648,3 +648,27 @@ button.dt-subpage:hover { background: var(--zen-color-muted, #f3f4f6); }
 .dt-synced-editor { padding-left: 0; }
 .dt-synced-editor .zbe-editor { padding-bottom: 4px; }
 .zbe-embed-body:has(> .dt-synced) { width: 100%; }
+
+/* Audit log */
+.dt-audit {
+  max-width: 640px;
+}
+.dt-audit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+  font-size: 0.875rem;
+}
+.dt-audit-list li {
+  display: grid;
+  grid-template-columns: 9.5rem 1fr;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.dt-audit-list time {
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}

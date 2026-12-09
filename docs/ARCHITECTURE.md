@@ -805,3 +805,19 @@ files are removed. The person restoring becomes the owner. The backup's private
 pages come back only for whoever made it. Members, guests, comments, versions,
 published links, reminders and API tokens are not in a backup. Search and
 backlinks are rebuilt from the docs in the background.
+
+## Audit log
+
+`crates/doctree-server/src/audit.rs`, table `audit_event` (migration 0015).
+Handlers call `audit::record(state, workspace, actor, action, detail)` after
+the change is made. A failure to record is logged and does not fail the
+request. `detail` is a small JSON object, and never holds secrets (no token
+values, no AI keys). The actions are listed in `audit::ACTIONS`. Edits to page
+content are not audited; versions keep those.
+
+Owners read it with `GET /api/v1/workspaces/{id}/audit`, newest first, with
+`?action=` (a prefix such as `member` or `token.created`), `?limit=` (default
+50, at most 200) and `?before=` (the `next_before` of the previous page). A
+background task removes events older than `DOCTREE_AUDIT_DAYS` (365) every six
+hours. Events go with their workspace when it is deleted. They stay when the
+actor's account is deleted, with no actor.

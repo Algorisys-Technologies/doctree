@@ -31,6 +31,7 @@ import { parseCsv } from "@doctree/model";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
 import { ApiTokensDialog } from "./ApiTokensDialog";
+import { AuditDialog } from "./AuditDialog";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
@@ -71,6 +72,7 @@ const STATUS_TEXT = {
 function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
   const [list, setList] = createSignal(props.ws.session?.workspaces ?? []);
   let restorePicker!: HTMLInputElement;
+  const [auditOpen, setAuditOpen] = createSignal(false);
   const backup = async () => {
     const session = props.ws.session;
     if (!session) return;
@@ -139,6 +141,9 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
           </For>
           <DropdownMenuSeparator />
           <Show when={props.ws.role === "owner"}>
+            <DropdownMenuItem onSelect={() => setAuditOpen(true)}>
+              <Icon name="clock" size={14} /> Audit log
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void backup()}>
               <Icon name="download" size={14} /> Download a backup
             </DropdownMenuItem>
@@ -148,6 +153,7 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <AuditDialog ws={props.ws} open={auditOpen()} onOpenChange={setAuditOpen} />
       <input
         ref={restorePicker}
         type="file"

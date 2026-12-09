@@ -231,6 +231,7 @@ pub async fn backup(
         docs: listed,
         files: listed_files,
     };
+    let (docs_count, files_count) = (manifest.docs.len(), manifest.files.len());
     let json = serde_json::to_vec_pretty(&manifest).map_err(zip_error)?;
     let (file, len) = tokio::task::spawn_blocking(move || -> ApiResult<_> {
         zip.start_file("manifest.json", packed).map_err(zip_error)?;
@@ -269,6 +270,14 @@ pub async fn backup(
     )) {
         headers.insert(header::CONTENT_DISPOSITION, v);
     }
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(caller.user),
+        "workspace.backed_up",
+        serde_json::json!({"docs": docs_count, "files": files_count}),
+    )
+    .await;
     Ok((headers, Body::from_stream(stream)).into_response())
 }
 
@@ -488,6 +497,19 @@ pub async fn restore(
         }
         return Err(e);
     }
+    crate::audit::record(
+        &state,
+        ws,
+        Some(user),
+        "workspace.restored",
+        serde_json::json!({
+            "exported_at": manifest.exported_at,
+            "docs": keep.len(),
+            "files": manifest.files.len(),
+            "private_left_out": manifest.docs.len() - keep.len(),
+        }),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         axum::Json(Restored {

@@ -37,6 +37,13 @@ async fn main() -> anyhow::Result<()> {
 
     if let Some(db) = &db {
         doctree_server::compactor::spawn(db.clone());
+        // How long the audit log keeps events.
+        let days = std::env::var("DOCTREE_AUDIT_DAYS")
+            .ok()
+            .and_then(|d| d.parse::<i64>().ok())
+            .filter(|d| *d > 0)
+            .unwrap_or(365);
+        doctree_server::audit::spawn_pruner(db.clone(), days);
     }
     let mailer = doctree_server::mail::Mailer::from_env()?;
     let files = doctree_server::files::Settings::from_env()?;

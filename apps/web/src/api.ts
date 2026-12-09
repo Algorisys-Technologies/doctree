@@ -1,3 +1,4 @@
+import type { AuditPage } from "./audit";
 import { inTauri } from "./storage";
 
 /** What the server tells us about the signed-in user. */
@@ -406,6 +407,16 @@ export class Session {
     const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files/${id}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) throw new ApiError(res.status, "http_error", `The server answered ${res.status}.`);
     return res.blob();
+  }
+
+  /** The workspace's audit log, newest first (owners only). */
+  auditLog(workspaceId: string, q: { action?: string; before?: number; limit?: number } = {}) {
+    const params = new URLSearchParams();
+    if (q.action) params.set("action", q.action);
+    if (q.before !== undefined) params.set("before", String(q.before));
+    if (q.limit !== undefined) params.set("limit", String(q.limit));
+    const query = params.size ? `?${params}` : "";
+    return this.authed<AuditPage>(`/api/v1/workspaces/${workspaceId}/audit${query}`);
   }
 
   /** A backup of a workspace (owners only): a ZIP, and the name the server gives it. */

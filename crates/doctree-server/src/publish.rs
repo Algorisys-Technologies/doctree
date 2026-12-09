@@ -51,6 +51,14 @@ pub async fn publish(
         return Err(ApiError::not_found("page_not_found", "No such page."));
     }
     let slug = doctree_db::publish(db, page, workspace, &new_slug(), user).await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "page.published",
+        serde_json::json!({"page": page, "slug": slug}),
+    )
+    .await;
     Ok(Json(Slug { slug }))
 }
 
@@ -62,6 +70,14 @@ pub async fn unpublish(
 ) -> ApiResult<StatusCode> {
     crate::guests::require_member(&state, workspace, user).await?;
     doctree_db::unpublish(state.db()?, page, workspace).await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "page.unpublished",
+        serde_json::json!({"page": page}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

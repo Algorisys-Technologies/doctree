@@ -2249,3 +2249,76 @@ pub async fn restore_file(
     .await?;
     Ok(())
 }
+
+// ---- audit log -------------------------------------------------------------
+
+/// One thing done to a workspace, with who did it.
+#[derive(Debug, Clone, FromRow)]
+pub struct AuditEvent {
+    pub id: i64,
+    pub actor_id: Option<Uuid>,
+    pub actor_name: Option<String>,
+    pub actor_email: Option<String>,
+    pub action: String,
+    /// JSON.
+    pub detail: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Note something done to a workspace. `detail` is a JSON object.
+pub async fn record_audit(
+    pool: &PgPool,
+    workspace: Uuid,
+    actor: Option<Uuid>,
+    action: &str,
+    detail: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO audit_event (workspace_id, actor_id, action, detail) VALUES ($1, $2, $3, $4::jsonb)",
+    )
+    .bind(workspace)
+    .bind(actor)
+    .bind(action)
+    .bind(detail)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A workspace's events, newest first: those before `before` (an event id),
+/// of actions starting with `action` when given.
+pub async fn audit_events(
+    pool: &PgPool,
+    workspace: Uuid,
+    before: Option<i64>,
+    action: Option<&str>,
+    limit: i64,
+) -> sqlx::Result<Vec<AuditEvent>> {
+    sqlx::query_as(
+        "SELECT e.id, e.actor_id, u.name AS actor_name, u.email AS actor_email,
+                e.action, e.detail::text AS detail, e.created_at
+         FROM audit_event e LEFT JOIN app_user u ON u.id = e.actor_id
+         WHERE e.workspace_id = $1
+           AND ($2::bigint IS NULL OR e.id < $2)
+           AND ($3::text IS NULL OR e.action LIKE $3 || '%')
+         ORDER BY e.id DESC
+         LIMIT $4",
+    )
+    .bind(workspace)
+    .bind(before)
+    .bind(action)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Forget events older than this many days. Returns how many went.
+pub async fn prune_audit(pool: &PgPool, days: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM audit_event WHERE created_at < now() - make_interval(days => $1::int)",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}

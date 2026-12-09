@@ -1,0 +1,33 @@
+import { describe, expect, test } from "bun:test";
+import { actorName, describeAudit, type AuditEvent } from "./audit";
+
+const event = (action: string, detail: Record<string, unknown>, actor: AuditEvent["actor"] = { id: "u", name: "Asha", email: "a@x" }): AuditEvent => ({
+  id: 1,
+  at: "2026-12-09T10:00:00Z",
+  actor,
+  action,
+  detail,
+});
+
+describe("audit events", () => {
+  test("say who", () => {
+    expect(actorName(event("x", {}))).toBe("Asha");
+    expect(actorName(event("x", {}, { id: "u", name: "", email: "a@x" }))).toBe("a@x");
+    expect(actorName(event("x", {}, null))).toBe("Someone since removed");
+  });
+
+  test("say what, naming pages that are still there", () => {
+    const names = (id: string) => (id === "p1" ? "Handbook" : undefined);
+    expect(describeAudit(event("page.published", { page: "p1" }), names)).toBe('published "Handbook" on the web');
+    expect(describeAudit(event("page.unpublished", { page: "gone" }), names)).toBe("took a page off the web");
+    expect(describeAudit(event("guest.invited", { page: "gone", page_name: "Plan", email: "g@x", can_write: false }), names)).toBe(
+      'shared "Plan" with g@x (may view)',
+    );
+    expect(describeAudit(event("page.privacy_changed", { private: true, pages: ["p1"] }), names)).toBe('made "Handbook" private');
+    expect(describeAudit(event("page.privacy_changed", { private: false, pages: ["a", "b"] }), names)).toBe("shared 2 pages with the workspace");
+    expect(describeAudit(event("token.created", { name: "CI", kind: "bot", access: "read" }))).toBe('made the bot API token "CI" (read only)');
+    expect(describeAudit(event("docs.deleted", { count: 1 }))).toBe("deleted 1 doc for good");
+    expect(describeAudit(event("member.joined", { as: "member" }))).toBe("joined the workspace");
+    expect(describeAudit(event("something.new", {}))).toBe("something.new");
+  });
+});

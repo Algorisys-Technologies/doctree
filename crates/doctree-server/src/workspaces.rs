@@ -81,6 +81,14 @@ pub async fn create(
     let mut tx = state.db()?.begin().await?;
     let workspace = create_in(&mut tx, user, &name).await?;
     tx.commit().await?;
+    crate::audit::record(
+        &state,
+        workspace.id,
+        Some(user),
+        "workspace.created",
+        serde_json::json!({"name": name}),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(workspace)))
 }
 
@@ -173,6 +181,14 @@ pub async fn invite(
         },
     )
     .await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "member.invited",
+        serde_json::json!({"email": email}),
+    )
+    .await;
     let who = if inviter.name.is_empty() {
         inviter.email.clone()
     } else {
@@ -223,6 +239,14 @@ pub async fn revoke_invite(
 ) -> ApiResult<StatusCode> {
     require_owner(&require_role(&state, workspace, user).await?)?;
     doctree_db::revoke_invites(state.db()?, workspace, q.email.trim()).await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "member.invite_revoked",
+        serde_json::json!({"email": q.email.trim()}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -255,6 +279,19 @@ pub async fn accept_invite(
         crate::guests::access_changed(&state, workspace);
     }
     tracing::info!(user = %user.id, %workspace, page = ?used.page_id, "joined by invitation");
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user.id),
+        "member.joined",
+        match used.page_id {
+            Some(page) => {
+                serde_json::json!({"as": "guest", "page": page, "can_write": used.can_write})
+            }
+            None => serde_json::json!({"as": "member"}),
+        },
+    )
+    .await;
     let mut session = issue(&state, user, new_workspace, Some(workspace)).await?;
     session.open_page = used.page_id;
     Ok(Json(session))
@@ -281,5 +318,16 @@ pub async fn delete_docs(
         ));
     }
     doctree_db::delete_collabs(state.db()?, workspace, &body.oids, user).await?;
+    if !body.oids.is_empty() {
+        let some: Vec<&Uuid> = body.oids.iter().take(100).collect();
+        crate::audit::record(
+            &state,
+            workspace,
+            Some(user),
+            "docs.deleted",
+            serde_json::json!({"count": body.oids.len(), "docs": some}),
+        )
+        .await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

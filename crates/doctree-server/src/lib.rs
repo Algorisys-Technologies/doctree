@@ -4,6 +4,7 @@ pub mod ai;
 pub mod ai_settings;
 pub mod api;
 pub mod ask;
+pub mod audit;
 pub mod auth;
 pub mod backup;
 pub mod comments;

@@ -121,6 +121,15 @@ pub async fn create(
     )
     .await?;
     tx.commit().await?;
+    // Never the token itself.
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "token.created",
+        serde_json::json!({"token": info.id, "name": name, "kind": body.kind, "access": body.access}),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(Created { token, info })))
 }
 
@@ -144,5 +153,13 @@ pub async fn delete(
         return Err(ApiError::forbidden());
     }
     doctree_db::delete_api_token(db, workspace, id).await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "token.deleted",
+        serde_json::json!({"token": id, "name": t.name, "kind": t.kind}),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

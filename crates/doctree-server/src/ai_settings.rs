@@ -330,6 +330,15 @@ pub async fn set(
         .expect("ai cache")
         .remove(&workspace);
     tracing::info!(%workspace, provider = provider.as_str(), %model, "workspace AI set");
+    // Never the key.
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "ai.settings_changed",
+        serde_json::json!({"provider": provider.as_str(), "model": model}),
+    )
+    .await;
     Ok(Json(settings(&state, workspace, "owner").await?))
 }
 
@@ -341,6 +350,14 @@ pub async fn clear(
 ) -> ApiResult<Json<Settings>> {
     require_manager(&state, workspace, user).await?;
     doctree_db::clear_workspace_ai(state.db()?, workspace).await?;
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(user),
+        "ai.settings_cleared",
+        serde_json::json!({}),
+    )
+    .await;
     state
         .ai_setup
         .cache

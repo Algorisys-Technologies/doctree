@@ -4111,3 +4111,107 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn the_audit_log_tells_owners_who_did_what() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let tokens = format!("/api/workspaces/{workspace}/api-tokens");
+    let (status, made) = server
+        .call(
+            "POST",
+            &tokens,
+            Some(token),
+            json!({"name": "CI", "kind": "bot", "access": "write"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let secret = made["token"].as_str().unwrap().to_owned();
+    let id = made["id"].as_str().unwrap();
+    server
+        .call(
+            "DELETE",
+            &format!("{tokens}/{id}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let member = join(&server, workspace, token, None).await;
+    let page = Uuid::new_v4();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/docs/privacy"),
+            Some(token),
+            json!({"docs": [{"oid": page, "kind": "document"}], "private": true}),
+        )
+        .await;
+
+    let audit = format!("/api/v1/workspaces/{workspace}/audit");
+    let (status, log) = server.call("GET", &audit, Some(token), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{log}");
+    let actions: Vec<&str> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "page.privacy_changed",
+            "member.joined",
+            "member.invited",
+            "token.deleted",
+            "token.created"
+        ],
+    );
+    let created = &log["events"][4];
+    assert_eq!(
+        (
+            created["detail"]["name"].as_str(),
+            created["actor"]["id"].as_str()
+        ),
+        (Some("CI"), owner["user"]["id"].as_str())
+    );
+    assert!(
+        !log.to_string().contains(&secret[3..]),
+        "never the token itself"
+    );
+    assert_eq!(log["events"][1]["actor"]["id"], member["user"]["id"]);
+
+    // Filtered, and a page at a time.
+    let (_, only) = server
+        .call(
+            "GET",
+            &format!("{audit}?action=token"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(only["events"].as_array().unwrap().len(), 2);
+    let (_, first) = server
+        .call("GET", &format!("{audit}?limit=2"), Some(token), Value::Null)
+        .await;
+    let before = first["next_before"].as_i64().unwrap();
+    let (_, rest) = server
+        .call(
+            "GET",
+            &format!("{audit}?limit=10&before={before}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(rest["events"][0]["action"], "member.invited");
+    assert!(rest["next_before"].is_null());
+
+    // Owners only.
+    let (status, _) = server
+        .call("GET", &audit, member["access_token"].as_str(), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

@@ -125,6 +125,11 @@ web, the desktop and mobile.
   "Restore from a backup…" makes the workspace again on a server that does
   not have it, for example after moving servers. Other members' private
   pages are not in the owner's backup.
+- Audit log: owners see who invited and joined, shared and published pages,
+  changed privacy, made or deleted API tokens, deleted pages for good, changed
+  the AI settings, and made backups (workspace menu, or
+  `GET /api/v1/workspaces/{id}/audit`). Events are kept for a year
+  (`DOCTREE_AUDIT_DAYS`).
 
 ### API
 
