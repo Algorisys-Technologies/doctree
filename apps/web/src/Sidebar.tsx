@@ -35,6 +35,7 @@ import { ShareDialog } from "./ShareDialog";
 import { ApiTokensDialog } from "./ApiTokensDialog";
 import { AuditDialog } from "./AuditDialog";
 import { WebhooksDialog } from "./WebhooksDialog";
+import type { Session } from "./api";
 import { type Appearance, appearance, appearances, isAppearance, onAppearance, setAppearance } from "./theme";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
@@ -182,16 +183,21 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
 }
 
 /** Light, dark, or as the system is: this device's choice. */
-function AppearanceMenu() {
+/** Light or dark: saved to the account when signed in (every device), else on this device. */
+function AppearanceMenu(props: { session?: Session }) {
   const [choice, setChoice] = createSignal<Appearance>(appearance());
   onCleanup(onAppearance(setChoice));
+  const choose = (v: Appearance) => {
+    setAppearance(v);
+    props.session?.saveAppearance(v).catch(() => toast.error("Saved on this device only: your account could not be reached."));
+  };
   return (
     <DropdownMenu>
       <DropdownMenuTrigger class="dt-footer-btn" aria-label="Appearance">
         <Icon name="eye" size={16} /> Appearance
       </DropdownMenuTrigger>
       <DropdownMenuContent>
-        <DropdownMenuRadioGroup value={choice()} onChange={(v) => isAppearance(v) && setAppearance(v)}>
+        <DropdownMenuRadioGroup value={choice()} onChange={(v) => isAppearance(v) && choose(v)}>
           <For each={appearances}>{([value, label]) => <DropdownMenuRadioItem value={value}>{label}</DropdownMenuRadioItem>}</For>
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
@@ -474,7 +480,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
               <Icon name="trash" size={16} /> Trash
             </button>
           </Show>
-          <AppearanceMenu />
+          <AppearanceMenu session={props.ws.session} />
           {props.ws.session ? (
             <>
               <Show when={canArrange}>

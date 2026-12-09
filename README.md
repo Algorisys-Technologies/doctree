@@ -112,7 +112,8 @@ web, the desktop and mobile.
 - Quick find: Ctrl/Cmd+P or Ctrl/Cmd+K opens any page by its title, and
   searches the text of every page.
 - Light and dark: "Appearance" in the sidebar. It follows the system by
-  default. Each device keeps its own choice.
+  default. Signed in, your choice follows you to every device; apps can read
+  and set it at `/api/v1/me/preferences`.
 
 | Phone | Phone, with the sidebar open |
 | --- | --- |

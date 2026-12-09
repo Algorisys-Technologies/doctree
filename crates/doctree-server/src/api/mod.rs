@@ -75,6 +75,53 @@ pub async fn me(State(state): State<AppState>, caller: Caller) -> ApiResult<Json
     }))
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct Preferences {
+    /// `system` (follow the device), `light` or `dark`. The apps show it on every device.
+    pub appearance: String,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/me/preferences",
+    tag = "workspace",
+    responses((status = 200, body = Preferences), (status = 401, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// The caller's preferences.
+pub async fn preferences(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> ApiResult<Json<Preferences>> {
+    Ok(Json(Preferences {
+        appearance: doctree_db::user_appearance(state.db()?, caller.user).await?,
+    }))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/me/preferences",
+    tag = "workspace",
+    request_body = Preferences,
+    responses((status = 200, body = Preferences), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Change the caller's preferences (a read-only token cannot).
+pub async fn set_preferences(
+    State(state): State<AppState>,
+    caller: Caller,
+    Json(body): Json<Preferences>,
+) -> ApiResult<Json<Preferences>> {
+    if !caller.can_write {
+        return Err(crate::error::ApiError::forbidden());
+    }
+    let appearance = crate::auth::appearance_of(&body.appearance)?;
+    doctree_db::set_user_appearance(state.db()?, caller.user, appearance).await?;
+    Ok(Json(Preferences {
+        appearance: appearance.into(),
+    }))
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Member {
     pub user_id: Uuid,
@@ -264,6 +311,8 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
     ),
     paths(
         me,
+        preferences,
+        set_preferences,
         members,
         search,
         link_preview,
@@ -322,6 +371,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/openapi.json", get(openapi))
         .route("/me", get(me))
+        .route("/me/preferences", get(preferences).patch(set_preferences))
         .route(&format!("{ws}/members"), get(members))
         .route(&format!("{ws}/search"), get(search))
         .route(&format!("{ws}/link-preview"), get(link_preview))

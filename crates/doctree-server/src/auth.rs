@@ -520,6 +520,8 @@ pub struct Me {
     /// False for accounts made by email link: they can set one without a current password.
     has_password: bool,
     workspaces: Vec<WorkspaceView>,
+    /// "system", "light" or "dark".
+    appearance: String,
 }
 
 pub async fn me(State(state): State<AppState>, AuthUser(id): AuthUser) -> ApiResult<Json<Me>> {
@@ -540,25 +542,48 @@ pub async fn me(State(state): State<AppState>, AuthUser(id): AuthUser) -> ApiRes
             name: user.name,
         },
         workspaces,
+        appearance: doctree_db::user_appearance(db, id).await?,
     }))
 }
 
 #[derive(Deserialize)]
 pub struct Profile {
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    appearance: Option<String>,
 }
 
+/// "system", "light" or "dark", checked.
+pub fn appearance_of(value: &str) -> ApiResult<&'static str> {
+    match value {
+        "system" => Ok("system"),
+        "light" => Ok("light"),
+        "dark" => Ok("dark"),
+        _ => Err(ApiError::bad_request(
+            "bad_appearance",
+            "Appearance is \"system\", \"light\" or \"dark\".",
+        )),
+    }
+}
+
+/// Change the name or the appearance.
 pub async fn update_me(
     State(state): State<AppState>,
     AuthUser(id): AuthUser,
     Json(body): Json<Profile>,
 ) -> ApiResult<Json<UserView>> {
-    let name: String = body.name.trim().chars().take(100).collect();
-    if name.is_empty() {
-        return Err(ApiError::bad_request("invalid_name", "Enter a name."));
-    }
     let db = state.db()?;
-    doctree_db::rename_user(db, id, &name).await?;
+    if let Some(name) = &body.name {
+        let name: String = name.trim().chars().take(100).collect();
+        if name.is_empty() {
+            return Err(ApiError::bad_request("invalid_name", "Enter a name."));
+        }
+        doctree_db::rename_user(db, id, &name).await?;
+    }
+    if let Some(a) = &body.appearance {
+        doctree_db::set_user_appearance(db, id, appearance_of(a)?).await?;
+    }
     let user = doctree_db::user_by_id(db, id)
         .await?
         .ok_or_else(ApiError::unauthorized)?;

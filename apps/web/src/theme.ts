@@ -1,6 +1,9 @@
 /**
- * Light or dark. Each device keeps its own choice (`doctree-appearance` in
- * localStorage); "system" follows the operating system and changes with it.
+ * Light or dark. Signed in, the choice is the account's (`appearance` on
+ * /api/me): it is loaded with the user and saved when changed, so every
+ * device shows it. Each device also keeps it (`doctree-appearance` in
+ * localStorage), for local workspaces and so the page starts right before the
+ * account loads. "system" follows the operating system and changes with it.
  * zen-ui's dark tokens are `[data-theme=dark]` on <html>. public/theme.js does
  * the same before the app loads, so a dark page does not flash white.
  */

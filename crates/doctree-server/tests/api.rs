@@ -1651,3 +1651,56 @@ async fn notion_exports_are_imported_with_links_pictures_and_databases() {
     let res = server.app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn appearance_is_kept_on_the_account() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let me = server
+        .ok("GET", "/api/me", &session, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(me["appearance"], "system");
+    // The app sets it; the name stays.
+    let user = server
+        .ok(
+            "PATCH",
+            "/api/me",
+            &session,
+            json!({"appearance": "dark"}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(user["name"], me["user"]["name"]);
+    let (status, _) = server
+        .call("PATCH", "/api/me", &session, json!({"appearance": "blue"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The API reads and sets it; a read-only token only reads.
+    let (write, _) = server.token(&session, &ws, "personal", "write").await;
+    let (read, _) = server.token(&session, &ws, "personal", "read").await;
+    let prefs = "/api/v1/me/preferences";
+    let got = server
+        .ok("GET", prefs, &read, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(got["appearance"], "dark");
+    let (status, _) = server
+        .call("PATCH", prefs, &read, json!({"appearance": "light"}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    server
+        .ok(
+            "PATCH",
+            prefs,
+            &write,
+            json!({"appearance": "light"}),
+            StatusCode::OK,
+        )
+        .await;
+    let me = server
+        .ok("GET", "/api/me", &session, Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(me["appearance"], "light");
+}

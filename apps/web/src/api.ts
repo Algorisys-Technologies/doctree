@@ -1,6 +1,7 @@
 import type { AuditPage } from "./audit";
 import type { Delivery, Webhook } from "./webhooks";
 import { inTauri } from "./storage";
+import { type Appearance, appearance, isAppearance, setAppearance } from "./theme";
 
 /** What the server tells us about the signed-in user. */
 export interface User {
@@ -477,11 +478,18 @@ export class Session {
 
   /** Reload the user and their workspaces. Offline, the saved copy stays. */
   async refreshMe(): Promise<void> {
-    const me = await this.authed<{ user: User; has_password: boolean; workspaces: WorkspaceInfo[] }>("/api/me");
+    const me = await this.authed<{ user: User; has_password: boolean; workspaces: WorkspaceInfo[]; appearance?: string }>("/api/me");
     this.stored.user = me.user;
     this.stored.hasPassword = me.has_password;
     this.stored.workspaces = me.workspaces;
     this.save();
+    // The account's appearance wins over this device's.
+    if (isAppearance(me.appearance) && me.appearance !== appearance()) setAppearance(me.appearance);
+  }
+
+  /** Light, dark or as the system is, on every device of this account. */
+  async saveAppearance(value: Appearance): Promise<void> {
+    await this.authed<User>("/api/me", { method: "PATCH", body: JSON.stringify({ appearance: value }) });
   }
 
   async rename(name: string): Promise<User> {

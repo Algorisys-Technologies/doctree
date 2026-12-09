@@ -116,6 +116,24 @@ pub async fn rename_user(pool: &PgPool, user: Uuid, name: &str) -> sqlx::Result<
     Ok(())
 }
 
+/// Light, dark or system: a person's appearance.
+pub async fn user_appearance(pool: &PgPool, user: Uuid) -> sqlx::Result<String> {
+    let (a,): (String,) = sqlx::query_as("SELECT appearance FROM app_user WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    Ok(a)
+}
+
+pub async fn set_user_appearance(pool: &PgPool, user: Uuid, appearance: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE app_user SET appearance = $2, updated_at = now() WHERE id = $1")
+        .bind(user)
+        .bind(appearance)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Set a new password and end every session: whoever else held one is out.
 pub async fn set_password(
     tx: &mut Transaction<'_, Postgres>,
