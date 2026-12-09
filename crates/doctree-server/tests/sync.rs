@@ -3640,3 +3640,126 @@ async fn a_workspace_can_bring_its_own_ai_key() {
     let (status, _) = server.call("POST", &write, Some(token), fix).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn updates_sent_back_to_back_are_stored_together_and_acked_in_order() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let user = server.sign_up().await;
+    let token = user["access_token"].as_str().unwrap();
+    let workspace = user["new_workspace"].as_str().unwrap();
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let mut b = server.socket(workspace, token).await;
+    ready(&mut b).await;
+
+    // Many new rows, as an import writes them.
+    let rows: Vec<(Uuid, yrs::Doc)> = (0..300)
+        .map(|_| (Uuid::new_v4(), yrs::Doc::new()))
+        .collect();
+    // New docs in a batch are created together; one id is someone's private
+    // folder (as a row) and is refused, the rest are created.
+    let user_id: Uuid = user["user"]["id"].as_str().unwrap().parse().unwrap();
+    let workspace_id: Uuid = workspace.parse().unwrap();
+    let folder = doctree_server::private::private_folder_id(workspace_id, user_id);
+    let mut requests: Vec<Uuid> = rows.iter().map(|(oid, _)| *oid).collect();
+    requests.insert(100, folder);
+    send(
+        &mut a,
+        Frame::SyncBatch(SyncBatch {
+            requests: requests
+                .iter()
+                .map(|oid| SyncRequest {
+                    oid: oid.as_bytes().to_vec(),
+                    kind: CollabKind::Row as i32,
+                    state_vector: StateVector::default().encode_v1(),
+                })
+                .collect(),
+        }),
+    )
+    .await;
+    let (mut answered, mut refused) = (0, 0);
+    while answered < rows.len() * 2 || refused < 1 {
+        // An update and the server's sync request for each new row.
+        match next(&mut a).await.unwrap() {
+            Frame::Update(_) | Frame::SyncRequest(_) => answered += 1,
+            Frame::Notice(_) => refused += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!((answered, refused), (rows.len() * 2, 1));
+    let taken: Option<(String,)> =
+        doctree_db::sqlx::query_as("SELECT kind::text FROM collab WHERE oid = $1")
+            .bind(folder)
+            .fetch_optional(&server.db)
+            .await
+            .unwrap();
+    assert!(
+        taken.as_ref().is_none_or(|(k,)| k == "folder"),
+        "a private folder id became a {taken:?}"
+    );
+    // Another socket has one of them open.
+    let watched = yrs::Doc::new();
+    attach(&mut b, rows[7].0, CollabKind::Row, &watched).await;
+
+    let stranger = Uuid::new_v4(); // never attached: refused, the rest go on
+    let mut sent = Vec::new();
+    for (i, (oid, doc)) in rows.iter().enumerate() {
+        let update = {
+            let cells = doc.get_or_insert_map("cells");
+            let mut txn = doc.transact_mut();
+            cells.insert(&mut txn, "name", format!("row {i}"));
+            txn.encode_update_v1()
+        };
+        let target = if i == 150 { stranger } else { *oid };
+        send(
+            &mut a,
+            Frame::Update(Update {
+                oid: target.as_bytes().to_vec(),
+                kind: CollabKind::Row as i32,
+                seq: 0,
+                update,
+            }),
+        )
+        .await;
+        if i != 150 {
+            sent.push(target);
+        }
+    }
+
+    let mut acked = Vec::new();
+    let mut refused = 0;
+    let mut last_seq = 0;
+    while acked.len() < sent.len() {
+        match next(&mut a).await.unwrap() {
+            Frame::Ack(ack) => {
+                assert!(ack.seq > last_seq, "acks come in order");
+                last_seq = ack.seq;
+                acked.push(Uuid::from_slice(&ack.oid).unwrap());
+            }
+            Frame::Notice(n) if n.code == "not_attached" => refused += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(acked, sent);
+    assert_eq!(refused, 1);
+
+    // The other socket got the update of the row it has open.
+    let Frame::Update(relayed) = next_real(&mut b).await else {
+        panic!("expected the relayed update")
+    };
+    assert_eq!(Uuid::from_slice(&relayed.oid).unwrap(), rows[7].0);
+    apply(&watched, &relayed.update);
+    let cells = watched.get_or_insert_map("cells");
+    let name = cells.get(&watched.transact(), "name").unwrap();
+    assert_eq!(name.to_string(&watched.transact()), "row 7");
+
+    let stored: (i64,) =
+        doctree_db::sqlx::query_as("SELECT count(*) FROM collab_update WHERE oid = ANY($1)")
+            .bind(&sent)
+            .fetch_one(&server.db)
+            .await
+            .unwrap();
+    assert_eq!(stored.0, sent.len() as i64);
+}

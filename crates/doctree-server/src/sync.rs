@@ -24,6 +24,7 @@ use doctree_proto::sync::{
     AccessChanged, Ack, Awareness, CollabKind, Notice, SyncRequest, Update, notice::Level,
 };
 use doctree_proto::{Body, Envelope};
+use futures_util::FutureExt as _;
 use prost::Message as _;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
@@ -37,6 +38,8 @@ const PING_EVERY: Duration = Duration::from_secs(25);
 const MAX_FRAME: usize = 16 << 20;
 /// Most SyncRequests in one SyncBatch.
 const MAX_BATCH: usize = 1000;
+/// Most updates stored in one commit.
+const MAX_UPDATE_BATCH: usize = 500;
 /// How often a guest connection may recheck what it can see.
 const GUEST_RECHECK: Duration = Duration::from_secs(1);
 
@@ -166,19 +169,56 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
         tokio::select! {
             incoming = socket.recv() => {
                 let Some(Ok(message)) = incoming else { break };
-                match message {
-                    Message::Binary(bytes) => {
-                        let replies = match Envelope::decode(bytes) {
+                // Updates that have already arrived are stored together (one
+                // commit instead of one each: an import sends thousands).
+                // Whatever else arrived meanwhile is handled after them, in order.
+                let mut next = Some(message);
+                let mut closing = false;
+                while let Some(message) = next.take() {
+                    let replies = match message {
+                        Message::Binary(bytes) => match Envelope::decode(bytes) {
+                            Ok(Envelope { body: Some(Body::Update(first)) }) => {
+                                let mut batch = vec![first];
+                                while batch.len() < MAX_UPDATE_BATCH {
+                                    match socket.recv().now_or_never() {
+                                        Some(Some(Ok(Message::Binary(b)))) => match Envelope::decode(b.clone()) {
+                                            Ok(Envelope { body: Some(Body::Update(u)) }) => batch.push(u),
+                                            _ => {
+                                                next = Some(Message::Binary(b));
+                                                break;
+                                            }
+                                        },
+                                        Some(Some(Ok(other))) => {
+                                            next = Some(other);
+                                            break;
+                                        }
+                                        Some(_) => {
+                                            closing = true;
+                                            break;
+                                        }
+                                        None => break, // nothing more yet
+                                    }
+                                }
+                                conn.updates(batch).await
+                            }
                             Ok(Envelope { body: Some(body) }) => conn.handle(body).await,
                             _ => vec![notice(Level::Error, "bad_frame", "Could not decode the frame.")],
-                        };
-                        for reply in replies {
-                            if socket.send(reply).await.is_err() { break; }
+                        },
+                        Message::Close(_) => {
+                            closing = true;
+                            vec![]
+                        }
+                        _ => vec![],
+                    };
+                    for reply in replies {
+                        if socket.send(reply).await.is_err() {
+                            closing = true;
+                            break;
                         }
                     }
-                    Message::Close(_) => break,
-                    _ => {}
+                    if closing { break; }
                 }
+                if closing { break; }
             }
             event = events.recv() => match event {
                 Ok(event) => {
@@ -210,6 +250,7 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
                     // We dropped live updates. Reconnecting re-runs the state-vector
                     // exchange for every attached doc, which repairs the gap.
                     close(socket, 4409, "lagged, reconnect").await;
+                    conn.close_all();
                     drop(events);
                     state.hub.leave(workspace);
                     return;
@@ -231,21 +272,42 @@ async fn serve(state: AppState, workspace: Uuid, mut socket: WebSocket) {
     for oid in conn.presence.keys().copied().collect::<Vec<_>>() {
         conn.clear_presence(oid);
     }
+    conn.close_all();
     drop(events);
     state.hub.leave(workspace);
     tracing::debug!(conn = conn.id, "socket closed");
 }
 
 impl Conn<'_> {
+    /// Attach a doc, and tell the hub this socket wants its updates.
+    fn open_doc(&mut self, oid: Uuid, kind: CollabKind) {
+        if self.attached.insert(oid, kind).is_none() {
+            self.state.hub.watch(oid, self.id);
+        }
+    }
+
+    fn close_doc(&mut self, oid: Uuid) {
+        if self.attached.remove(&oid).is_some() {
+            self.state.hub.unwatch(oid, self.id);
+        }
+    }
+
+    /// The socket is going away: it watches nothing any more.
+    fn close_all(&mut self) {
+        for oid in self.attached.keys().copied().collect::<Vec<_>>() {
+            self.close_doc(oid);
+        }
+    }
+
     async fn handle(&mut self, body: Body) -> Vec<Message> {
         let result = match body {
             Body::SyncRequest(req) => self.attach(req).await,
             Body::SyncBatch(batch) => return self.attach_many(batch.requests).await,
-            Body::Update(update) => self.update(update).await,
+            Body::Update(update) => return self.updates(vec![update]).await,
             Body::Awareness(awareness) => self.awareness(awareness),
             Body::Detach(detach) => {
                 if let Ok(oid) = Uuid::from_slice(&detach.oid) {
-                    self.attached.remove(&oid);
+                    self.close_doc(oid);
                     self.clear_presence(oid);
                 }
                 Ok(vec![])
@@ -347,7 +409,7 @@ impl Conn<'_> {
         .map_err(internal)?
         .map_err(|e| ("bad_state_vector", e.to_string()))?;
 
-        self.attached.insert(oid, kind);
+        self.open_doc(oid, kind);
         let oid_bytes = oid.as_bytes().to_vec();
         Ok(vec![
             frame(Body::Update(Update {
@@ -419,6 +481,42 @@ impl Conn<'_> {
                 return out;
             }
         };
+        // New docs (a fresh import brings thousands) are created together.
+        // Guests and anything unusual still take the full path.
+        let new: Vec<(Uuid, &str)> = simple
+            .iter()
+            .filter(|(oid, ..)| !docs.contains_key(oid))
+            .filter_map(|(oid, kind, _)| Some((*oid, kind_name(*kind)?)))
+            .collect();
+        if self.guest.is_none()
+            && !new.is_empty()
+            && let Ok(db) = self.state.db()
+        {
+            let created = async {
+                // Someone's private folder id must not be taken as another kind of doc.
+                let folders: std::collections::HashSet<Uuid> =
+                    doctree_db::members(db, self.workspace)
+                        .await?
+                        .iter()
+                        .map(|m| crate::private::private_folder_id(self.workspace, m.user_id))
+                        .collect();
+                let new: Vec<(Uuid, &str)> = new
+                    .into_iter()
+                    .filter(|(oid, _)| !folders.contains(oid))
+                    .collect();
+                doctree_db::create_collabs(db, self.workspace, &new).await?;
+                let oids: Vec<Uuid> = new.iter().map(|(oid, _)| *oid).collect();
+                doctree_db::docs_for_sync(db, &oids).await
+            }
+            .await;
+            match created {
+                Ok(created) => docs.extend(created),
+                Err(e) => {
+                    out.push(error(internal(e)));
+                    return out;
+                }
+            }
+        }
         let mut ready = Vec::new();
         for (oid, kind, sv) in simple {
             let Some(doc) = docs.remove(&oid) else {
@@ -479,7 +577,7 @@ impl Conn<'_> {
         for (oid, kind, seq, reply) in replies {
             match reply {
                 Ok((missing, our_sv)) => {
-                    self.attached.insert(oid, kind);
+                    self.open_doc(oid, kind);
                     let oid_bytes = oid.as_bytes().to_vec();
                     out.push(frame(Body::Update(Update {
                         oid: oid_bytes.clone(),
@@ -505,7 +603,8 @@ impl Conn<'_> {
         out
     }
 
-    async fn update(&mut self, update: Update) -> Result<Vec<Message>, (&'static str, String)> {
+    /// May this update be stored? Returns its doc and kind.
+    fn check_update(&self, update: &Update) -> Result<(Uuid, CollabKind), (&'static str, String)> {
         let oid = Uuid::from_slice(&update.oid).map_err(|_| ("bad_oid", String::new()))?;
         let kind = *self.attached.get(&oid).ok_or((
             "not_attached",
@@ -521,38 +620,72 @@ impl Conn<'_> {
         }
         doctree_collab::validate_update(&update.update)
             .map_err(|e| ("bad_update", e.to_string()))?;
-        let db = self
-            .state
-            .db()
-            .map_err(|_| ("no_database", String::new()))?;
-        let seq = doctree_db::append_update(db, self.workspace, oid, &update.update, self.user)
-            .await
-            .map_err(internal)?;
-        if kind == CollabKind::Database {
-            self.own_new_rows(oid, &update.update).await?;
-        }
+        Ok((oid, kind))
+    }
 
-        let relay = Envelope {
-            body: Some(Body::Update(Update {
-                oid: update.oid.clone(),
-                kind: kind as i32,
-                seq: seq as u64,
-                update: update.update,
-            })),
+    /// Store updates (in one commit), relay them, and acknowledge each, in
+    /// order. One that may not be stored gets its error, the rest go on.
+    async fn updates(&mut self, batch: Vec<Update>) -> Vec<Message> {
+        let mut out = Vec::new();
+        let mut ok: Vec<(Uuid, CollabKind, Update)> = Vec::new();
+        for update in batch {
+            match self.check_update(&update) {
+                Ok((oid, kind)) => ok.push((oid, kind, update)),
+                Err((code, message)) => out.push(notice(Level::Error, code, &message)),
+            }
+        }
+        if ok.is_empty() {
+            return out;
+        }
+        let Ok(db) = self.state.db() else {
+            out.push(notice(Level::Error, "no_database", ""));
+            return out;
         };
-        self.state.hub.publish(
-            self.workspace,
-            Event {
-                origin: self.id,
-                oid,
-                frame: Bytes::from(relay.encode_to_vec()),
-                to: None,
-            },
-        );
-        Ok(vec![frame(Body::Ack(Ack {
-            oid: update.oid,
-            seq: seq as u64,
-        }))])
+        let items: Vec<(Uuid, &[u8])> = ok
+            .iter()
+            .map(|(oid, _, u)| (*oid, u.update.as_slice()))
+            .collect();
+        let seqs = match doctree_db::append_updates(db, self.workspace, self.user, &items).await {
+            Ok(seqs) => seqs,
+            Err(e) => {
+                let (code, message) = internal(e);
+                out.push(notice(Level::Error, code, &message));
+                return out;
+            }
+        };
+        for ((oid, kind, update), seq) in ok.into_iter().zip(seqs) {
+            // Rows added to a private database must become private before the
+            // update counts as done: without an ack, the client sends it again
+            // and this is retried.
+            if kind == CollabKind::Database
+                && let Err((code, message)) = self.own_new_rows(oid, &update.update).await
+            {
+                out.push(notice(Level::Error, code, &message));
+                continue;
+            }
+            let relay = Envelope {
+                body: Some(Body::Update(Update {
+                    oid: update.oid.clone(),
+                    kind: kind as i32,
+                    seq: seq as u64,
+                    update: update.update,
+                })),
+            };
+            self.state.hub.publish(
+                self.workspace,
+                Event {
+                    origin: self.id,
+                    oid,
+                    frame: Bytes::from(relay.encode_to_vec()),
+                    to: None,
+                },
+            );
+            out.push(frame(Body::Ack(Ack {
+                oid: update.oid,
+                seq: seq as u64,
+            })));
+        }
+        out
     }
 
     /// Rows added to a private database are private too: only its owner can
@@ -676,7 +809,7 @@ impl Conn<'_> {
                 continue;
             }
             if now.is_none() {
-                self.attached.remove(&oid);
+                self.close_doc(oid);
                 self.clear_presence(oid);
             }
             out.push(frame(Body::AccessChanged(AccessChanged {
@@ -702,7 +835,7 @@ impl Conn<'_> {
         if head.is_some_and(|h| crate::private::may_open(h.owner_id, self.user)) {
             return vec![];
         }
-        self.attached.remove(&oid);
+        self.close_doc(oid);
         self.clear_presence(oid);
         vec![frame(Body::AccessChanged(AccessChanged {
             oid: oid.as_bytes().to_vec(),

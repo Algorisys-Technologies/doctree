@@ -690,6 +690,28 @@ pub struct SyncDoc {
     pub updates: Vec<(i64, Vec<u8>)>,
 }
 
+/// Create docs that do not exist yet, in one statement. `docs` are (oid,
+/// kind name). Ids taken already (even by a deleted doc) are left as they are.
+pub async fn create_collabs(
+    pool: &PgPool,
+    workspace: Uuid,
+    docs: &[(Uuid, &str)],
+) -> sqlx::Result<()> {
+    let oids: Vec<Uuid> = docs.iter().map(|(o, _)| *o).collect();
+    let kinds: Vec<&str> = docs.iter().map(|(_, k)| *k).collect();
+    sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector)
+         SELECT o, $2, k::collab_kind, '', '' FROM unnest($1::uuid[], $3::text[]) AS t(o, k)
+         ON CONFLICT (oid) DO NOTHING",
+    )
+    .bind(&oids)
+    .bind(workspace)
+    .bind(&kinds)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Several existing docs at once, for syncing them. Docs that do not exist or
 /// are deleted are left out. Updates are read first, as for `pending_updates`.
 pub async fn docs_for_sync(
@@ -763,6 +785,32 @@ pub async fn append_update(
     .fetch_one(pool)
     .await?;
     Ok(row.0)
+}
+
+/// Append several updates in one transaction (one commit, so one flush to
+/// disk instead of one each), in order. Returns their seqs, in the same order.
+pub async fn append_updates(
+    pool: &PgPool,
+    workspace: Uuid,
+    author: Uuid,
+    updates: &[(Uuid, &[u8])],
+) -> sqlx::Result<Vec<i64>> {
+    let mut tx = pool.begin().await?;
+    let mut seqs = Vec::with_capacity(updates.len());
+    for (oid, update) in updates {
+        let row: (i64,) = sqlx::query_as(
+            "INSERT INTO collab_update (workspace_id, oid, update, author_id) VALUES ($1, $2, $3, $4) RETURNING seq",
+        )
+        .bind(workspace)
+        .bind(oid)
+        .bind(update)
+        .bind(author)
+        .fetch_one(&mut *tx)
+        .await?;
+        seqs.push(row.0);
+    }
+    tx.commit().await?;
+    Ok(seqs)
 }
 
 /// Make docs private to `owner`, or (None) the workspace's again. Only docs
