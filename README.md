@@ -33,7 +33,7 @@ web, the desktop and mobile.
   backlinks.
 - Version history for every page.
 - Duplicate a page, save it as a template, or start a new page from one.
-- Markdown export and import.
+- Markdown export and import. The sidebar's import also takes CSV files.
 
 | Block menu | Quick find and full-text search |
 | --- | --- |
@@ -50,6 +50,10 @@ web, the desktop and mobile.
 - Put a database inside a document (inline databases).
 - Large databases stay fast: grids and boards draw only the rows in view, and
   rows sync in batches.
+- CSV import and export. Export a view as it shows (its fields, filters and
+  sorts). Import into a database, choosing the field for each column, or import
+  a CSV file from the sidebar as a new database. Field types come from the
+  values: numbers, dates, checkboxes, links, and choices.
 
 ![A database grid with select, date, person and checklist fields](docs/screenshots/database-grid.png)
 

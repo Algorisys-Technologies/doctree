@@ -346,6 +346,9 @@ input.dt-inline-db-name:hover, input.dt-inline-db-name:focus { border-color: var
 .dt-pub-embed { padding: 12px; border: 1px dashed var(--zen-color-border); border-radius: 8px; color: var(--zen-color-muted-fg); font-size: 13px; }
 .dt-pub-foot { margin-top: 48px; font-size: 12px; color: var(--zen-color-muted-fg); }
 
+/* CSV import */
+.dt-csv-import { width: min(960px, 95vw); max-width: none; max-height: 90vh; overflow: auto; }
+
 /* Templates */
 .dt-templates { max-width: 640px; }
 .dt-templates-head { margin: 12px 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--zen-color-muted-fg); }

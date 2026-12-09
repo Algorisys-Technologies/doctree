@@ -543,6 +543,25 @@ export class Database {
     return id;
   }
 
+  /**
+   * Add many rows at once, at the end of every view, with these ids (their row
+   * docs may already hold cells, as after an import). One change, so a big
+   * import syncs and re-renders once.
+   */
+  addRows(by: string, ids: string[]) {
+    if (!ids.length) return;
+    const at = Date.now();
+    this.doc.transact(() => {
+      for (const id of ids) {
+        const r = new Y.Map<unknown>();
+        this.rows.set(id, r);
+        r.set("createdAt", at);
+        r.set("createdBy", by);
+      }
+      for (const v of this.views.values()) (v.get("rowOrder") as Y.Array<string>).push(ids);
+    });
+  }
+
   /** Remove rows from the database. Returns their ids, whose docs can then be deleted. */
   deleteRows(ids: string[]): string[] {
     const gone = ids.filter((id) => this.rows.has(id));
@@ -670,13 +689,19 @@ export class Row {
     return this.cells.get(fieldId);
   }
 
-  /** Set a cell; an empty value removes it. */
   /** Set a cell; an empty value removes it. Records when the row was last edited, and by whom. */
   set(fieldId: string, value: CellValue, by?: string) {
-    const empty = value === null || value === "" || (Array.isArray(value) && value.length === 0);
+    this.setMany({ [fieldId]: value }, by);
+  }
+
+  /** Set several cells in one change (empty values remove theirs). */
+  setMany(cells: Record<string, CellValue>, by?: string) {
     this.doc.transact(() => {
-      if (empty) this.cells.delete(fieldId);
-      else this.cells.set(fieldId, value);
+      for (const [fieldId, value] of Object.entries(cells)) {
+        const empty = value === null || value === "" || (Array.isArray(value) && value.length === 0);
+        if (empty) this.cells.delete(fieldId);
+        else this.cells.set(fieldId, value);
+      }
       this.meta.set("editedAt", Date.now());
       if (by) this.meta.set("editedBy", by);
     });

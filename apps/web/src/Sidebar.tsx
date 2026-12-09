@@ -24,11 +24,16 @@ import { openQuickFind } from "./QuickFind";
 import { canAsk, setAskOpen } from "./ai/AskPanel";
 import { setInboxOpen, useUnread } from "./comments/Inbox";
 import { importMarkdown } from "./markdown";
+import { importAsDatabase } from "./database/csv";
+import { parseCsv } from "@doctree/model";
 import { TemplateDialog } from "./TemplateDialog";
 import { ShareDialog } from "./ShareDialog";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
 import type { Workspace } from "./workspace";
+
+/** Files imported as databases. */
+const CSV = /\.(csv|tsv)$/i;
 
 /** A small icon button inside a tree row; it must not select the row. */
 function RowButton(props: { label: string; icon: "plus" | "trash" | "chart" | "upload" | "book"; onClick: () => void }) {
@@ -168,10 +173,24 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
   };
   const runImport = async (files: File[]) => {
     if (!files.length || !importInto) return;
+    const parent = importInto;
     try {
-      const ids = await importMarkdown(props.ws, importInto, files);
-      if (!ids.length) return toast.error("Pick Markdown files (.md) to import.");
-      toast.success(ids.length === 1 ? "Imported 1 page." : `Imported ${ids.length} pages.`);
+      // CSV files become databases; Markdown files (and their pictures) pages.
+      const csv = files.filter((f) => CSV.test(f.name));
+      const ids: string[] = [];
+      for (const file of csv) {
+        const { id, rows } = await importAsDatabase(props.ws, parent, file, parseCsv(await file.text()));
+        toast.success(`Imported ${file.name}: ${rows === 1 ? "1 row" : `${rows} rows`}.`);
+        ids.push(id);
+      }
+      const pages = await importMarkdown(
+        props.ws,
+        parent,
+        files.filter((f) => !CSV.test(f.name)),
+      );
+      if (pages.length) toast.success(pages.length === 1 ? "Imported 1 page." : `Imported ${pages.length} pages.`);
+      ids.push(...pages);
+      if (!ids.length) return toast.error("Pick Markdown (.md) or CSV (.csv) files to import.");
       go({ name: "page", id: ids[0]! });
     } catch (e) {
       toast.error(`Could not import: ${(e as Error).message}`);
@@ -295,8 +314,8 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           type="file"
           multiple
           hidden
-          accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain,image/*"
-          aria-label="Markdown files to import"
+          accept=".md,.markdown,.mdown,.txt,.csv,.tsv,text/markdown,text/plain,text/csv,image/*"
+          aria-label="Markdown or CSV files to import"
           onChange={(e) => void runImport([...(e.currentTarget.files ?? [])])}
         />
         <For each={spaces()}>
@@ -312,7 +331,7 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 <Show when={canArrange}>
                   <span class="dt-space-actions">
                     <RowButton label={`New page from a template in ${space.name}`} icon="book" onClick={() => setTemplateFor(space.id)} />
-                    <RowButton label={`Import Markdown into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
+                    <RowButton label={`Import Markdown or CSV into ${space.name}`} icon="upload" onClick={() => pickImport(space.id)} />
                     <RowButton label={`Add a database to ${space.name}`} icon="chart" onClick={() => void addDatabase(space.id)} />
                     <RowButton label={`Add a page to ${space.name}`} icon="plus" onClick={() => addPage(space.id)} />
                   </span>

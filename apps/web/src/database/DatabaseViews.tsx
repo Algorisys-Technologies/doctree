@@ -1,9 +1,11 @@
 import { For, Match, Show, Switch, createMemo, createResource, createSignal } from "solid-js";
-import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon } from "@algorisys/zen-ui-solid";
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Icon, toast } from "@algorisys/zen-ui-solid";
 import type { Workspace } from "../workspace";
-import { isDateLike } from "@doctree/model";
+import { isDateLike, parseCsv } from "@doctree/model";
 import { Board } from "./Board";
 import { Calendar } from "./Calendar";
+import { exportViewCsv } from "./csv";
+import { CsvImportDialog } from "./CsvImportDialog";
 import { Grid } from "./Grid";
 import { RowSheet } from "./RowSheet";
 import { useDatabase } from "./useDatabase";
@@ -27,6 +29,26 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
   const [editingFilter, setEditingFilter] = createSignal<number | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
   const [openRow, setOpenRow] = createSignal<string | null>(null);
+
+  // CSV: the file being imported (the dialog is open while it is set).
+  const [csvFile, setCsvFile] = createSignal<{ name: string; table: string[][] } | null>(null);
+  let csvPicker!: HTMLInputElement;
+  const pickCsv = async (file: File | undefined) => {
+    if (!file) return;
+    const table = parseCsv(await file.text());
+    if (!table.length || !table[0]!.some((h) => h.trim())) return toast.error(`${file.name} has no columns.`);
+    if (table.length < 2) return toast.error(`${file.name} has a header but no rows.`);
+    setCsvFile({ name: file.name, table });
+  };
+  const exportCsv = async () => {
+    const v = viewId();
+    if (!v) return;
+    try {
+      await exportViewCsv(open, v, props.ws.folder.meta(props.pageId)?.name ?? "");
+    } catch (e) {
+      toast.error(`Could not export: ${(e as Error).message}`);
+    }
+  };
 
   const filterBy = (fieldId: string) => {
     const v = viewId();
@@ -121,7 +143,37 @@ export function DatabaseViews(props: { ws: Workspace; pageId: string; readOnly?:
                     </button>
                   </Show>
                 </Show>
+                <span class="dt-viewbar-spacer" />
+                <DropdownMenu>
+                  <DropdownMenuTrigger class="dt-icon-btn" aria-label="Database actions" title="Import and export">
+                    <Icon name="more" size={14} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent>
+                    <DropdownMenuItem onSelect={() => void exportCsv()}>
+                      <Icon name="download" size={14} /> Export this view as CSV
+                    </DropdownMenuItem>
+                    <Show when={!readOnly()}>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          csvPicker.value = "";
+                          csvPicker.click();
+                        }}
+                      >
+                        <Icon name="upload" size={14} /> Import CSV…
+                      </DropdownMenuItem>
+                    </Show>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
+              <input
+                ref={csvPicker}
+                type="file"
+                hidden
+                accept=".csv,.tsv,text/csv,text/tab-separated-values"
+                aria-label="CSV file to import"
+                onChange={(e) => void pickCsv(e.currentTarget.files?.[0])}
+              />
+              <CsvImportDialog ws={props.ws} open={open} file={csvFile()} onClose={() => setCsvFile(null)} />
               <ViewBar
                 db={db}
                 people={props.ws.people()}

@@ -582,6 +582,23 @@ the pages that link to it under its content ("Linked from"), only those the
 reader may open; the list is fetched when the page opens and every 30 seconds.
 A new link shows there once the server has indexed the page (a minute or two).
 
+## CSV import and export
+
+The model does the work (`packages/doctree-model/src/csv.ts`), so it is tested
+without a browser. Export writes a view's visible fields and rows, filtered and
+sorted, as text that import reads back: option and people names, linked rows by
+title, checklists as `[x] item` lines. Text a spreadsheet would run as a formula
+(`=`, `+`, `-`, `@` first) gets a leading `'`, and import takes it off.
+Uploaded files do not leave the workspace, so media keeps only web links.
+
+Import maps each column to a field (zen-ui's ColumnMapper, matched by name to
+start with) or to a new field typed from its values. Values that do not read
+as the field's type are kept as written, so changing the field to text shows
+them. The app writes each row's cells into its row doc first, then adds all the
+rows to the database in one change (`Database.addRows`), so nobody sees
+half-filled rows and a big file syncs and renders once. 3,000 rows take about
+5 seconds on one device.
+
 ## Phases
 
 0. **Skeleton.** Repos, cargo and bun workspaces, CI checks, the Solid app shell
