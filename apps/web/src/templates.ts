@@ -61,7 +61,7 @@ export const BUILT_IN: Template[] = [
     kind: "database",
     async create(ws, parentId) {
       const id = crypto.randomUUID();
-      const h = ws.openCollab(id, CollabKind.Database);
+      const h = ws.openCollab(id, CollabKind.Database, { fresh: true });
       await h.ready;
       const db = new Database(h.doc);
       db.init(ws.userId, { viewName: "All tasks", rows: 0 });

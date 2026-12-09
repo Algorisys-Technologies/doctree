@@ -154,6 +154,46 @@ describe("SyncClient", () => {
     b.c.close();
   });
 
+  test("a doc detached before its acks arrive still leaves the dirty set", async () => {
+    server = new FakeServer();
+    const a = client();
+    const docs = Array.from({ length: 50 }, (_, i) => {
+      const d = new Y.Doc();
+      const oid = `0b6f1c9e-3c1d-4a7e-9d2f-${String(i).padStart(12, "0")}`;
+      const h = a.c.attach(oid, 5, d);
+      return { d, oid, h };
+    });
+    await Promise.all(docs.map((x) => x.h.synced));
+    // Write and close at once, as an import does.
+    for (const x of docs) {
+      x.d.getText("t").insert(0, x.oid);
+      x.h.detach();
+    }
+    expect(a.dirty.all().size).toBe(50);
+    await until(() => a.dirty.all().size === 0);
+    for (const x of docs) expect(text(server.doc(x.oid))).toBe(x.oid);
+    a.c.close();
+  });
+
+  test("a doc opened again while acks for its earlier copy are due keeps the connection", async () => {
+    server = new FakeServer();
+    const a = client();
+    const first = new Y.Doc();
+    const h = a.c.attach(OID, 5, first);
+    await h.synced;
+    first.getText("t").insert(0, "x");
+    h.detach();
+    const again = new Y.Doc();
+    Y.applyUpdate(again, Y.encodeStateAsUpdate(first));
+    await a.c.attach(OID, 5, again).synced;
+    await until(() => !a.dirty.all().has(OID));
+    // Longer than ackTimeout (50 ms): nothing is waiting, so nothing is dropped.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(a.statuses.filter((s) => s === "connecting").length).toBe(0);
+    expect(a.c.status).toBe("online");
+    a.c.close();
+  });
+
   test("edits made offline reach the server after reconnecting", async () => {
     server = new FakeServer();
     const a = client();

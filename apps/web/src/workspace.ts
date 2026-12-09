@@ -35,9 +35,10 @@ export interface Workspace {
   openPage(pageId: string): PageHandle;
   /**
    * Open any other doc of this workspace (a database, a row), synced like a page.
-   * `ready` waits for the server's copy when this device has none.
+   * `ready` waits for the server's copy when this device has none, unless
+   * `fresh` says the doc was just made here (a new id: there is no copy to wait for).
    */
-  openCollab(oid: string, kind: CollabKind): PageHandle;
+  openCollab(oid: string, kind: CollabKind, opts?: { fresh?: boolean }): PageHandle;
   /** Delete a page and its subtree for good, documents (and database rows) included. */
   deleteForever(pageId: string): Promise<void>;
   /** Delete docs for good, here and on the server: e.g. the rows deleted from a database. */
@@ -448,9 +449,10 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
   // Edits made offline (now or in an earlier session) to pages nobody has open.
   function flushPending() {
     if (!sync) return;
-    for (const [oid] of sync.pendingDocs()) {
+    for (const [oid, kind] of sync.pendingDocs()) {
       if (docs.has(oid)) continue;
-      const e = acquire(oid, CollabKind.Document);
+      // Its own kind: a row first sent from here must not reach the server as a document.
+      const e = acquire(oid, kind as CollabKind);
       void e.loaded.then(() => release(oid, e));
     }
   }
@@ -638,13 +640,13 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         },
       };
     },
-    openCollab(oid, kind) {
+    openCollab(oid, kind, opts) {
       const e = acquire(oid, kind);
       let done = false;
       const ready = (async () => {
         await e.loaded;
         // Nothing on this device yet: wait for the server rather than show an empty doc.
-        if (Y.encodeStateVector(e.doc).length <= 1) {
+        if (!opts?.fresh && Y.encodeStateVector(e.doc).length <= 1) {
           await Promise.race([e.synced, timeout(status() === "online" ? 5000 : 1500)]);
         }
       })();

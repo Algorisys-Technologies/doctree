@@ -97,6 +97,14 @@ export class SyncClient {
   private dirty: DirtyStore;
   private WS: typeof WebSocket;
   private ackWaiters = new Map<string, Array<() => void>>();
+  /**
+   * Docs detached with updates still unacknowledged, and how many: their acks
+   * still clean them. (An import writes thousands of rows and closes them at
+   * once; their acks arrive after.)
+   */
+  private leaving = new Map<string, number>();
+  /** Updates sent on this socket and not yet acknowledged, attached or not. */
+  private waiting = 0;
   /** Docs whose SyncRequest goes out with the next batch (see `queueSync`). */
   private toSync: Attached[] = [];
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,7 +137,7 @@ export class SyncClient {
 
   /** Resolves once the server has every edit made so far to `oid`. */
   whenAcked(oid: string): Promise<void> {
-    if (!this.dirty.all().has(oid)) return Promise.resolve();
+    if (!this.dirty.has(oid)) return Promise.resolve();
     return new Promise((resolve) => {
       const list = this.ackWaiters.get(oid) ?? [];
       list.push(resolve);
@@ -185,6 +193,9 @@ export class SyncClient {
       },
     };
     this.docs.set(oid, entry);
+    // Acks still due for an earlier copy count for this one now.
+    entry.unacked = this.leaving.get(oid) ?? 0;
+    this.leaving.delete(oid);
     if (this.ready) this.queueSync(entry);
 
     return {
@@ -193,6 +204,7 @@ export class SyncClient {
         if (this.docs.get(oid) !== entry) return;
         entry.off();
         this.docs.delete(oid);
+        if (entry.unacked > 0) this.leaving.set(oid, entry.unacked);
         if (this.ready) this.send({ type: "detach", oid: oidBytes });
       },
     };
@@ -241,8 +253,7 @@ export class SyncClient {
   /** Watch for the oldest unacknowledged update; restart on every ack. */
   private armAckTimer() {
     this.clearAckTimer();
-    const waiting = [...this.docs.values()].some((d) => d.unacked > 0);
-    if (waiting) this.ackTimer = setTimeout(() => this.dropConnection(), this.opts.ackTimeout ?? 15_000);
+    if (this.waiting > 0) this.ackTimer = setTimeout(() => this.dropConnection(), this.opts.ackTimeout ?? 15_000);
   }
 
   /** Try now instead of waiting for the next retry (e.g. the browser came back online). */
@@ -362,6 +373,7 @@ export class SyncClient {
 
   private sendUpdate(d: Attached, update: Uint8Array) {
     d.unacked++;
+    this.waiting++;
     if (!this.ackTimer) this.armAckTimer();
     this.send({ type: "update", oid: d.oidBytes, kind: d.kind, seq: 0, update });
   }
@@ -373,8 +385,12 @@ export class SyncClient {
         this.attempt = 0;
         this.setStatus("online");
         this.toSync = [];
+        // Acks for the old socket will never come. Detached docs stay dirty,
+        // and the app sends them again (pendingDocs).
+        this.leaving.clear();
+        this.waiting = 0;
         for (const d of this.docs.values()) {
-          d.unacked = 0; // acks for the old socket will never come
+          d.unacked = 0;
           this.queueSync(d);
         }
         this.armAckTimer();
@@ -400,8 +416,22 @@ export class SyncClient {
       return;
     }
     if (!("oid" in frame)) return;
-    const d = this.docs.get(bytesToUuid(frame.oid));
-    if (!d) return; // detached while the frame was in flight
+    const oid = bytesToUuid(frame.oid);
+    const d = this.docs.get(oid);
+    if (!d) {
+      // Detached while the frame was in flight; an ack still counts.
+      const left = this.leaving.get(oid);
+      if (frame.type === "ack" && left !== undefined) {
+        this.waiting = Math.max(0, this.waiting - 1);
+        this.armAckTimer();
+        if (left > 1) this.leaving.set(oid, left - 1);
+        else {
+          this.leaving.delete(oid);
+          this.clean(oid);
+        }
+      }
+      return;
+    }
 
     switch (frame.type) {
       case "update":
@@ -419,6 +449,7 @@ export class SyncClient {
         break;
       }
       case "ack":
+        if (d.unacked > 0) this.waiting = Math.max(0, this.waiting - 1);
         d.unacked = Math.max(0, d.unacked - 1);
         if (d.unacked === 0) this.clean(d.oid);
         this.armAckTimer();

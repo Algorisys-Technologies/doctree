@@ -161,7 +161,7 @@ export async function importMarkdown(ws: Workspace, parentId: string, files: Fil
 /** A new page of text with this content (the content is written before the page shows in the tree). */
 export async function newPage(ws: Workspace, parentId: string, page: { name: string; icon?: string }, doc: PMNode): Promise<string> {
   const id = crypto.randomUUID();
-  const h = ws.openCollab(id, CollabKind.Document);
+  const h = ws.openCollab(id, CollabKind.Document, { fresh: true });
   await h.ready;
   prosemirrorToYXmlFragment(doc, contentOf(h.doc));
   await h.destroy();

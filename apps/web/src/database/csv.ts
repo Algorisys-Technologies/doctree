@@ -56,7 +56,7 @@ export function csvLookups(ws: Workspace, open?: OpenDatabase): CsvLookups {
 export async function writeRows(ws: Workspace, db: Database, rows: Array<Record<string, CellValue>>): Promise<string[]> {
   const ids = rows.map(() => crypto.randomUUID());
   for (let i = 0; i < ids.length; i += BATCH) {
-    const batch = ids.slice(i, i + BATCH).map((id, j) => ({ handle: ws.openCollab(id, CollabKind.Row), cells: rows[i + j]! }));
+    const batch = ids.slice(i, i + BATCH).map((id, j) => ({ handle: ws.openCollab(id, CollabKind.Row, { fresh: true }), cells: rows[i + j]! }));
     try {
       await Promise.all(batch.map((b) => b.handle.ready));
       for (const b of batch) new Row(b.handle.doc).setMany(b.cells, ws.userId);
@@ -85,7 +85,7 @@ export async function importIntoDatabase(
 export async function importAsDatabase(ws: Workspace, parentId: string, file: File, table: string[][]): Promise<{ id: string; rows: number }> {
   if (!table.length || !table[0]!.some((h) => h.trim())) throw new Error(`${file.name} has no columns.`);
   const id = crypto.randomUUID();
-  const h = ws.openCollab(id, CollabKind.Database);
+  const h = ws.openCollab(id, CollabKind.Database, { fresh: true });
   let rows = 0;
   try {
     await h.ready;

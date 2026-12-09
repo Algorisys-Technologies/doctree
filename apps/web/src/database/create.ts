@@ -5,7 +5,7 @@ import type { Workspace } from "../workspace";
 export function createDatabasePage(ws: Workspace, parentId: string, name = ""): { id: string; ready: Promise<void> } {
   const id = ws.folder.addPage(parentId, { name, kind: "database" }, ws.userId);
   const ready = (async () => {
-    const h = ws.openCollab(id, CollabKind.Database);
+    const h = ws.openCollab(id, CollabKind.Database, { fresh: true });
     await h.ready;
     const db = new Database(h.doc);
     if (db.isEmpty) db.init(ws.userId);

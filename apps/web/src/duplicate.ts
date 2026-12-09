@@ -33,8 +33,8 @@ export async function duplicatePage(
   // New ids for every page and every row, so links among them can follow.
   const ids = new Map<string, string>(all.map((n) => [n.id, crypto.randomUUID()]));
   const handles: PageHandle[] = [];
-  const open = (oid: string, kind: CopyKind) => {
-    const h = ws.openCollab(oid, KIND[kind]);
+  const open = (oid: string, kind: CopyKind, fresh = false) => {
+    const h = ws.openCollab(oid, KIND[kind], { fresh });
     handles.push(h);
     return h;
   };
@@ -56,7 +56,8 @@ export async function duplicatePage(
     }
     const map = (s: string) => ids.get(s) ?? s;
     const stamp = { by: ws.userId, at: Date.now() };
-    const opened = jobs.map(([from, to, kind]) => [open(from, kind), open(to, kind), kind] as const);
+    // The copies have new ids: nothing to wait for on the server.
+    const opened = jobs.map(([from, to, kind]) => [open(from, kind), open(to, kind, true), kind] as const);
     await Promise.all(opened.flatMap(([a, b]) => [a.ready, b.ready]));
     for (const [from, to, kind] of opened) copyDoc(from.doc, to.doc, kind, map, stamp);
   } finally {
