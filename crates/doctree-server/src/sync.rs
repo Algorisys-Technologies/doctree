@@ -66,6 +66,20 @@ fn notice(level: Level, code: &str, message: &str) -> Message {
     }))
 }
 
+/// A sync request refused. When it may not be opened, `AccessChanged` follows
+/// the notice, so the client knows which doc it cannot read.
+fn refused(oid: &[u8], (code, message): (&str, String)) -> Vec<Message> {
+    let mut out = vec![notice(Level::Error, code, &message)];
+    if code == "forbidden" && oid.len() == 16 {
+        out.push(frame(Body::AccessChanged(AccessChanged {
+            oid: oid.to_vec(),
+            can_read: false,
+            can_write: false,
+        })));
+    }
+    out
+}
+
 pub fn kind_name(kind: CollabKind) -> Option<&'static str> {
     Some(match kind {
         CollabKind::Folder => "folder",
@@ -302,7 +316,10 @@ impl Conn<'_> {
 
     async fn handle(&mut self, body: Body) -> Vec<Message> {
         let result = match body {
-            Body::SyncRequest(req) => self.attach(req).await,
+            Body::SyncRequest(req) => {
+                let oid = req.oid.clone();
+                return self.attach(req).await.unwrap_or_else(|e| refused(&oid, e));
+            }
             Body::SyncBatch(batch) => return self.attach_many(batch.requests).await,
             Body::Update(update) => return self.updates(vec![update]).await,
             Body::Awareness(awareness) => self.awareness(awareness),
@@ -549,7 +566,10 @@ impl Conn<'_> {
                 continue;
             }
             if !crate::private::may_open(doc.head.owner_id, self.user) {
-                out.push(error(("forbidden", "This page is private.".into())));
+                out.extend(refused(
+                    oid.as_bytes(),
+                    ("forbidden", "This page is private.".into()),
+                ));
                 continue;
             }
             ready.push((oid, kind, sv, doc));
@@ -599,9 +619,10 @@ impl Conn<'_> {
             }
         }
         for req in single {
+            let oid = req.oid.clone();
             out.extend(match self.attach(req).await {
                 Ok(frames) => frames,
-                Err(e) => vec![error(e)],
+                Err(e) => refused(&oid, e),
             });
         }
         out
@@ -663,6 +684,13 @@ impl Conn<'_> {
             // and this is retried.
             if kind == CollabKind::Database
                 && let Err((code, message)) = self.own_new_rows(oid, &update.update).await
+            {
+                out.push(notice(Level::Error, code, &message));
+                continue;
+            }
+            // Likewise synced blocks made on a private page.
+            if kind == CollabKind::Document
+                && let Err((code, message)) = self.home_new_blocks(oid, &update.update).await
             {
                 out.push(notice(Level::Error, code, &message));
                 continue;
@@ -731,6 +759,34 @@ impl Conn<'_> {
             .await
             .map_err(internal)?;
         // Anyone else who has one of these open checks whether they still may.
+        for oid in changed {
+            self.state.hub.publish(
+                self.workspace,
+                Event {
+                    origin: 0,
+                    oid,
+                    frame: Bytes::new(),
+                    to: None,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// A synced block takes the page it is first shown on as its home, and is
+    /// private when that page is (see `doctree_db::home_synced_blocks`).
+    async fn home_new_blocks(
+        &self,
+        page: Uuid,
+        update: &[u8],
+    ) -> Result<(), (&'static str, String)> {
+        // Most edits touch no synced block: only an update naming one is read.
+        if !update.windows(6).any(|w| w == b"synced") {
+            return Ok(());
+        }
+        let changed = crate::private::home_synced_blocks(self.state, self.workspace, page, false)
+            .await
+            .map_err(|e| (e.code, e.message))?;
         for oid in changed {
             self.state.hub.publish(
                 self.workspace,

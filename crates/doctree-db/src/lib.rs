@@ -918,6 +918,77 @@ pub async fn own_rows(
     .await
 }
 
+/// Synced blocks shown on `page` take it as their home when they have none
+/// and are new: no doc yet, or a block doc made in the last 10 minutes (an
+/// older block without a home was made before homes were kept, and may be
+/// shown on other pages). With `claim_old`, any block without a home is
+/// taken. When the page is private, its new blocks become its owner's: those
+/// not made yet are made now, owned. Returns existing docs whose owner changed.
+pub async fn home_synced_blocks(
+    pool: &PgPool,
+    workspace: Uuid,
+    page: Uuid,
+    blocks: &[Uuid],
+    claim_old: bool,
+) -> sqlx::Result<Vec<Uuid>> {
+    if blocks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let homed: Vec<(Uuid,)> = sqlx::query_as(
+        "INSERT INTO synced_home (block_id, page_id, workspace_id)
+         SELECT b, $2, $1 FROM unnest($3::uuid[]) AS b
+         WHERE b <> $2 AND NOT EXISTS (
+             SELECT 1 FROM collab c WHERE c.oid = b
+               AND (c.workspace_id <> $1 OR c.kind <> 'block'
+                    OR (NOT $4 AND c.created_at < now() - interval '10 minutes')))
+         ON CONFLICT (block_id) DO NOTHING
+         RETURNING block_id",
+    )
+    .bind(workspace)
+    .bind(page)
+    .bind(blocks)
+    .bind(claim_old)
+    .fetch_all(pool)
+    .await?;
+    let homed: Vec<Uuid> = homed.into_iter().map(|(b,)| b).collect();
+    let owner: Option<(Option<Uuid>,)> =
+        sqlx::query_as("SELECT owner_id FROM collab WHERE oid = $1 AND workspace_id = $2")
+            .bind(page)
+            .bind(workspace)
+            .fetch_optional(pool)
+            .await?;
+    let Some((Some(owner),)) = owner else {
+        return Ok(Vec::new());
+    };
+    sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, owner_id)
+         SELECT b, $1, 'block', '', '', $3 FROM unnest($2::uuid[]) AS b
+         ON CONFLICT (oid) DO NOTHING",
+    )
+    .bind(workspace)
+    .bind(&homed)
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    set_owner(pool, workspace, &homed, Some(owner), owner).await
+}
+
+/// The synced blocks whose home is one of these pages.
+pub async fn synced_blocks_of(
+    pool: &PgPool,
+    workspace: Uuid,
+    pages: &[Uuid],
+) -> sqlx::Result<Vec<Uuid>> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT block_id FROM synced_home WHERE workspace_id = $1 AND page_id = ANY($2)",
+    )
+    .bind(workspace)
+    .bind(pages)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|(b,)| b).collect())
+}
+
 /// Make a member's private folder theirs (it is a folder, so `set_owner` skips it).
 pub async fn own_folder(pool: &PgPool, oid: Uuid, owner: Uuid) -> sqlx::Result<()> {
     sqlx::query("UPDATE collab SET owner_id = $2 WHERE oid = $1 AND owner_id IS NULL")

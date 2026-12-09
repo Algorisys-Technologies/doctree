@@ -739,7 +739,7 @@ copy's place.
 
 Who may open a block doc:
 
-- Members: like any doc of the workspace.
+- Members: like any doc of the workspace, unless the block is private (below).
 - Guests: the synced blocks on the pages shared with them, with the same edit
   rights as the page. The server reads the shared pages for their synced
   blocks. It only grants docs of kind `block` (or ones not made yet, which are
@@ -750,9 +750,17 @@ Markdown (exports and the API) writes the block's content in its place.
 Published pages carry the content of their synced blocks (100 at most), and
 serve the pictures in them. A synced block inside another one is not followed.
 
-Block docs are not searched by full-text search, and a synced block made on a
-private page is not private: anyone in the workspace who has its id can open
-it.
+A synced block is private when the page it was made on is. Its home is kept
+in `synced_home`: the first page whose update names it, when the block is new
+(no doc yet, or a block doc under 10 minutes old). The server reads a page
+only when an update has the bytes `synced` in it, so most edits cost nothing.
+On a private page, a new block's doc is made owned by the page's owner before
+the update is acked. "Make private" and "Make shared" take a page's blocks
+along. Blocks made before homes were kept take the first page made private
+that shows them. A copy of a private block on a shared page shows other
+people "only its owner can see it": the server refuses the doc and sends
+`AccessChanged` after the refusal, so the app knows which doc it was. Block
+docs are not searched by full-text search.
 
 ## HTML and PDF export
 

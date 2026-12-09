@@ -401,6 +401,7 @@ async fn sign_up_sync_and_collaborate() {
         panic!()
     };
     assert_eq!(n.code, "forbidden");
+    closed_frame(&mut y).await;
 
     // A bad token is refused.
     let mut z = server.socket(&workspace, "nope").await;
@@ -1164,6 +1165,14 @@ async fn cursors_vanish_when_their_connection_closes() {
 }
 
 /// The next frame that is not an informational notice.
+/// What follows a refusal: the doc is closed to us.
+async fn closed_frame(ws: &mut Socket) {
+    match next(ws).await {
+        Ok(Frame::AccessChanged(c)) if !c.can_read && !c.can_write => {}
+        other => panic!("expected the doc closed, got {other:?}"),
+    }
+}
+
 async fn next_real(ws: &mut Socket) -> Frame {
     loop {
         match next(ws).await {
@@ -1351,6 +1360,7 @@ async fn guests_see_and_edit_only_what_is_shared_with_them() {
             panic!("expected a refusal")
         };
         assert_eq!(n.code, "forbidden");
+        closed_frame(&mut g).await;
     }
     let doc = yrs::Doc::new();
     attach(&mut g, child, CollabKind::Document, &doc).await;
@@ -1609,6 +1619,7 @@ async fn guests_open_the_rows_of_a_shared_database() {
             panic!("expected a refusal")
         };
         assert_eq!(n.code, "forbidden", "{oid}");
+        closed_frame(&mut g).await;
     }
 }
 
@@ -1659,6 +1670,7 @@ async fn private_pages_are_their_owners_only() {
         panic!("expected a refusal")
     };
     assert_eq!(n.code, "forbidden");
+    closed_frame(&mut b).await;
 
     // The owner opens their private folder, and writes a page that starts private.
     let mut a = server.socket(workspace, owner_token).await;
@@ -1700,6 +1712,7 @@ async fn private_pages_are_their_owners_only() {
             panic!("expected a refusal")
         };
         assert_eq!(n.code, "forbidden", "{oid}");
+        closed_frame(&mut b).await;
     }
     server
         .call(
@@ -2295,6 +2308,7 @@ async fn rows_added_to_a_private_database_are_private() {
             panic!("expected a refusal for {oid}")
         };
         assert_eq!(n.code, "forbidden", "{oid}");
+        closed_frame(&mut b).await;
     }
     // The owner can; and rows of a shared database stay everyone's.
     attach(&mut a, fresh, CollabKind::Row, &yrs::Doc::new()).await;
@@ -3204,6 +3218,7 @@ async fn a_sync_batch_answers_each_doc_and_refuses_private_ones() {
             }
             Frame::SyncRequest(r) => synced.push(Uuid::from_slice(&r.oid).unwrap()),
             Frame::Notice(n) if n.code == "forbidden" => refused += 1,
+            Frame::AccessChanged(c) if !c.can_read => {}
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -3904,7 +3919,10 @@ async fn synced_blocks_go_with_the_pages_that_show_them() {
                     panic!("expected the server's sync request")
                 };
             }
-            (Frame::Notice(n), false) => assert_eq!(n.code, "forbidden", "{oid}"),
+            (Frame::Notice(n), false) => {
+                assert_eq!(n.code, "forbidden", "{oid}");
+                closed_frame(&mut g).await;
+            }
             (other, _) => panic!("{oid} {kind:?}: {other:?}"),
         }
     }
@@ -4460,4 +4478,118 @@ async fn webhooks_send_signed_events() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, list) = server.call("GET", &hooks, Some(token), Value::Null).await;
     assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn synced_blocks_made_on_a_private_page_are_private() {
+    use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let owner_token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let email = new_email("synced");
+    let mark = server.sent();
+    server
+        .call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/invites"),
+            Some(owner_token),
+            json!({"email": email}),
+        )
+        .await;
+    let token = server.token_from_email(mark, &email, "/#/invite/").await;
+    let (_, joined) = server
+        .call("POST", "/api/invites/accept", None, json!({"token": token}))
+        .await;
+    let member_token = joined["access_token"].as_str().unwrap();
+
+    // A private page and a shared one; a block made on each, and the shared
+    // one's block shown on the private page too.
+    let (private, shared) = (Uuid::new_v4(), Uuid::new_v4());
+    let (mine, ours) = (Uuid::new_v4(), Uuid::new_v4());
+    let privacy = |page: Uuid, private: bool| {
+        let server = &server;
+        async move {
+            let (status, _) = server
+                .call(
+                    "POST",
+                    &format!("/api/workspaces/{workspace}/docs/privacy"),
+                    Some(owner_token),
+                    json!({"docs": [{"oid": page, "kind": "document"}], "private": private}),
+                )
+                .await;
+            assert_eq!(status, 200);
+        }
+    };
+    privacy(private, true).await;
+    let mut a = server.socket(workspace, owner_token).await;
+    ready(&mut a).await;
+    let show = |blocks: Vec<Uuid>| {
+        move |txn: &mut yrs::TransactionMut| {
+            use yrs::WriteTxn as _;
+            let content = txn.get_or_insert_xml_fragment("content");
+            for id in blocks {
+                let e = content.push_back(txn, XmlElementPrelim::empty("embed"));
+                e.insert_attribute(txn, "kind", "synced");
+                e.insert_attribute(txn, "ref", id.to_string());
+            }
+        }
+    };
+    let shared_doc = yrs::Doc::new();
+    attach(&mut a, shared, CollabKind::Document, &shared_doc).await;
+    push(
+        &mut a,
+        shared,
+        CollabKind::Document,
+        &shared_doc,
+        show(vec![ours]),
+    )
+    .await;
+    attach(&mut a, ours, CollabKind::Block, &yrs::Doc::new()).await;
+    let private_doc = yrs::Doc::new();
+    attach(&mut a, private, CollabKind::Document, &private_doc).await;
+    push(
+        &mut a,
+        private,
+        CollabKind::Document,
+        &private_doc,
+        show(vec![mine, ours]),
+    )
+    .await;
+
+    // The member cannot open the private page's block, made or not yet; the shared one's stays open.
+    let opens = |oid: Uuid| {
+        let server = &server;
+        async move {
+            let mut b = server.socket(workspace, member_token).await;
+            ready(&mut b).await;
+            send(
+                &mut b,
+                Frame::SyncRequest(SyncRequest {
+                    oid: oid.as_bytes().to_vec(),
+                    kind: CollabKind::Block as i32,
+                    state_vector: vec![0],
+                }),
+            )
+            .await;
+            match next_real(&mut b).await {
+                Frame::Notice(n) if n.code == "forbidden" => false,
+                Frame::Update(_) => true,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    assert!(!opens(mine).await, "the private page's block");
+    assert!(opens(ours).await, "the shared page's block");
+    // The owner still opens their own.
+    attach(&mut a, mine, CollabKind::Block, &yrs::Doc::new()).await;
+
+    // Shared again, its block opens for everyone; private again, it closes.
+    privacy(private, false).await;
+    assert!(opens(mine).await);
+    privacy(private, true).await;
+    assert!(!opens(mine).await);
+    assert!(opens(ours).await);
 }

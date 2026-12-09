@@ -93,6 +93,17 @@ pub async fn set_privacy(
             oids.push(Uuid::new_v5(&row, b"body"));
         }
     }
+    // Synced blocks follow the page they were made on. Blocks made before homes
+    // were kept take a page made private as theirs.
+    let mut homes = Vec::new();
+    for doc in body.docs.iter().filter(|d| d.kind == "document") {
+        if body.private {
+            home_synced_blocks(&state, workspace, doc.oid, true).await?;
+        }
+        homes.push(doc.oid);
+    }
+    homes.extend(oids.iter().copied());
+    oids.extend(doctree_db::synced_blocks_of(db, workspace, &homes).await?);
     let owner = body.private.then_some(user);
     let changed = doctree_db::set_owner(db, workspace, &oids, owner, user).await?;
     if !changed.is_empty() {
@@ -121,6 +132,31 @@ pub async fn set_privacy(
     Ok(Json(Changed {
         changed: changed.len(),
     }))
+}
+
+/// Give the synced blocks shown on a page their home (see
+/// `doctree_db::home_synced_blocks`). Returns docs whose owner changed.
+pub async fn home_synced_blocks(
+    state: &AppState,
+    workspace: Uuid,
+    page: Uuid,
+    claim_old: bool,
+) -> ApiResult<Vec<Uuid>> {
+    let db = state.db()?;
+    let updates = doctree_db::pending_updates(db, page).await?;
+    let Some(head) = doctree_db::collab_head(db, page).await? else {
+        return Ok(Vec::new());
+    };
+    if head.workspace_id != workspace || head.kind != "document" {
+        return Ok(Vec::new());
+    }
+    let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+    let refs = tokio::task::spawn_blocking(move || doctree_collab::synced_refs(&head.state, &logs))
+        .await
+        .map_err(ApiError::internal)?
+        .unwrap_or_default();
+    let blocks: Vec<Uuid> = refs.iter().filter_map(|r| r.parse().ok()).collect();
+    Ok(doctree_db::home_synced_blocks(db, workspace, page, &blocks, claim_old).await?)
 }
 
 /// Whether `user` may open a doc with this owner.

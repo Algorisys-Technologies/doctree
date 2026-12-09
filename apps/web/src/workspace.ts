@@ -39,6 +39,8 @@ export interface Workspace {
    * `fresh` says the doc was just made here (a new id: there is no copy to wait for).
    */
   openCollab(oid: string, kind: CollabKind, opts?: { fresh?: boolean }): PageHandle;
+  /** Whether the server refused us this doc (reactive). */
+  closed(oid: string): boolean;
   /** Delete a page and its subtree for good, documents (and database rows) included. */
   deleteForever(pageId: string): Promise<void>;
   /** Delete docs for good, here and on the server: e.g. the rows deleted from a database. */
@@ -135,6 +137,7 @@ export async function openLocalWorkspace(store: DocStore): Promise<Workspace> {
     files: fileHandler(workspaceId),
     openPage: (pageId) => openLocal(pageId),
     openCollab: (oid) => openLocal(oid),
+    closed: () => false,
     async deleteForever(pageId) {
       const ids = await removePages(pages, pageId, openLocal);
       await Promise.all(ids.map((id) => store.remove(id)));
@@ -182,7 +185,9 @@ type AppMessage =
   /** Guests: the pages shared with us changed. */
   | { treeChanged: true }
   /** The server said comments or the inbox changed (see `announce`). */
-  | { changed: { oid: string | null; topic: number } };
+  | { changed: { oid: string | null; topic: number } }
+  /** The server will not let us read this doc (someone's private page, or a block made on one). */
+  | { closed: string };
 
 interface OpenEntry {
   doc: Y.Doc;
@@ -218,6 +223,14 @@ interface OpenEntry {
  */
 export async function openCloudWorkspace(store: DocStore, session: Session, workspaceId: string): Promise<Workspace> {
   const [status, setStatus] = createSignal<SyncStatus>("connecting");
+  const [closedDocs, setClosedDocs] = createSignal<ReadonlySet<string>>(new Set());
+  const markClosed = (oid: string, closed: boolean) => {
+    if (closedDocs().has(oid) === closed) return;
+    const next = new Set(closedDocs());
+    if (closed) next.add(oid);
+    else next.delete(oid);
+    setClosedDocs(next);
+  };
   const role = session.workspaces.find((w) => w.id === workspaceId)?.role ?? "member";
   const isGuest = role === "guest";
   const tabs = TabChannel.broadcast(`doctree.tabs.${workspaceId}`);
@@ -436,6 +449,10 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
         announce(change);
         tell({ changed: change });
       },
+      onAccessChanged(change) {
+        markClosed(change.oid, !change.canRead);
+        if (!change.canRead) tell({ closed: change.oid });
+      },
       onNotice(n) {
         if (n.code === "tree_changed") {
           void refreshShared();
@@ -497,6 +514,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
       else if ("deleted" in m) for (const id of m.deleted) dirty?.delete(id);
       else if ("treeChanged" in m) void refreshShared();
       else if ("changed" in m) announce(m.changed);
+      else if ("closed" in m) markClosed(m.closed, true);
     },
   });
 
@@ -613,6 +631,7 @@ export async function openCloudWorkspace(store: DocStore, session: Session, work
     folder: pages,
     userId: user.id,
     status,
+    closed: (oid) => closedDocs().has(oid),
     role,
     canEdit: (pageId) => !isGuest || writable().get(pageId) === true,
     session,

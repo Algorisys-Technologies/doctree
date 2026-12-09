@@ -68,12 +68,16 @@ function SyncedBlock(props: { ws: Workspace; attrs: EmbedAttrs; ctx: EmbedContex
         <Button size="sm" variant="ghost" onClick={() => copyBlock(id)} title="Copy it to paste into another page">
           Copy and sync
         </Button>
-        <Show when={props.ctx.editable}>
+        <Show when={props.ctx.editable && !props.ws.closed(id)}>
           <Button size="sm" variant="ghost" onClick={unsync} title="Turn this copy into ordinary blocks">
             Unsync
           </Button>
         </Show>
       </header>
+      <Show
+        when={!props.ws.closed(id)}
+        fallback={<p class="dt-muted dt-small">This synced block was made on a private page, so only its owner can see it.</p>}
+      >
       <Show when={ready()} fallback={<p class="dt-muted dt-small">Loading…</p>}>
         <BlockEditor
           class="dt-editor dt-synced-editor"
@@ -84,6 +88,7 @@ function SyncedBlock(props: { ws: Workspace; attrs: EmbedAttrs; ctx: EmbedContex
           math={renderMath}
           items={items}
         />
+      </Show>
       </Show>
     </section>
   );
