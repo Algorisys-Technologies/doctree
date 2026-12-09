@@ -37,6 +37,7 @@ import { AuditDialog } from "./AuditDialog";
 import { WebhooksDialog } from "./WebhooksDialog";
 import { isAdminRole, type Restored, type Session } from "./api";
 import { RestoredDialog } from "./RestoredDialog";
+import { GroupsDialog } from "./GroupsDialog";
 import { type Appearance, appearance, appearances, isAppearance, onAppearance, setAppearance } from "./theme";
 import { AiSettingsDialog } from "./ai/AiSettingsDialog";
 import { useFolderVersion } from "./reactive";
@@ -80,6 +81,7 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
   let restorePicker!: HTMLInputElement;
   const [auditOpen, setAuditOpen] = createSignal(false);
   const [hooksOpen, setHooksOpen] = createSignal(false);
+  const [groupsOpen, setGroupsOpen] = createSignal(false);
   const backup = async () => {
     const session = props.ws.session;
     if (!session) return;
@@ -154,6 +156,9 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
             <DropdownMenuItem onSelect={() => setAuditOpen(true)}>
               <Icon name="clock" size={14} /> Audit log
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setGroupsOpen(true)}>
+              <Icon name="users" size={14} /> Groups
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setHooksOpen(true)}>
               <Icon name="external-link" size={14} /> Webhooks
             </DropdownMenuItem>
@@ -171,6 +176,7 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
         {(session) => (
           <>
             <WebhooksDialog session={session()} workspaceId={props.ws.id} open={hooksOpen()} onOpenChange={setHooksOpen} />
+            <GroupsDialog session={session()} workspaceId={props.ws.id} open={groupsOpen()} onOpenChange={setGroupsOpen} />
             <RestoredDialog session={session()} restored={restored()} onClose={closeRestored} />
           </>
         )}

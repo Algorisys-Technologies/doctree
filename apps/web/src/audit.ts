@@ -19,6 +19,7 @@ export const auditFilters: [string, string][] = [
   ["", "Everything"],
   ["member", "Members"],
   ["guest", "Guests"],
+  ["group", "Groups"],
   ["page", "Publishing and privacy"],
   ["token", "API tokens"],
   ["workspace", "Backups and imports"],
@@ -60,6 +61,16 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
         : "joined the workspace";
     case "member.role_changed":
       return d.to === "admin" ? `made ${str(d.email)} an admin` : `made ${str(d.email)} a member (no longer an admin)`;
+    case "group.created":
+      return `made the group "${str(d.name)}"`;
+    case "group.renamed":
+      return `renamed the group "${str(d.from)}" to "${str(d.name)}"`;
+    case "group.deleted":
+      return `deleted the group "${str(d.name)}"`;
+    case "group.member_added":
+      return `added ${str(d.email) || "someone"} to the group "${str(d.name)}"`;
+    case "group.member_removed":
+      return `took ${str(d.email) || "someone"} out of the group "${str(d.name)}"`;
     case "guest.invited":
       return `shared ${page(d.page)} with ${str(d.email)} (${d.can_write ? "may edit" : "may view"})`;
     case "guest.removed":

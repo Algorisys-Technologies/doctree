@@ -7,6 +7,7 @@
 
 pub mod caller;
 pub mod databases;
+pub mod groups;
 pub mod notion;
 pub mod pages;
 pub mod reminders;
@@ -377,6 +378,12 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         set_preferences,
         members,
         set_role,
+        groups::list,
+        groups::create,
+        groups::rename,
+        groups::delete,
+        groups::add_member,
+        groups::remove_member,
         search,
         link_preview,
         crate::backup::backup,
@@ -420,6 +427,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
     modifiers(&TokenAuth),
     tags(
         (name = "workspace", description = "Who you are, members and search"),
+        (name = "groups", description = "Groups of members, for restricted pages"),
         (name = "pages", description = "The page tree and documents"),
         (name = "databases", description = "Fields, views and rows"),
         (name = "reminders", description = "Your reminders about pages and dates in rows"),
@@ -440,6 +448,18 @@ pub fn routes() -> Router<AppState> {
         .route("/me/preferences", get(preferences).patch(set_preferences))
         .route(&format!("{ws}/members"), get(members))
         .route(&format!("{ws}/members/{{user}}"), patch(set_role))
+        .route(
+            &format!("{ws}/groups"),
+            get(groups::list).post(groups::create),
+        )
+        .route(
+            &format!("{ws}/groups/{{group}}"),
+            patch(groups::rename).delete(groups::delete),
+        )
+        .route(
+            &format!("{ws}/groups/{{group}}/members/{{user}}"),
+            axum::routing::put(groups::add_member).delete(groups::remove_member),
+        )
         .route(&format!("{ws}/search"), get(search))
         .route(&format!("{ws}/link-preview"), get(link_preview))
         .route(&format!("{ws}/backup"), get(crate::backup::backup))

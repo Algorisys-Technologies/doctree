@@ -1,5 +1,6 @@
 //! Doctree's HTTP and realtime server.
 
+pub mod access;
 pub mod ai;
 pub mod ai_settings;
 pub mod api;

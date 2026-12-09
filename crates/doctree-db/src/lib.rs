@@ -617,6 +617,133 @@ pub async fn upsert_member<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
+// ---- groups ------------------------------------------------------------------
+
+/// A group of a workspace's members.
+#[derive(Debug, Clone, FromRow)]
+pub struct Group {
+    pub id: Uuid,
+    pub name: String,
+    pub members: Vec<Uuid>,
+}
+
+/// A workspace's groups, by name.
+pub async fn groups(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<Group>> {
+    sqlx::query_as(
+        "SELECT g.id, g.name,
+                COALESCE(array_agg(m.user_id ORDER BY m.added_at) FILTER (WHERE m.user_id IS NOT NULL), '{}') AS members
+         FROM user_group g LEFT JOIN group_member m ON m.group_id = g.id
+         WHERE g.workspace_id = $1
+         GROUP BY g.id ORDER BY lower(g.name)",
+    )
+    .bind(workspace)
+    .fetch_all(pool)
+    .await
+}
+
+/// Make a group. `None`: the workspace has one with that name already.
+pub async fn create_group(
+    pool: &PgPool,
+    workspace: Uuid,
+    id: Uuid,
+    name: &str,
+    by: Uuid,
+) -> sqlx::Result<Option<Uuid>> {
+    sqlx::query_scalar(
+        "INSERT INTO user_group (id, workspace_id, name, created_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(name)
+    .bind(by)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Rename a group. Err(unique violation) when the name is taken; false: no such group.
+pub async fn rename_group(
+    pool: &PgPool,
+    workspace: Uuid,
+    group: Uuid,
+    name: &str,
+) -> sqlx::Result<bool> {
+    let done = sqlx::query("UPDATE user_group SET name = $3 WHERE id = $2 AND workspace_id = $1")
+        .bind(workspace)
+        .bind(group)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Delete a group; its name when there was one.
+pub async fn delete_group(
+    pool: &PgPool,
+    workspace: Uuid,
+    group: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("DELETE FROM user_group WHERE id = $2 AND workspace_id = $1 RETURNING name")
+        .bind(workspace)
+        .bind(group)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Add a member (not a guest) of the workspace to one of its groups. Returns
+/// false when the group or the member is not there.
+pub async fn add_group_member(
+    pool: &PgPool,
+    workspace: Uuid,
+    group: Uuid,
+    user: Uuid,
+) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "INSERT INTO group_member (group_id, user_id)
+         SELECT g.id, m.user_id FROM user_group g
+         JOIN workspace_member m ON m.workspace_id = g.workspace_id AND m.user_id = $3 AND m.role <> 'guest'
+         WHERE g.id = $2 AND g.workspace_id = $1
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(workspace)
+    .bind(group)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    if done.rows_affected() > 0 {
+        return Ok(true);
+    }
+    // Already in it.
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM group_member gm JOIN user_group g ON g.id = gm.group_id
+                        WHERE g.workspace_id = $1 AND gm.group_id = $2 AND gm.user_id = $3)",
+    )
+    .bind(workspace)
+    .bind(group)
+    .bind(user)
+    .fetch_one(pool)
+    .await
+}
+
+/// Take someone out of a group. False when they were not in it.
+pub async fn remove_group_member(
+    pool: &PgPool,
+    workspace: Uuid,
+    group: Uuid,
+    user: Uuid,
+) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "DELETE FROM group_member gm USING user_group g
+         WHERE g.id = gm.group_id AND g.workspace_id = $1 AND gm.group_id = $2 AND gm.user_id = $3",
+    )
+    .bind(workspace)
+    .bind(group)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 // ---- collaborative docs -------------------------------------------------
 
 #[derive(Debug, Clone, FromRow)]

@@ -45,6 +45,13 @@ export interface ApiToken {
   last_used_at: string | null;
 }
 
+/** A group of a workspace's members, given access to restricted pages together. */
+export interface Group {
+  id: string;
+  name: string;
+  members: Array<{ user_id: string; name: string; email: string }>;
+}
+
 /** Owners and admins manage the workspace: people, groups, permissions, backups. */
 export const isAdminRole = (role: string | undefined) => role === "owner" || role === "admin";
 
@@ -536,6 +543,32 @@ export class Session {
     return this.authed<Member>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, {
       method: "PATCH",
       body: JSON.stringify({ role }),
+    });
+  }
+
+  groups(workspaceId: string) {
+    return this.authed<{ groups: Group[] }>(`/api/v1/workspaces/${workspaceId}/groups`).then((r) => r.groups);
+  }
+
+  createGroup(workspaceId: string, name: string) {
+    return this.authed<Group>(`/api/v1/workspaces/${workspaceId}/groups`, { method: "POST", body: JSON.stringify({ name }) });
+  }
+
+  renameGroup(workspaceId: string, groupId: string, name: string) {
+    return this.authed<Group>(`/api/v1/workspaces/${workspaceId}/groups/${groupId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  deleteGroup(workspaceId: string, groupId: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/groups/${groupId}`, { method: "DELETE" });
+  }
+
+  /** Put someone in a group (`true`) or take them out. */
+  setInGroup(workspaceId: string, groupId: string, userId: string, member: boolean) {
+    return this.authed<Group>(`/api/v1/workspaces/${workspaceId}/groups/${groupId}/members/${userId}`, {
+      method: member ? "PUT" : "DELETE",
     });
   }
 

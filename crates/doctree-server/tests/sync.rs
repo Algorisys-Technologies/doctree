@@ -4796,3 +4796,172 @@ async fn admins_manage_the_workspace_and_only_the_owner_makes_them() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn groups_are_managed_by_admins_and_hold_members_only() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let member = join(&server, workspace, token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    let member_id = member["user"]["id"].as_str().unwrap();
+    let member_email = member["user"]["email"].as_str().unwrap();
+    let guest = server.sign_up().await;
+    let guest_id = guest["user"]["id"].as_str().unwrap();
+    doctree_db::upsert_member(
+        &server.db,
+        Uuid::parse_str(workspace).unwrap(),
+        Uuid::parse_str(guest_id).unwrap(),
+        "guest",
+    )
+    .await
+    .unwrap();
+    let groups = format!("/api/v1/workspaces/{workspace}/groups");
+
+    // The owner makes one, with a member by email; the name is unique, in any case.
+    let (status, made) = server
+        .call(
+            "POST",
+            &groups,
+            Some(token),
+            json!({"name": "Finance", "members": [member_email]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["members"][0]["user_id"], member_id);
+    for (body, want) in [
+        (json!({"name": "finance"}), StatusCode::CONFLICT),
+        (json!({"name": "  "}), StatusCode::BAD_REQUEST),
+        (
+            json!({"name": "Ops", "members": ["nobody@example.test"]}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            server
+                .call("POST", &groups, Some(token), body.clone())
+                .await
+                .0,
+            want,
+            "{body}"
+        );
+    }
+
+    // Members see groups but do not change them; guests see nothing.
+    let (status, list) = server
+        .call("GET", &groups, Some(member_token), Value::Null)
+        .await;
+    assert_eq!(
+        (status, list["groups"][0]["name"].as_str()),
+        (StatusCode::OK, Some("Finance"))
+    );
+    assert_eq!(
+        server
+            .call("POST", &groups, Some(member_token), json!({"name": "Mine"}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        server
+            .call("GET", &groups, guest["access_token"].as_str(), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Guests are not put in groups; members come and go.
+    let one = format!("{groups}/{id}");
+    assert_eq!(
+        server
+            .call(
+                "PUT",
+                &format!("{one}/members/{guest_id}"),
+                Some(token),
+                Value::Null
+            )
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (status, after) = server
+        .call(
+            "DELETE",
+            &format!("{one}/members/{member_id}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, after["members"].as_array().unwrap().len()),
+        (StatusCode::OK, 0)
+    );
+    let (status, after) = server
+        .call(
+            "PUT",
+            &format!("{one}/members/{member_id}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, after["members"].as_array().unwrap().len()),
+        (StatusCode::OK, 1)
+    );
+
+    // An admin renames and deletes it.
+    server
+        .call(
+            "PATCH",
+            &format!("/api/v1/workspaces/{workspace}/members/{member_id}"),
+            Some(token),
+            json!({"role": "admin"}),
+        )
+        .await;
+    let (status, renamed) = server
+        .call("PATCH", &one, Some(member_token), json!({"name": "Money"}))
+        .await;
+    assert_eq!(
+        (status, renamed["name"].as_str()),
+        (StatusCode::OK, Some("Money"))
+    );
+    assert_eq!(
+        server
+            .call("DELETE", &one, Some(member_token), Value::Null)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, list) = server.call("GET", &groups, Some(token), Value::Null).await;
+    assert_eq!(list["groups"], json!([]));
+
+    // Each step is in the audit log.
+    let (_, log) = server
+        .call(
+            "GET",
+            &format!("/api/v1/workspaces/{workspace}/audit?action=group"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let actions: Vec<&str> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "group.deleted",
+            "group.renamed",
+            "group.member_added",
+            "group.member_removed",
+            "group.created"
+        ]
+    );
+}
