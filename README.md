@@ -202,6 +202,10 @@ cargo test --workspace               # Rust tests (the end-to-end ones need DATA
 bun run check && bun run test        # TypeScript types + tests
 ```
 
+The server applies database migrations (`crates/doctree-db/migrations`) when it
+starts, so there is nothing to run by hand: after pulling, restart
+`cargo run -p doctree-server`. The tests migrate their database the same way.
+
 ## Host it on a VPS
 
 One server (a DigitalOcean droplet, a Contabo VPS) runs everything: the API,
@@ -234,6 +238,13 @@ database on start: back the database up first.
 
 Notes for each upgrade:
 
+- **December 2026 (API, backups, Notion import):**
+  - Two database migrations, applied on start: synced blocks' home pages, and
+    each account's appearance (light or dark).
+  - Notion imports take uploads of up to 256 MB. Raise the reverse proxy's
+    limit for `/api/v1/workspaces/*/import/notion` to match.
+  - Backups now carry comments, saved versions, published pages and
+    reminders. Older backups still restore.
 - **December 2026 (editor blocks and files):**
   - The database gets a new column for file names. This happens on start, with
     nothing to do by hand.
