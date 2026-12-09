@@ -338,6 +338,9 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         databases::get,
         databases::rows,
         databases::row,
+        databases::row_body,
+        databases::replace_row_body,
+        databases::append_row_body,
         databases::create_rows,
         databases::update_row,
         databases::delete_row,
@@ -425,6 +428,12 @@ pub fn routes() -> Router<AppState> {
             get(databases::row)
                 .patch(databases::update_row)
                 .delete(databases::delete_row),
+        )
+        .route(
+            &format!("{ws}/databases/{{database}}/rows/{{row}}/body"),
+            get(databases::row_body)
+                .put(databases::replace_row_body)
+                .post(databases::append_row_body),
         )
         .route(
             &format!("{ws}/databases/{{database}}/fields"),

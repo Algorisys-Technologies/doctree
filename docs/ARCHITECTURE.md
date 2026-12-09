@@ -643,7 +643,11 @@ the handlers (utoipa) and served at `/api/v1/openapi.json`.
   linked rows of other databases. `GET …/rows` applies a view's filters and
   sorts and pages with a cursor. `PATCH …/views/{view}` sets them. Inputs
   take option names, members' emails and `YYYY-MM-DD` dates. New rows of a
-  private database are private too.
+  private database are private too. A row's body (the page under its
+  properties) is the document doc whose id is UUID v5 of the row's id and
+  `body`, as the app makes it: `GET …/rows/{row}/body` gives it as Markdown,
+  `PUT` replaces it, `POST` adds to it, and the first write makes the doc
+  (private with the database if it is).
 - **Paging rows fast.** Each row is its own doc, so a filtered or sorted
   view must read every row to know its order. The first page works the order
   out once and keeps it in memory (10 minutes, 256 orders at most); its

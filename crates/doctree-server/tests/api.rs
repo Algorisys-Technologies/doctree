@@ -1627,19 +1627,94 @@ async fn notion_exports_are_imported_with_links_pictures_and_databases() {
         ),
         (&json!("Ship"), &json!("Done"), &json!(true))
     );
-    // (The API does not give rows' bodies yet: read the doc.)
-    let ship_id = Uuid::parse_str(ship["id"].as_str().unwrap()).unwrap();
-    let body: Vec<Vec<u8>> =
-        doctree_db::sqlx::query_scalar("SELECT update FROM collab_update WHERE oid = $1")
-            .bind(Uuid::new_v5(&ship_id, b"body"))
-            .fetch_all(&server.db)
+    // Rows' bodies: the imported one, without the properties Notion repeats in it.
+    let body_of = |row: &str| format!("{base}/rows/{row}/body");
+    let ship_id = ship["id"].as_str().unwrap();
+    let got = server
+        .ok(
+            "GET",
+            &body_of(ship_id),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(
+        (got["id"].as_str(), got["markdown"].as_str()),
+        (Some(ship_id), Some("Ship **it**.\n"))
+    );
+
+    // A row without one has an empty body; writing makes it, then adds to it.
+    let plan_id = rows["rows"][1]["id"].as_str().unwrap();
+    let got = server
+        .ok(
+            "GET",
+            &body_of(plan_id),
+            &token,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(got["markdown"], "");
+    server
+        .ok(
+            "PUT",
+            &body_of(plan_id),
+            &token,
+            json!({"markdown": "# Steps\n\n- [ ] draft"}),
+            StatusCode::OK,
+        )
+        .await;
+    let got = server
+        .ok(
+            "POST",
+            &body_of(plan_id),
+            &token,
+            json!({"markdown": "Then review."}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(got["markdown"], "# Steps\n\n- [ ] draft\n\nThen review.\n");
+    let got = server
+        .ok(
+            "PUT",
+            &body_of(plan_id),
+            &token,
+            json!({"markdown": "Done."}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(got["markdown"], "Done.\n");
+    // The app's body doc for the row: the same one.
+    let made: Option<String> =
+        doctree_db::sqlx::query_scalar("SELECT kind::text FROM collab WHERE oid = $1")
+            .bind(Uuid::new_v5(&Uuid::parse_str(plan_id).unwrap(), b"body"))
+            .fetch_optional(&server.db)
             .await
             .unwrap();
-    let body = String::from_utf8_lossy(&body.concat()).into_owned();
-    assert!(
-        body.contains("Ship ") && !body.contains("Status: Done"),
-        "{body}"
-    );
+    assert_eq!(made.as_deref(), Some("document"));
+
+    // Not a row of this database; read-only tokens do not write.
+    let other = Uuid::new_v4().to_string();
+    server
+        .ok(
+            "GET",
+            &body_of(&other),
+            &token,
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    let (reader, _) = server.token(&session, &ws, "personal", "read").await;
+    server
+        .ok(
+            "PUT",
+            &body_of(plan_id),
+            &reader,
+            json!({"markdown": "x"}),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
 
     // Not a ZIP.
     let req = Request::builder()

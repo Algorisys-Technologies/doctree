@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use doctree_collab::database::{
     self, CellContext, DatabaseData, DatabaseSchema, FieldInfo, NewField, RollupConfig, RowData,
 };
+use doctree_collab::markdown;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use utoipa::{IntoParams, ToSchema};
@@ -791,6 +792,155 @@ pub async fn row(
             q.keys.as_deref() == Some("name"),
         )
         .await?,
+    ))
+}
+
+// ---- rows' bodies ----------------------------------------------------------
+
+/// A row's body: the page under its properties, as Markdown.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RowBody {
+    /// The row's id.
+    pub id: String,
+    pub markdown: String,
+}
+
+/// A row's body doc: a document whose id comes from the row's, as the app makes it.
+pub(super) fn body_id(row: Uuid) -> Uuid {
+    Uuid::new_v5(&row, b"body")
+}
+
+/// Check the row is in the database the caller may read.
+async fn opened_row(store: &Store<'_>, id: Uuid, row: Uuid) -> ApiResult<Opened> {
+    let db = open(store, id).await?;
+    if !db.schema.rows.contains_key(&row.to_string()) {
+        return Err(no_row());
+    }
+    Ok(db)
+}
+
+async fn body_view(store: &Store<'_>, row: Uuid) -> ApiResult<RowBody> {
+    let markdown = match store.read(body_id(row)).await? {
+        Some(l) if l.kind == "document" => {
+            let folders = Folders::load(store).await?;
+            super::pages::page_markdown(store, &l.doc, &folders).await?
+        }
+        _ => String::new(),
+    };
+    Ok(RowBody {
+        id: row.to_string(),
+        markdown,
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/rows/{row}/body",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path), ("row" = Uuid, Path)),
+    responses((status = 200, body = RowBody), (status = 404, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// A row's body as Markdown (empty if it has none).
+pub async fn row_body(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((workspace, id, row)): Path<(Uuid, Uuid, Uuid)>,
+) -> ApiResult<Json<RowBody>> {
+    caller.check(&state, workspace).await?;
+    let store = Store {
+        state: &state,
+        workspace,
+        user: caller.user,
+    };
+    opened_row(&store, id, row).await?;
+    Ok(Json(body_view(&store, row).await?))
+}
+
+async fn write_body(
+    state: &AppState,
+    caller: &Caller,
+    (workspace, id, row): (Uuid, Uuid, Uuid),
+    md: &str,
+    replace: bool,
+) -> ApiResult<RowBody> {
+    caller.check_write(state, workspace).await?;
+    let store = Store {
+        state,
+        workspace,
+        user: caller.user,
+    };
+    let db = opened_row(&store, id, row).await?;
+    let blocks = super::pages::markdown_blocks(md)?;
+    let fill = |doc: &yrs::Doc| {
+        let content = doc.get_or_insert_xml_fragment("content");
+        let mut txn = doc.transact_mut();
+        if replace {
+            markdown::clear_content(&mut txn, &content);
+        }
+        let at = yrs::XmlFragment::len(&content, &txn);
+        markdown::write_blocks(&mut txn, &content, at, &blocks);
+    };
+    let body = body_id(row);
+    match store.read(body).await? {
+        Some(l) if l.kind != "document" => return Err(no_row()),
+        Some(_) => {
+            store
+                .edit(body, |doc| {
+                    fill(doc);
+                    Ok(())
+                })
+                .await?
+        }
+        // No body yet: make it, private with the database if it is.
+        None => {
+            store
+                .create(vec![new_doc(body, "document", fill)], db.owner)
+                .await?
+        }
+    }
+    body_view(&store, row).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/rows/{row}/body",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path), ("row" = Uuid, Path)),
+    request_body = super::pages::ContentBody,
+    responses((status = 200, body = RowBody), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Replace a row's body with Markdown.
+pub async fn replace_row_body(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(ids): Path<(Uuid, Uuid, Uuid)>,
+    Json(body): Json<super::pages::ContentBody>,
+) -> ApiResult<Json<RowBody>> {
+    Ok(Json(
+        write_body(&state, &caller, ids, &body.markdown, true).await?,
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/workspaces/{workspace}/databases/{database}/rows/{row}/body",
+    tag = "databases",
+    params(("workspace" = Uuid, Path), ("database" = Uuid, Path), ("row" = Uuid, Path)),
+    request_body = super::pages::ContentBody,
+    responses((status = 200, body = RowBody), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)),
+    security(("token" = []))
+)]
+/// Add Markdown at the end of a row's body.
+pub async fn append_row_body(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(ids): Path<(Uuid, Uuid, Uuid)>,
+    Json(body): Json<super::pages::ContentBody>,
+) -> ApiResult<Json<RowBody>> {
+    Ok(Json(
+        write_body(&state, &caller, ids, &body.markdown, false).await?,
     ))
 }
 
