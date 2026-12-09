@@ -46,6 +46,14 @@ erDiagram
     collab ||--o{ page_link : "links from"
     workspace ||--o{ page_link : "has"
     workspace ||--o| workspace_ai : "uses its own AI by"
+    workspace ||--o{ user_group : "has"
+    user_group ||--o{ group_member : "holds"
+    app_user ||--o{ group_member : "is in"
+    workspace ||--o{ page_scope : "restricts pages by"
+    page_scope ||--o{ scope_access : "lists"
+    user_group |o--o{ scope_access : "is listed"
+    app_user |o--o{ scope_access : "is listed"
+    page_scope |o--o{ collab : "holds (restricted)"
 
     app_user {
         uuid id PK
@@ -104,6 +112,7 @@ erDiagram
         bytea state_vector
         bigint compacted_seq
         uuid owner_id FK "set: private to this user"
+        uuid scope_id FK "set: in this restricted page's subtree"
         timestamptz created_at
         timestamptz updated_at
         timestamptz deleted_at "tombstone"
@@ -129,6 +138,33 @@ erDiagram
         text body
         tsvector tsv "generated, 'simple' config"
         timestamptz updated_at
+    }
+    user_group {
+        uuid id PK
+        uuid workspace_id FK
+        text name "unique on lower(name) per workspace"
+        uuid created_by FK
+        timestamptz created_at
+    }
+    group_member {
+        uuid group_id PK, FK
+        uuid user_id PK, FK
+    }
+    page_scope {
+        uuid page_id PK "the restricted page"
+        uuid workspace_id FK
+        uuid folder_oid UK "its subtree's folder doc"
+        uuid parent_folder "the folder doc it shows in"
+        uuid parent_id "the page it shows under"
+        float position
+        uuid created_by FK
+        timestamptz created_at
+    }
+    scope_access {
+        uuid scope_id FK
+        uuid user_id FK "or"
+        uuid group_id FK
+        access_level level "view, comment, edit"
     }
     published_page {
         uuid oid PK, FK
@@ -209,6 +245,8 @@ erDiagram
 | `workspace_ai` | the owner, in AI settings | A workspace's own AI provider, model and key. The key is sealed with XChaCha20-Poly1305 under a key derived from `DOCTREE_SECRET_KEY` (else `DOCTREE_JWT_SECRET`), bound to the workspace id. No row: the server's AI. |
 | `page_link` | the compactor's index pass | A page's links to other pages (its `mention` nodes). `to_page` has no foreign key: a link may name a page that was deleted. |
 | `published_page` | publish | The slug is random. Readers use it without an account. |
+| `user_group`, `group_member` | owners and admins (`api/groups.rs`) | Members only, not guests. A change makes open connections check their access again. |
+| `page_scope`, `scope_access` | `api/permissions.rs` | A restricted page and its list. `collab.scope_id` tags every doc of its subtree; `scope_level(scope, user)` says what a member may do. Unrestricting moves the docs out before the row goes. |
 | `file_object` | uploads | The bytes are in the object store (a local folder or S3). |
 | `comment_thread`, `comment` | `comments.rs` | Anchors are opaque to the server. A thread is deleted with its last comment. |
 | `api_token` | Settings → API tokens (`tokens.rs`) | Stored only as a SHA-256 hash. A personal token acts as its maker; a bot token acts as its own `app_user` (`bot = true`), a member of the workspace, removed with the token. |

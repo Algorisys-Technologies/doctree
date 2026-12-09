@@ -3,7 +3,8 @@
 //! A backup is a ZIP: `manifest.json`, each doc's state as one Yjs update
 //! (`docs/<id>`), each stored file (`files/<id>`), and since version 2
 //! `records.json` (people, members, comments, saved versions, published pages,
-//! reminders, synced blocks' homes) with each saved version's state
+//! reminders, synced blocks' homes; since version 3 groups and restricted
+//! pages with their lists) with each saved version's state
 //! (`versions/<id>`). API tokens, webhooks (their secrets), AI keys (sealed
 //! with this server's key), invitations and the audit log stay behind. The owner who makes it
 //! gets every page but other members' private ones (those stay private even
@@ -14,7 +15,9 @@
 //! and files refer to each other by id, inside the docs. The person restoring
 //! becomes its owner. Their private pages come back only if they made the
 //! backup. Nobody else is made a member: the former members are listed, to
-//! be invited again (an invitation is how someone agrees to join).
+//! be invited again (an invitation is how someone agrees to join). Groups
+//! come back empty, and restricted pages keep their groups' entries and the
+//! restorer's: those invited again are put back in groups by an admin.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -34,7 +37,7 @@ use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 
 pub const FORMAT: &str = "doctree-backup";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// The largest backup restored (the upload is written to disk as it comes).
 pub const MAX_RESTORE: u64 = 8 * 1024 * 1024 * 1024;
 /// The largest doc in a backup.
@@ -631,6 +634,8 @@ pub async fn restore(
             "versions": restored.versions,
             "published": restored.published,
             "reminders": restored.reminders,
+            "restricted": restored.restricted,
+            "groups": restored.groups,
         }),
     )
     .await;

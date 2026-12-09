@@ -2866,7 +2866,18 @@ pub async fn backup_records(pool: &PgPool, workspace: Uuid, oids: &[Uuid]) -> sq
              'published', (SELECT coalesce(json_agg(p), '[]') FROM published p),
              'reminders', (SELECT coalesce(json_agg(r), '[]') FROM reminders r),
              'synced_homes', (SELECT coalesce(json_agg(h), '[]') FROM synced_home h
-                              WHERE workspace_id = $1 AND block_id = ANY($2))
+                              WHERE workspace_id = $1 AND block_id = ANY($2)),
+             'groups', (SELECT coalesce(json_agg(json_build_object('id', id, 'name', name, 'created_at', created_at) ORDER BY name), '[]')
+                        FROM user_group WHERE workspace_id = $1),
+             'group_members', (SELECT coalesce(json_agg(json_build_object('group_id', gm.group_id, 'user_id', gm.user_id)), '[]')
+                               FROM group_member gm JOIN user_group g ON g.id = gm.group_id WHERE g.workspace_id = $1),
+             'scopes', (SELECT coalesce(json_agg(s ORDER BY s.created_at), '[]') FROM page_scope s
+                        WHERE workspace_id = $1 AND folder_oid = ANY($2)),
+             'scope_access', (SELECT coalesce(json_agg(a), '[]') FROM scope_access a
+                              JOIN page_scope s ON s.page_id = a.scope_id
+                              WHERE s.workspace_id = $1 AND s.folder_oid = ANY($2)),
+             'scoped', (SELECT coalesce(json_agg(json_build_object('oid', oid, 'scope_id', scope_id)), '[]') FROM collab
+                        WHERE workspace_id = $1 AND oid = ANY($2) AND scope_id IS NOT NULL)
          )::text",
     )
     .bind(workspace)
@@ -2892,13 +2903,19 @@ pub struct RestoredRecords {
     /// Published pages whose address is taken on this server.
     pub published_left_out: i64,
     pub reminders: i64,
+    /// Restricted pages, with their lists (groups, and the restorer's own entries).
+    pub restricted: i64,
+    /// Groups, by name: empty, as nobody is made a member.
+    pub groups: i64,
 }
 
 /// Restore `backup_records` (`records`, its JSON) for the docs in `kept`.
 /// No one is made a member and no account is made: people join again by
 /// invitation. Whoever restores it is matched by email, so their comments
 /// and reminders stay theirs; other people's comments lose their author.
-/// Published pages are the restorer's now.
+/// Published pages are the restorer's now. Restricted pages keep their
+/// lists' groups (made again, empty) and the restorer's own entries; their
+/// docs stay restricted.
 pub async fn restore_records(
     tx: &mut Transaction<'_, Postgres>,
     workspace: Uuid,
@@ -3013,6 +3030,59 @@ pub async fn restore_records(
          FROM json_populate_recordset(null::synced_home, $1::json->'synced_homes') h
          WHERE h.block_id = ANY($3)
          ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .execute(&mut **tx)
+    .await?;
+    out.groups = sqlx::query(
+        "INSERT INTO user_group (id, workspace_id, name, created_by, created_at)
+         SELECT g.id, $2, g.name, $3, g.created_at
+         FROM json_to_recordset($1::json->'groups') AS g(id uuid, name text, created_at timestamptz)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(restorer)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as i64;
+    out.restricted = sqlx::query(
+        "INSERT INTO page_scope (page_id, workspace_id, folder_oid, parent_folder, parent_id,
+                                 position, created_by, created_at)
+         SELECT s.page_id, $2, s.folder_oid, s.parent_folder, s.parent_id, s.position,
+                (SELECT new FROM restore_map WHERE old = s.created_by), s.created_at
+         FROM json_populate_recordset(null::page_scope, $1::json->'scopes') s
+         WHERE s.folder_oid = ANY($3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .bind(kept)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected() as i64;
+    // Groups' entries, and the restorer's; others are not members here.
+    sqlx::query(
+        "INSERT INTO scope_access (scope_id, user_id, group_id, level)
+         SELECT a.scope_id, m.new, g.id, a.level
+         FROM json_populate_recordset(null::scope_access, $1::json->'scope_access') a
+         JOIN page_scope s ON s.page_id = a.scope_id AND s.workspace_id = $2
+         LEFT JOIN restore_map m ON m.old = a.user_id
+         LEFT JOIN user_group g ON g.id = a.group_id AND g.workspace_id = $2
+         WHERE (a.user_id IS NOT NULL AND m.new IS NOT NULL) OR (a.group_id IS NOT NULL AND g.id IS NOT NULL)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records)
+    .bind(workspace)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE collab c SET scope_id = x.scope_id
+         FROM json_to_recordset($1::json->'scoped') AS x(oid uuid, scope_id uuid)
+         JOIN page_scope s ON s.page_id = x.scope_id AND s.workspace_id = $2
+         WHERE c.oid = x.oid AND c.workspace_id = $2 AND c.oid = ANY($3)",
     )
     .bind(records)
     .bind(workspace)

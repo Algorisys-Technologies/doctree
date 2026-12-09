@@ -829,7 +829,9 @@ Rows' bodies are made, but the API cannot read them back yet.
   (`doctree_db::backup_records`, `json_agg`): the people (id, email, name,
   bot), members and their roles, page grants, comment threads and comments,
   saved versions (their states in `versions/<id>`), published pages,
-  reminders, and synced blocks' homes, for the docs in the backup.
+  reminders, and synced blocks' homes, for the docs in the backup. Version 3
+  adds groups (with their members, which a restore leaves out), restricted
+  pages with their lists, and each doc's restricted page.
 
 API tokens, webhooks (their secrets), the AI key (sealed with the server's
 key), pending invitations, the inbox and the audit log stay behind.
@@ -859,7 +861,53 @@ email only to the person restoring, whose comments and reminders stay
 theirs; other people's comments keep their text and lose their author, and
 their reminders are left out. Published pages are the restorer's, at the
 same address unless it is taken on this server. Saved versions come back
-with their dates. Backups of version 1 restore as before.
+with their dates. Groups come back with their names and no members;
+restricted pages keep their groups' entries and the restorer's, so their
+docs stay restricted. Backups of versions 1 and 2 restore as before.
+
+## Groups and restricted pages
+
+Roles are owner, admin, member and guest. Admins (`workspaces::is_admin`)
+do what owners do, except changing roles, which only the owner does.
+Groups (`user_group`, `group_member`) are sets of members; owners and admins
+manage them (`api/groups.rs`).
+
+A restricted page (`page_scope`) limits a page and its subtree. Its subtree
+moves out of the folder doc it was in, into a folder doc of its own (a new
+id each time), so people who may not open it never get its pages' names.
+`page_scope` says where it shows: `parent_folder` (the folder doc it came
+from) and `parent_id` (the page it shows under), with `position` ordering
+it after that page's own children. Every doc of the subtree (pages,
+databases, rows and their bodies, synced blocks made there, the folder doc
+itself) carries `collab.scope_id`.
+
+`scope_access` is the list: people or groups, each at `view`, `comment` or
+`edit`. The SQL function `scope_level(scope, user)` gives a member's level:
+`edit` outside any scope and for owners and admins, else the highest of
+their own and their groups' entries, else none. Only a page's own list
+counts, not its parents' lists: a restricted page under another one can be
+opened by someone who cannot open the outer one, and shows at the top of
+their tree.
+
+- **Server** (`access.rs`, `api/permissions.rs`). Every read checks the
+  level: sync attaches, the API's tree and pages, databases, comments and
+  mentions, versions, publishing, search, backlinks and Ask. Writes need
+  `edit` (sync answers `read_only`), comments `comment`. Restricting and
+  unrestricting move the subtree between folder docs on the server
+  (`folder::copy_subtree`, `put_subtree`, `remove_subtree`), then tag the
+  docs (`doctree_db::set_scope`). Pages that the app moves into or out of a
+  restricted page's folder doc are tagged again when the folder update
+  arrives (`sync::place_pages`), only where the mover may edit them.
+- **Live changes.** Changing groups or lists publishes an empty frame on the
+  workspace id. Each member's connection reads their levels again, closes
+  docs they lost (`AccessChanged{can_read:false}`), says when edit rights
+  change, and sends `tree_changed`. The app then fetches
+  `GET /api/v1/workspaces/{id}/scopes` and opens the folder docs listed.
+- **App.** `Pages` (`packages/doctree-model/src/pages.ts`) mounts each
+  restricted page's folder doc under its page. Moving a restricted page
+  itself is a `PATCH` of the page (its mount); the server keeps the order.
+  `canEdit` and `canComment` follow the level. A page view opens a doc only
+  once the page is in the tree and not refused.
 
 ## Audit log
 

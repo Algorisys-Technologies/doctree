@@ -92,6 +92,12 @@ web, the desktop and mobile.
   admins, who manage the workspace with them: invitations, the audit log,
   backups, webhooks, bots and AI settings
   (`PATCH /api/v1/workspaces/{id}/members/{user}`).
+- Groups of members, such as teams. Owners and admins make them.
+- Restricted pages: limit a page and everything under it (a whole space, or
+  any page) to people and groups, who can view, comment or edit. Others do
+  not see it at all. Owners and admins can always open it. Use
+  "Permissions…" in the page menu
+  (`PUT /api/v1/workspaces/{id}/pages/{page}/permissions`).
 - Share one page with a guest, without giving them the whole workspace.
 - Private pages that only their owner can open.
 - Publish a page to the web with a public link.
@@ -241,6 +247,16 @@ database on start: back the database up first.
 
 Notes for each upgrade:
 
+- **December 2026 (admins, groups, restricted pages):**
+  - Three database migrations, applied on start: the admin role, groups,
+    and restricted pages with their lists.
+  - Owners can make members admins. Admins can do what only owners could
+    before (invitations, the audit log, backups, webhooks, bots, AI
+    settings), except changing roles.
+  - Backups now carry groups and restricted pages. A restore brings groups
+    back empty: put people back in them once they have joined again.
+    Older backups still restore.
+
 - **December 2026 (API, backups, Notion import):**
   - Two database migrations, applied on start: synced blocks' home pages, and
     each account's appearance (light or dark).
@@ -262,7 +278,7 @@ Notes for each upgrade:
 ### Backups
 
 Back up the database and the files (the `data/files` folder or the S3 bucket)
-as you would for any server. A workspace's owner can also download a backup of
+as you would for any server. A workspace's owner or an admin can also download a backup of
 the workspace alone, and restore it on another server. Restoring takes uploads
 of up to 8 GB; raise the reverse proxy's limit for
 `/api/v1/workspaces/restore` to match.

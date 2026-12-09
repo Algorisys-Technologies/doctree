@@ -4031,6 +4031,28 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
             .unwrap();
     }
 
+    // A group with the member, and the page restricted to it.
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let (status, group) = server
+        .call(
+            "POST",
+            &format!("{v1}/groups"),
+            Some(token),
+            json!({"name": "Editors", "members": [member_email]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let group_id = Uuid::parse_str(group["id"].as_str().unwrap()).unwrap();
+    let (status, got) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{page}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": [{"group_id": group_id, "level": "edit"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+
     // Only the owner makes backups; theirs has everything but the member's private page.
     let backup = format!("/api/v1/workspaces/{workspace}/backup");
     assert_eq!(
@@ -4138,8 +4160,39 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
     // the version, the published page and the owner's reminder. Nobody else is a member.
     assert_eq!(
         restored["records"],
-        json!({"comments": 2, "versions": 1, "published": 1, "published_left_out": 0, "reminders": 1})
+        json!({"comments": 2, "versions": 1, "published": 1, "published_left_out": 0, "reminders": 1,
+               "restricted": 1, "groups": 1})
     );
+    // The page is restricted still: to its group (back, but empty) and the owner.
+    let head = doctree_db::collab_head(&server.db, page)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.scope_id, Some(page));
+    let entries: Vec<(Option<Uuid>, Option<Uuid>, String)> = doctree_db::sqlx::query_as(
+        "SELECT user_id, group_id, level::text FROM scope_access WHERE scope_id = $1
+         ORDER BY group_id NULLS LAST",
+    )
+    .bind(page)
+    .fetch_all(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            (None, Some(group_id), "edit".into()),
+            (Some(owner_id), None, "edit".into()),
+        ]
+    );
+    let in_groups: i64 = doctree_db::sqlx::query_scalar(
+        "SELECT count(*) FROM group_member gm JOIN user_group g ON g.id = gm.group_id
+         WHERE g.workspace_id = $1",
+    )
+    .bind(ws_id)
+    .fetch_one(&server.db)
+    .await
+    .unwrap();
+    assert_eq!(in_groups, 0);
     assert_eq!(
         restored["former_members"],
         json!([{"email": member_email, "name": member["user"]["name"], "role": "member"}])

@@ -216,8 +216,9 @@ two only produces duplicate updates, which Yjs ignores.
 |---|---|---|
 | Workspace's folder doc | yes | never (they get `/shared` instead) |
 | A member's private folder, private docs | owner only | never |
+| A restricted page's folder doc and docs (`scope_level`) | owners and admins; members on its list (own or group entry) | as granted |
 | A page or database doc | yes | if in `guest_access` (grants, pages under them, and a shared database's rows and their bodies) |
-| Write | yes | if the grant has `can_write` |
+| Write | yes (restricted: `edit`) | if the grant has `can_write` |
 | Comments on a page (`comments::may_open_page`) | if `may_open` | if in `guest_access` (view is enough) |
 | Search, versions, publishing, members, invitations | yes | no |
 | Inbox | their own entries, for pages they can still open | same |
