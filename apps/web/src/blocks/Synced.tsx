@@ -65,9 +65,11 @@ function SyncedBlock(props: { ws: Workspace; attrs: EmbedAttrs; ctx: EmbedContex
         <span class="dt-synced-label">
           <Icon name="repeat" size={14} /> Synced block
         </span>
-        <Button size="sm" variant="ghost" onClick={() => copyBlock(id)} title="Copy it to paste into another page">
-          Copy and sync
-        </Button>
+        <Show when={!props.ws.closed(id)}>
+          <Button size="sm" variant="ghost" onClick={() => copyBlock(id)} title="Copy it to paste into another page">
+            Copy and sync
+          </Button>
+        </Show>
         <Show when={props.ctx.editable && !props.ws.closed(id)}>
           <Button size="sm" variant="ghost" onClick={unsync} title="Turn this copy into ordinary blocks">
             Unsync
