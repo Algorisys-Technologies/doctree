@@ -2,6 +2,7 @@
 //! out as the app shows it (formulas and rollups included).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -193,7 +194,7 @@ fn database_view(id: Uuid, name: &str, db: &DatabaseSchema) -> Database {
 /// A database the caller may read: its page name and schema.
 pub(super) struct Opened {
     pub(super) name: String,
-    pub(super) schema: DatabaseSchema,
+    pub(super) schema: Arc<DatabaseSchema>,
     pub(super) owner: Option<Uuid>,
 }
 
@@ -204,13 +205,77 @@ pub(super) async fn open(store: &Store<'_>, id: Uuid) -> ApiResult<Opened> {
         return Err(no_database());
     }
     let name = meta.name.clone();
+    let db = store.state.db()?;
+    let version = doctree_db::collab_version(db, id)
+        .await?
+        .filter(|v| {
+            v.workspace_id == store.workspace
+                && v.kind == "database"
+                && crate::private::may_open(v.owner_id, store.user)
+        })
+        .ok_or_else(no_database)?;
+    let key = (version.compacted_seq, version.pending, version.last_seq);
+    if let Some(schema) = schemas().get(id, key) {
+        return Ok(Opened {
+            name,
+            schema,
+            owner: version.owner_id,
+        });
+    }
+    // Read after the version: what is read is at least as new as the version it is kept under.
     let loaded = store.read(id).await?.ok_or_else(no_database)?;
-    let schema = database::read_database(&loaded.doc.transact());
+    let schema = Arc::new(database::read_database(&loaded.doc.transact()));
+    if schema.rows.len() >= SCHEMA_CACHE_ROWS {
+        schemas().put(id, key, schema.clone());
+    }
     Ok(Opened {
         name,
         schema,
         owner: loaded.owner,
     })
+}
+
+/// Databases with at least this many rows keep their read schema: reading a
+/// big database doc takes a while, and every request starts with it.
+const SCHEMA_CACHE_ROWS: usize = 500;
+/// Most schemas kept at once.
+const MAX_SCHEMAS: usize = 32;
+
+type Version = (i64, i64, i64);
+/// A kept schema: its version, when last used, and it.
+type KeptSchema = (Version, std::time::Instant, Arc<DatabaseSchema>);
+
+#[derive(Default)]
+struct Schemas {
+    kept: std::sync::Mutex<HashMap<Uuid, KeptSchema>>,
+}
+
+impl Schemas {
+    fn get(&self, id: Uuid, version: Version) -> Option<Arc<DatabaseSchema>> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = kept.get_mut(&id).filter(|(v, ..)| *v == version)?;
+        entry.1 = std::time::Instant::now();
+        Some(entry.2.clone())
+    }
+
+    fn put(&self, id: Uuid, version: Version, schema: Arc<DatabaseSchema>) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if !kept.contains_key(&id) && kept.len() >= MAX_SCHEMAS {
+            let oldest = kept
+                .iter()
+                .min_by_key(|(_, (_, at, _))| *at)
+                .map(|(k, _)| *k);
+            if let Some(oldest) = oldest {
+                kept.remove(&oldest);
+            }
+        }
+        kept.insert(id, (version, std::time::Instant::now(), schema));
+    }
+}
+
+fn schemas() -> &'static Schemas {
+    static KEPT: std::sync::OnceLock<Schemas> = std::sync::OnceLock::new();
+    KEPT.get_or_init(Schemas::default)
 }
 
 fn no_database() -> ApiError {
@@ -513,30 +578,161 @@ pub async fn rows(
             .ok_or_else(|| ApiError::not_found("no_view", "This database has no such view."))?,
         None => schema.views.first().ok_or_else(no_database)?,
     };
-    let all: Vec<String> = view.row_order.clone();
-    let rows = read_rows(&store, &all).await?;
-    let ctx = context(&store, id, schema, &rows).await?;
-    let ordered = database::view_rows(schema, view, &rows, &ctx);
-    let start: usize = match &q.cursor {
-        Some(c) => c
-            .parse()
-            .map_err(|_| ApiError::bad_request("bad_cursor", "Pass the cursor you were given."))?,
-        None => 0,
-    };
     let limit = q.limit.unwrap_or(DEFAULT_ROWS_READ).clamp(1, MAX_ROWS_READ);
-    let end = (start + limit).min(ordered.len());
     let by_name = q.keys.as_deref() == Some("name");
-    let page = ordered
+    let view_id = view.id.clone();
+    let key = SnapshotKey {
+        workspace,
+        user: caller.user,
+        database: id,
+        view: view_id,
+    };
+    let cursor = q.cursor.as_deref().map(Cursor::parse).transpose()?;
+    // A later page of a filtered or sorted view reads only its own rows: the
+    // order was worked out once, on the first page, and kept for a while.
+    let kept = cursor
+        .as_ref()
+        .and_then(|c| c.snapshot)
+        .and_then(|token| snapshots().get(token, &key));
+    let start = cursor.as_ref().map_or(0, |c| c.offset);
+    let (ordered, token) = match kept {
+        Some(ids) => (ids, cursor.and_then(|c| c.snapshot)),
+        None if view.filters.is_empty() && view.sorts.is_empty() => {
+            // The view's own order: nothing to read to know it.
+            (Arc::new(view.row_order.clone()), None)
+        }
+        None => {
+            let rows = read_rows(&store, &view.row_order).await?;
+            let ctx = context(&store, id, schema, &rows).await?;
+            let ordered = database::view_rows(schema, view, &rows, &ctx);
+            if ordered.len() <= limit {
+                // One page: no need to keep the order.
+                let page = ordered
+                    .iter()
+                    .map(|r| row_view(schema, r, rows.get(r), &ctx, by_name))
+                    .collect();
+                return Ok(Json(RowPage {
+                    rows: page,
+                    total: ordered.len(),
+                    next_cursor: None,
+                }));
+            }
+            let ordered = Arc::new(ordered);
+            let token = snapshots().put(key, ordered.clone());
+            (ordered, Some(token))
+        }
+    };
+    let end = (start + limit).min(ordered.len());
+    // Rows deleted since the order was kept are left out of their page.
+    let ids: Vec<String> = ordered
         .get(start.min(end)..end)
         .unwrap_or_default()
+        .iter()
+        .filter(|r| schema.rows.contains_key(*r))
+        .cloned()
+        .collect();
+    let rows = read_rows(&store, &ids).await?;
+    let ctx = context(&store, id, schema, &rows).await?;
+    let page = ids
         .iter()
         .map(|r| row_view(schema, r, rows.get(r), &ctx, by_name))
         .collect();
     Ok(Json(RowPage {
         rows: page,
         total: ordered.len(),
-        next_cursor: (end < ordered.len()).then(|| end.to_string()),
+        next_cursor: (end < ordered.len()).then(|| Cursor::format(token, end)),
     }))
+}
+
+// ---- paging -----------------------------------------------------------------
+
+/// How long a filtered or sorted view's order is kept for its later pages.
+const SNAPSHOT_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Most orders kept at once; the oldest goes first.
+const MAX_SNAPSHOTS: usize = 256;
+
+/// Whose order it is: a cursor works only for the caller, database and view it was made for.
+#[derive(Clone, PartialEq, Eq)]
+struct SnapshotKey {
+    workspace: Uuid,
+    user: Uuid,
+    database: Uuid,
+    view: String,
+}
+
+type Order = Arc<Vec<String>>;
+
+#[derive(Default)]
+struct Snapshots {
+    kept: std::sync::Mutex<HashMap<u64, (std::time::Instant, SnapshotKey, Order)>>,
+}
+
+impl Snapshots {
+    fn get(&self, token: u64, key: &SnapshotKey) -> Option<Order> {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.get(&token)
+            .filter(|(at, k, _)| k == key && at.elapsed() < SNAPSHOT_TTL)
+            .map(|(_, _, ids)| ids.clone())
+    }
+
+    fn put(&self, key: SnapshotKey, ids: Order) -> u64 {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, (at, _, _)| at.elapsed() < SNAPSHOT_TTL);
+        while kept.len() >= MAX_SNAPSHOTS {
+            let Some(oldest) = kept
+                .iter()
+                .min_by_key(|(_, (at, _, _))| *at)
+                .map(|(t, _)| *t)
+            else {
+                break;
+            };
+            kept.remove(&oldest);
+        }
+        let token = loop {
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).expect("random bytes");
+            let t = u64::from_le_bytes(b);
+            if !kept.contains_key(&t) {
+                break t;
+            }
+        };
+        kept.insert(token, (std::time::Instant::now(), key, ids));
+        token
+    }
+}
+
+fn snapshots() -> &'static Snapshots {
+    static KEPT: std::sync::OnceLock<Snapshots> = std::sync::OnceLock::new();
+    KEPT.get_or_init(Snapshots::default)
+}
+
+/// `next_cursor`: where the next page starts, and the kept order it is in
+/// (`<token>.<offset>`), or just the offset in the view's own order. If the
+/// kept order has gone, the order is worked out again.
+struct Cursor {
+    snapshot: Option<u64>,
+    offset: usize,
+}
+
+impl Cursor {
+    fn parse(s: &str) -> ApiResult<Cursor> {
+        let bad = || ApiError::bad_request("bad_cursor", "Pass the cursor you were given.");
+        let (snapshot, offset) = match s.split_once('.') {
+            Some((t, o)) => (Some(u64::from_str_radix(t, 16).map_err(|_| bad())?), o),
+            None => (None, s),
+        };
+        Ok(Cursor {
+            snapshot,
+            offset: offset.parse().map_err(|_| bad())?,
+        })
+    }
+
+    fn format(snapshot: Option<u64>, offset: usize) -> String {
+        match snapshot {
+            Some(t) => format!("{t:x}.{offset}"),
+            None => offset.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -1165,6 +1361,30 @@ pub struct ViewChange {
     #[serde(default, deserialize_with = "setting")]
     #[schema(value_type = Option<String>)]
     pub cover_field: Option<Option<String>>,
+    /// Replace the sorts, first sort first (`[]` for the manual order).
+    pub sorts: Option<Vec<SortInput>>,
+    /// Replace the filters; a row must pass them all (`[]` for none).
+    pub filters: Option<Vec<FilterInput>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SortInput {
+    /// A field's id or name.
+    pub field: String,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct FilterInput {
+    /// A field's id or name.
+    pub field: String,
+    /// Which ops a field takes depends on its type: is, isNot, contains,
+    /// notContains, gt, lt, checked, unchecked, isEmpty, isNotEmpty.
+    pub op: String,
+    /// What `op` compares with (a select option's name or id for selects).
+    #[schema(value_type = Option<Object>)]
+    pub value: Option<Value>,
 }
 
 #[utoipa::path(
@@ -1176,7 +1396,8 @@ pub struct ViewChange {
     responses((status = 200, body = View), (status = 400, body = ErrorBody), (status = 404, body = ErrorBody)),
     security(("token" = []))
 )]
-/// Rename a view or change what it groups, dates or pictures by (by field id or name).
+/// Rename a view, change what it groups, dates or pictures by, or set its
+/// sorts and filters (fields by id or name).
 pub async fn update_view(
     State(state): State<AppState>,
     caller: Caller,
@@ -1231,6 +1452,25 @@ pub async fn update_view(
         date_field: pick(&body.date_field, "date", "date_field")?,
         end_field: pick(&body.end_field, "date", "end_field")?,
         cover_field: pick(&body.cover_field, "media", "cover_field")?,
+        sorts: body
+            .sorts
+            .as_ref()
+            .map(|list| {
+                list.iter()
+                    .map(|s| {
+                        Ok(database::Sort {
+                            field_id: field_of(&db.schema, &s.field)?.id.clone(),
+                            desc: s.desc,
+                        })
+                    })
+                    .collect::<ApiResult<Vec<_>>>()
+            })
+            .transpose()?,
+        filters: body
+            .filters
+            .as_ref()
+            .map(|list| list.iter().map(|f| filter_of(&db.schema, f)).collect())
+            .transpose()?,
     };
     store
         .edit(id, |doc| {
@@ -1245,6 +1485,50 @@ pub async fn update_view(
         .find(|v| v.id == view)
         .ok_or_else(no_view)?;
     Ok(Json(found))
+}
+
+fn field_of<'a>(schema: &'a DatabaseSchema, key: &str) -> ApiResult<&'a FieldInfo> {
+    schema.find_field(key).ok_or_else(|| {
+        ApiError::bad_request("bad_view", format!("This database has no field \"{key}\"."))
+    })
+}
+
+/// A filter as the app stores it: a select's option by id, a value only where the op takes one.
+fn filter_of(schema: &DatabaseSchema, f: &FilterInput) -> ApiResult<database::Filter> {
+    let field = field_of(schema, &f.field)?;
+    let ops = database::filter_ops(&field.kind);
+    if !ops.contains(&f.op.as_str()) {
+        return Err(ApiError::bad_request(
+            "bad_view",
+            format!("\"{}\" takes these ops: {}.", field.name, ops.join(", ")),
+        ));
+    }
+    let takes_value = !matches!(
+        f.op.as_str(),
+        "isEmpty" | "isNotEmpty" | "checked" | "unchecked"
+    );
+    let value = match (&f.value, takes_value) {
+        (_, false) | (None | Some(Value::Null), true) => None,
+        (Some(Value::String(v)), true) if field.kind == "select" => {
+            let option = field
+                .options
+                .iter()
+                .find(|o| &o.id == v || &o.name == v)
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "bad_view",
+                        format!("\"{}\" has no option \"{v}\".", field.name),
+                    )
+                })?;
+            Some(Value::String(option.id.clone()))
+        }
+        (Some(v), true) => Some(v.clone()),
+    };
+    Ok(database::Filter {
+        field_id: field.id.clone(),
+        op: f.op.clone(),
+        value,
+    })
 }
 
 #[utoipa::path(

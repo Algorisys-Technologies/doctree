@@ -641,8 +641,21 @@ the handlers (utoipa) and served at `/api/v1/openapi.json`.
   and computes cells as the app does: `formula.rs` ports the formula language
   (same functions, same errors, JS number formatting), and rollups read the
   linked rows of other databases. `GET …/rows` applies a view's filters and
-  sorts and pages with a cursor. Inputs take option names, members' emails and
-  `YYYY-MM-DD` dates. New rows of a private database are private too.
+  sorts and pages with a cursor. `PATCH …/views/{view}` sets them. Inputs
+  take option names, members' emails and `YYYY-MM-DD` dates. New rows of a
+  private database are private too.
+- **Paging rows fast.** Each row is its own doc, so a filtered or sorted
+  view must read every row to know its order. The first page works the order
+  out once and keeps it in memory (10 minutes, 256 orders at most); its
+  cursor (`<token>.<offset>`) names that order, so later pages read only their
+  own rows. A cursor is good only for its caller, database and view. Rows
+  deleted since are left out; rows added since show on a new first page. A
+  view with no filters or sorts needs no reading: its order is in the
+  database doc. A database doc with 500 rows or more is kept read too, under
+  its version (compacted seq, pending updates, last seq), as decoding a big
+  one is most of a request's time. Many row docs are decoded across up to
+  8 threads. Paging all 10,000 rows of a database takes about 2–3 s (it was
+  about 75 s). Both caches are per process.
 - **The tree.** `folder.rs` reads and edits the folder doc: create, rename,
   move within a space, trash and restore.
 

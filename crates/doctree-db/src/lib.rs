@@ -596,6 +596,32 @@ pub async fn collab_head(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<Collab
     .await
 }
 
+/// A doc's head without its state, and a version that changes whenever its
+/// content may have: (compacted seq, pending updates, last pending seq).
+/// `seq`s can commit out of order, so the count is part of it.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CollabVersion {
+    pub workspace_id: Uuid,
+    pub kind: String,
+    pub owner_id: Option<Uuid>,
+    pub compacted_seq: i64,
+    pub pending: i64,
+    pub last_seq: i64,
+}
+
+pub async fn collab_version(pool: &PgPool, oid: Uuid) -> sqlx::Result<Option<CollabVersion>> {
+    sqlx::query_as(
+        "SELECT c.workspace_id, c.kind::text AS kind, c.owner_id, c.compacted_seq,
+                count(u.seq) AS pending, COALESCE(max(u.seq), 0) AS last_seq
+         FROM collab c LEFT JOIN collab_update u ON u.oid = c.oid
+         WHERE c.oid = $1 AND c.deleted_at IS NULL
+         GROUP BY c.oid",
+    )
+    .bind(oid)
+    .fetch_optional(pool)
+    .await
+}
+
 /// The workspace and kind of each of these docs that exists (deleted ones too).
 pub async fn collab_kinds(
     pool: &PgPool,

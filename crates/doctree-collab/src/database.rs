@@ -1348,6 +1348,10 @@ pub struct ViewChange {
     pub date_field: Option<Option<String>>,
     pub end_field: Option<Option<String>>,
     pub cover_field: Option<Option<String>>,
+    /// Replace the sorts, first sort first.
+    pub sorts: Option<Vec<Sort>>,
+    /// Replace the filters (a row must pass them all).
+    pub filters: Option<Vec<Filter>>,
 }
 
 /// Change a view's name and settings. False: there is no such view.
@@ -1374,6 +1378,26 @@ pub fn update_view(doc: &Doc, id: &str, change: &ViewChange) -> bool {
                 v.remove(&mut txn, key);
             }
             None => {}
+        }
+    }
+    let lists = [
+        ("sorts", change.sorts.as_ref().map(serde_json::to_value)),
+        ("filters", change.filters.as_ref().map(serde_json::to_value)),
+    ];
+    for (key, list) in lists {
+        let Some(Ok(Value::Array(items))) = list else {
+            continue;
+        };
+        let items: Vec<Any> = items.iter().map(json_any).collect();
+        match array_in(&txn, &v, key) {
+            Some(a) => {
+                let n = a.len(&txn);
+                a.remove_range(&mut txn, 0, n);
+                a.insert_range(&mut txn, 0, items);
+            }
+            None => {
+                v.insert(&mut txn, key, ArrayPrelim::from_iter(items));
+            }
         }
     }
     true

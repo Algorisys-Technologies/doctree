@@ -672,6 +672,161 @@ async fn databases_give_rows_with_cells_worked_out() {
     assert_eq!(changed["cells"][field("Total")], 37.5);
     assert!(changed["cells"].get(field("Due")).is_none());
 
+    // A sorted view pages through the order its first page saw, even as rows are added.
+    let view = schema["views"][0]["id"].as_str().unwrap().to_owned();
+    let sorted = server
+        .ok(
+            "PATCH",
+            &format!("{base}/views/{view}"),
+            &token,
+            json!({"sorts": [{"field": "Total", "desc": true}]}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(sorted["sorts"][0]["field_id"], field("Total"));
+    let page = |cursor: Option<String>| {
+        let url = match cursor {
+            Some(c) => format!("{base}/rows?limit=1&keys=name&cursor={c}"),
+            None => format!("{base}/rows?limit=1&keys=name"),
+        };
+        let (server, token) = (&server, &token);
+        async move {
+            server
+                .ok("GET", &url, token, Value::Null, StatusCode::OK)
+                .await
+        }
+    };
+    let first = page(None).await;
+    assert_eq!(first["rows"][0]["title"], "Chair");
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    assert!(cursor.contains('.'), "a kept order: {cursor}");
+    server
+        .ok(
+            "POST",
+            &format!("{base}/rows"),
+            &token,
+            json!({"cells": {"Item": "Sofa", "Price": 900, "Qty": 1}}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let second = page(Some(cursor)).await;
+    assert_eq!(second["rows"][0]["title"], "Desk");
+    assert_eq!(second["total"], 3);
+    let third = page(second["next_cursor"].as_str().map(str::to_owned)).await;
+    assert_eq!(third["rows"][0]["title"], "Lamp");
+    assert!(third["next_cursor"].is_null());
+    // A fresh first page sees the new row.
+    let fresh = page(None).await;
+    assert_eq!(
+        (fresh["rows"][0]["title"].as_str(), fresh["total"].as_u64()),
+        (Some("Sofa"), Some(4))
+    );
+    // A cursor that is not one, or one made up, is refused or starts again.
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{base}/rows?cursor=zz.1"),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let gone = page(Some("abc.1".into())).await;
+    assert_eq!(gone["rows"][0]["title"], "Chair");
+
+    // A big database's schema is kept read, and a new row still shows at once.
+    let big = server
+        .ok(
+            "POST",
+            &pages,
+            &token,
+            json!({"parent_id": general, "name": "Big", "kind": "database"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let big = format!(
+        "/api/v1/workspaces/{ws}/databases/{}",
+        big["id"].as_str().unwrap()
+    );
+    let many: Vec<Value> = (0..500)
+        .map(|i| json!({"cells": {"Name": format!("r{i}")}}))
+        .collect();
+    server
+        .ok(
+            "POST",
+            &format!("{big}/rows"),
+            &token,
+            json!({"rows": many}),
+            StatusCode::CREATED,
+        )
+        .await;
+    let count = |db: &str| {
+        let url = db.to_owned();
+        let (server, token) = (&server, &token);
+        async move {
+            server
+                .ok("GET", &url, token, Value::Null, StatusCode::OK)
+                .await["row_count"]
+                .clone()
+        }
+    };
+    assert_eq!(count(&big).await, 500);
+    assert_eq!(count(&big).await, 500);
+    server
+        .ok(
+            "POST",
+            &format!("{big}/rows"),
+            &token,
+            json!({"cells": {"Name": "one more"}}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(count(&big).await, 501);
+
+    // Filters: options by name; ops a field doesn't take are refused.
+    let (status, body) = server
+        .call(
+            "PATCH",
+            &format!("{base}/views/{view}"),
+            &token,
+            json!({"filters": [{"field": "Status", "op": "gt", "value": "Open"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    server
+        .ok(
+            "PATCH",
+            &format!("{base}/views/{view}"),
+            &token,
+            json!({"filters": [{"field": "Status", "op": "is", "value": "Open"}]}),
+            StatusCode::OK,
+        )
+        .await;
+    let open = page(None).await;
+    assert_eq!(
+        (open["rows"][0]["title"].as_str(), open["total"].as_u64()),
+        (Some("Chair"), Some(1))
+    );
+    let sofa = fresh["rows"][0]["id"].as_str().unwrap().to_owned();
+    server
+        .ok(
+            "PATCH",
+            &format!("{base}/views/{view}"),
+            &token,
+            json!({"sorts": [], "filters": []}),
+            StatusCode::OK,
+        )
+        .await;
+    server
+        .ok(
+            "DELETE",
+            &format!("{base}/rows/{sofa}"),
+            &token,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+
     // A second database links to the first and sums it up.
     let projects = server
         .ok(

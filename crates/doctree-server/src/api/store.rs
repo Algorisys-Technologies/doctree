@@ -98,16 +98,9 @@ impl Store<'_> {
                 doctree_db::docs_for_reading(self.state.db()?, self.workspace, self.user, chunk)
                     .await?;
             let read = read.clone();
-            let part = tokio::task::spawn_blocking(move || {
-                docs.into_iter()
-                    .filter_map(|(oid, state, updates)| {
-                        let doc = doctree_collab::open_doc(&state, &updates).ok()?;
-                        Some((oid, read(&doc)))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .map_err(ApiError::internal)?;
+            let part = tokio::task::spawn_blocking(move || open_all(docs, &*read))
+                .await
+                .map_err(ApiError::internal)?;
             out.extend(part);
         }
         Ok(out)
@@ -189,6 +182,43 @@ impl Store<'_> {
         }
         Ok(())
     }
+}
+
+/// Open docs and read each, spread over the machine's cores when there are many.
+fn open_all<T: Send>(
+    docs: Vec<(Uuid, Vec<u8>, Vec<Vec<u8>>)>,
+    read: &(impl Fn(&Doc) -> T + Sync),
+) -> Vec<(Uuid, T)> {
+    let one = |(oid, state, updates): (Uuid, Vec<u8>, Vec<Vec<u8>>)| {
+        let doc = doctree_collab::open_doc(&state, &updates).ok()?;
+        Some((oid, read(&doc)))
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    if threads <= 1 || docs.len() < 200 {
+        return docs.into_iter().filter_map(one).collect();
+    }
+    let per = docs.len().div_ceil(threads);
+    let mut parts: Vec<Vec<_>> = Vec::new();
+    let mut docs = docs.into_iter();
+    loop {
+        let part: Vec<_> = docs.by_ref().take(per).collect();
+        if part.is_empty() {
+            break;
+        }
+        parts.push(part);
+    }
+    std::thread::scope(|s| {
+        let running: Vec<_> = parts
+            .into_iter()
+            .map(|part| s.spawn(move || part.into_iter().filter_map(one).collect::<Vec<_>>()))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 /// A new doc's first update, made by `fill`.
