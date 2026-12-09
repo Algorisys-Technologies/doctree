@@ -120,6 +120,11 @@ web, the desktop and mobile.
 - Sign in with email and password, or with a magic link sent by email.
 - Change your name and password in your profile.
 - Images and files go to a folder on the server, or to S3-compatible storage.
+- Backups: a workspace's owner downloads one ZIP with its pages, databases
+  and files (workspace menu, or `GET /api/v1/workspaces/{id}/backup`).
+  "Restore from a backup…" makes the workspace again on a server that does
+  not have it, for example after moving servers. Other members' private
+  pages are not in the owner's backup.
 
 ### API
 
@@ -225,6 +230,14 @@ Notes for each upgrade:
     (`DOCTREE_FILE_GRACE_DAYS`).
   - Optional: set `DOCTREE_FILE_STORE` (`local` or `s3`). A server with only
     `DOCTREE_S3_BUCKET` set keeps using S3 as before.
+
+### Backups
+
+Back up the database and the files (the `data/files` folder or the S3 bucket)
+as you would for any server. A workspace's owner can also download a backup of
+the workspace alone, and restore it on another server. Restoring takes uploads
+of up to 8 GB; raise the reverse proxy's limit for
+`/api/v1/workspaces/restore` to match.
 
 ## Licence
 

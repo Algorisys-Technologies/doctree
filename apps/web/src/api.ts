@@ -42,6 +42,16 @@ export interface ApiToken {
   last_used_at: string | null;
 }
 
+/** A workspace made again from a backup. */
+export interface Restored {
+  workspace_id: string;
+  name: string;
+  docs: number;
+  files: number;
+  /** Private pages of whoever made the backup, left out (someone else restored it). */
+  private_left_out: number;
+}
+
 /** What a bookmark shows of a web page. */
 export interface LinkPreview {
   url: string;
@@ -396,6 +406,28 @@ export class Session {
     const res = await fetch(`${this.server}/api/workspaces/${workspaceId}/files/${id}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) throw new ApiError(res.status, "http_error", `The server answered ${res.status}.`);
     return res.blob();
+  }
+
+  /** A backup of a workspace (owners only): a ZIP, and the name the server gives it. */
+  async backup(workspaceId: string): Promise<{ blob: Blob; name: string }> {
+    const token = await this.accessToken();
+    if (!token) throw new ApiError(401, "unauthorized", "Sign in again.");
+    const res = await fetch(`${this.server}/api/v1/workspaces/${workspaceId}/backup`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new ApiError(res.status, body.error ?? "http_error", body.message ?? `The server answered ${res.status}.`);
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "doctree-backup.zip";
+    return { blob: await res.blob(), name };
+  }
+
+  /** Make a workspace again from a backup (on a server that does not have it); we become its owner. */
+  async restoreBackup(file: Blob): Promise<Restored> {
+    return this.authed<Restored>("/api/v1/workspaces/restore", {
+      method: "POST",
+      headers: { "content-type": "application/zip" },
+      body: file,
+    });
   }
 
   /** Reload the user and their workspaces. Offline, the saved copy stays. */

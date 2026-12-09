@@ -38,6 +38,9 @@ yrs.workspace = true
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 pulldown-cmark-escape = "0.11"
 base64 = "0.22"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+tempfile = "3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

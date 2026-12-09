@@ -3916,3 +3916,198 @@ async fn synced_blocks_go_with_the_pages_that_show_them() {
         ("block", "document")
     );
 }
+
+#[tokio::test]
+async fn backups_restore_a_workspace_on_a_server_without_it() {
+    use std::io::Read as _;
+    use yrs::{Map as _, MapPrelim, WriteTxn as _};
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let owner_id = Uuid::parse_str(owner["user"]["id"].as_str().unwrap()).unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let ws_id = Uuid::parse_str(workspace).unwrap();
+    let (page, secret, theirs) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+    // A page, a picture, the owner's private page, and a member's private page.
+    let mut a = server.socket(workspace, token).await;
+    ready(&mut a).await;
+    let folder = yrs::Doc::new();
+    apply(
+        &folder,
+        &attach(&mut a, ws_id, CollabKind::Folder, &folder).await,
+    );
+    push(&mut a, ws_id, CollabKind::Folder, &folder, |txn| {
+        txn.get_or_insert_map("pages").insert(
+            txn,
+            page.to_string(),
+            MapPrelim::from([
+                ("name".to_owned(), yrs::Any::from("Handbook")),
+                ("kind".to_owned(), yrs::Any::from("document")),
+            ]),
+        );
+    })
+    .await;
+    let doc = yrs::Doc::new();
+    attach(&mut a, page, CollabKind::Document, &doc).await;
+    write_paragraph(&mut a, page, &doc, "Hello from the backup.").await;
+    let png = b"\x89PNG\r\n\x1a\n-pretend-pixels".to_vec();
+    let (_, _, up) = server
+        .raw(
+            "POST",
+            &format!("/api/workspaces/{workspace}/files"),
+            token,
+            png.clone(),
+        )
+        .await;
+    let file_id = serde_json::from_slice::<Value>(&up).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let privacy = format!("/api/workspaces/{workspace}/docs/privacy");
+    server
+        .call(
+            "POST",
+            &privacy,
+            Some(token),
+            json!({"docs": [{"oid": secret, "kind": "document"}], "private": true}),
+        )
+        .await;
+    let member = join(&server, workspace, token, None).await;
+    let member_token = member["access_token"].as_str().unwrap();
+    server
+        .call(
+            "POST",
+            &privacy,
+            Some(member_token),
+            json!({"docs": [{"oid": theirs, "kind": "document"}], "private": true}),
+        )
+        .await;
+
+    // Only the owner makes backups; theirs has everything but the member's private page.
+    let backup = format!("/api/v1/workspaces/{workspace}/backup");
+    assert_eq!(
+        server.raw("GET", &backup, member_token, vec![]).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, ct, zip_bytes) = server.raw("GET", &backup, token, vec![]).await;
+    assert_eq!((status, ct.as_str()), (StatusCode::OK, "application/zip"));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes.clone())).unwrap();
+    let mut manifest = String::new();
+    archive
+        .by_name("manifest.json")
+        .unwrap()
+        .read_to_string(&mut manifest)
+        .unwrap();
+    let manifest: Value = serde_json::from_str(&manifest).unwrap();
+    let oids: Vec<&str> = manifest["docs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["oid"].as_str().unwrap())
+        .collect();
+    assert!(
+        oids.contains(&workspace)
+            && oids.contains(&page.to_string().as_str())
+            && oids.contains(&secret.to_string().as_str())
+    );
+    assert!(
+        !oids.contains(&theirs.to_string().as_str()),
+        "another member's private page"
+    );
+    assert_eq!(manifest["files"][0]["id"], file_id.as_str());
+
+    // Not where it still is.
+    let restore = "/api/v1/workspaces/restore";
+    let (status, _, body) = server.raw("POST", restore, token, zip_bytes.clone()).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        server
+            .raw("POST", restore, token, b"not a zip".to_vec())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The database is lost; the backup brings it back, pages, picture and private page alike.
+    let lose = |s: &Server| {
+        let db = s.db.clone();
+        async move {
+            doctree_db::sqlx::query("DELETE FROM workspace WHERE id = $1")
+                .bind(ws_id)
+                .execute(&db)
+                .await
+                .unwrap()
+        }
+    };
+    lose(&server).await;
+    let (status, _, body) = server.raw("POST", restore, token, zip_bytes.clone()).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let restored: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        (
+            restored["workspace_id"].as_str(),
+            restored["private_left_out"].as_u64()
+        ),
+        (Some(workspace), Some(0))
+    );
+    let (status, got) = server
+        .call(
+            "GET",
+            &format!("/api/v1/workspaces/{workspace}/pages/{page}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        (status, got["markdown"].as_str()),
+        (StatusCode::OK, Some("Hello from the backup.\n"))
+    );
+    let (_, ct, bytes) = server
+        .raw(
+            "GET",
+            &format!("/api/workspaces/{workspace}/files/{file_id}"),
+            token,
+            vec![],
+        )
+        .await;
+    assert_eq!((ct.as_str(), bytes), ("image/png", png));
+    let head = doctree_db::collab_head(&server.db, secret)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.owner_id, Some(owner_id));
+
+    // Someone else restoring it does not get the owner's private pages.
+    lose(&server).await;
+    let other = server.sign_up().await;
+    let (status, _, body) = server
+        .raw(
+            "POST",
+            restore,
+            other["access_token"].as_str().unwrap(),
+            zip_bytes,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let restored: Value = serde_json::from_slice(&body).unwrap();
+    assert!(restored["private_left_out"].as_u64().unwrap() >= 1);
+    assert!(
+        doctree_db::collab_head(&server.db, secret)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

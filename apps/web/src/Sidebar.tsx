@@ -3,6 +3,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuLabel,
   DropdownMenuTrigger,
   Icon,
@@ -23,7 +24,7 @@ import { ProfileDialog } from "./ProfileDialog";
 import { openQuickFind } from "./QuickFind";
 import { canAsk, setAskOpen } from "./ai/AskPanel";
 import { setInboxOpen, useUnread } from "./comments/Inbox";
-import { importMarkdown } from "./markdown";
+import { download, importMarkdown } from "./markdown";
 import { importAsDatabase } from "./database/csv";
 import { importNotion } from "./notionImport";
 import { parseCsv } from "@doctree/model";
@@ -69,6 +70,40 @@ const STATUS_TEXT = {
 /** The workspace name; with an account, a menu to switch between workspaces. */
 function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
   const [list, setList] = createSignal(props.ws.session?.workspaces ?? []);
+  let restorePicker!: HTMLInputElement;
+  const backup = async () => {
+    const session = props.ws.session;
+    if (!session) return;
+    const busy = toast.loading("Making a backup…");
+    try {
+      const { blob, name } = await session.backup(props.ws.id);
+      download(name, blob, "application/zip");
+      toast.success("Backup downloaded. Restore it on a server that does not have this workspace.");
+    } catch (e) {
+      toast.error(`Could not make a backup: ${(e as Error).message}`);
+    } finally {
+      toast.dismiss(busy);
+    }
+  };
+  const restore = async (file: File) => {
+    const session = props.ws.session;
+    if (!session) return;
+    const busy = toast.loading(`Restoring ${file.name}…`);
+    try {
+      const r = await session.restoreBackup(file);
+      await session.refreshMe();
+      setList(session.workspaces);
+      toast.success(
+        `Restored ${r.name}: ${r.docs} docs and ${r.files} files.` +
+          (r.private_left_out ? ` ${r.private_left_out} private pages of whoever made the backup were left out.` : ""),
+      );
+      props.onSwitch(r.workspace_id);
+    } catch (e) {
+      toast.error(`Could not restore: ${(e as Error).message}`);
+    } finally {
+      toast.dismiss(busy);
+    }
+  };
   const refresh = (open: boolean) => {
     const session = props.ws.session;
     // Someone may have added us to a workspace since we opened this one.
@@ -102,8 +137,29 @@ function WorkspaceMenu(props: { ws: Workspace; onSwitch(id: string): void }) {
               </DropdownMenuItem>
             )}
           </For>
+          <DropdownMenuSeparator />
+          <Show when={props.ws.role === "owner"}>
+            <DropdownMenuItem onSelect={() => void backup()}>
+              <Icon name="download" size={14} /> Download a backup
+            </DropdownMenuItem>
+          </Show>
+          <DropdownMenuItem onSelect={() => restorePicker.click()}>
+            <Icon name="upload" size={14} /> Restore from a backup…
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <input
+        ref={restorePicker}
+        type="file"
+        hidden
+        accept=".zip,application/zip"
+        aria-label="A Doctree backup to restore"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (file) void restore(file);
+        }}
+      />
     </Show>
   );
 }

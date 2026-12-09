@@ -5,6 +5,7 @@ pub mod ai_settings;
 pub mod api;
 pub mod ask;
 pub mod auth;
+pub mod backup;
 pub mod comments;
 pub mod compactor;
 pub mod error;

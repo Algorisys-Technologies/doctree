@@ -266,6 +266,8 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         members,
         search,
         link_preview,
+        crate::backup::backup,
+        crate::backup::restore,
         pages::list,
         pages::get,
         pages::export,
@@ -314,6 +316,11 @@ pub fn routes() -> Router<AppState> {
         .route(&format!("{ws}/members"), get(members))
         .route(&format!("{ws}/search"), get(search))
         .route(&format!("{ws}/link-preview"), get(link_preview))
+        .route(&format!("{ws}/backup"), get(crate::backup::backup))
+        .route(
+            "/workspaces/restore",
+            post(crate::backup::restore).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route(&format!("{ws}/pages"), get(pages::list).post(pages::create))
         .route(
             &format!("{ws}/pages/{{page}}"),

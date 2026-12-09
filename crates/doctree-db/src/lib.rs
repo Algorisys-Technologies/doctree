@@ -2110,3 +2110,142 @@ pub async fn notify_reminder(tx: &mut Transaction<'_, Postgres>, r: &Reminder) -
     .await?;
     Ok(())
 }
+
+// ---- backup and restore ----------------------------------------------------
+
+/// The live docs of a workspace this user may open (theirs and everyone's, not
+/// others' private ones): id, kind and owner.
+pub async fn workspace_docs(
+    pool: &PgPool,
+    workspace: Uuid,
+    user: Uuid,
+) -> sqlx::Result<Vec<(Uuid, String, Option<Uuid>)>> {
+    sqlx::query_as(
+        "SELECT oid, kind::text, owner_id FROM collab
+         WHERE workspace_id = $1 AND deleted_at IS NULL AND (owner_id IS NULL OR owner_id = $2)
+         ORDER BY oid",
+    )
+    .bind(workspace)
+    .bind(user)
+    .fetch_all(pool)
+    .await
+}
+
+/// A stored file, with its id.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct WorkspaceFile {
+    pub id: Uuid,
+    pub object_key: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub name: String,
+}
+
+pub async fn workspace_files(pool: &PgPool, workspace: Uuid) -> sqlx::Result<Vec<WorkspaceFile>> {
+    sqlx::query_as(
+        "SELECT id, object_key, content_type, size_bytes, name FROM file_object
+         WHERE workspace_id = $1 ORDER BY id",
+    )
+    .bind(workspace)
+    .fetch_all(pool)
+    .await
+}
+
+/// Whether anything of a workspace is on this server: the workspace (deleted
+/// too), or any of these docs or files.
+pub async fn restore_clashes(
+    pool: &PgPool,
+    workspace: Uuid,
+    docs: &[Uuid],
+    files: &[Uuid],
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace WHERE id = $1)
+             OR EXISTS (SELECT 1 FROM collab WHERE oid = ANY($2))
+             OR EXISTS (SELECT 1 FROM file_object WHERE id = ANY($3))",
+    )
+    .bind(workspace)
+    .bind(docs)
+    .bind(files)
+    .fetch_one(pool)
+    .await
+}
+
+/// A restored workspace, its owner the person restoring it (its docs follow).
+pub async fn restore_workspace(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    name: &str,
+    icon: &str,
+    owner: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO workspace (id, name, icon, owner_id, folder_oid) VALUES ($1, $2, $3, $4, $1)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(icon)
+    .bind(owner)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO workspace_member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(id)
+    .bind(owner)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_doc(
+    tx: &mut Transaction<'_, Postgres>,
+    oid: Uuid,
+    workspace: Uuid,
+    kind: &str,
+    state: &[u8],
+    state_vector: &[u8],
+    owner: Option<Uuid>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO collab (oid, workspace_id, kind, state, state_vector, owner_id)
+         VALUES ($1, $2, $3::collab_kind, $4, $5, $6)",
+    )
+    .bind(oid)
+    .bind(workspace)
+    .bind(kind)
+    .bind(state)
+    .bind(state_vector)
+    .bind(owner)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_file(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    workspace: Uuid,
+    owner: Uuid,
+    object_key: &str,
+    content_type: &str,
+    size_bytes: i64,
+    name: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO file_object (id, workspace_id, owner_id, object_key, content_type, size_bytes, name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(owner)
+    .bind(object_key)
+    .bind(content_type)
+    .bind(size_bytes)
+    .bind(name)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}

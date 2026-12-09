@@ -778,3 +778,30 @@ works for local workspaces too:
 Parents are made before their pages. Each database page shows only once its
 rows are in. There is no import endpoint in the API: an API client can make
 the same pages and databases with the pages and databases endpoints.
+
+## Workspace backups
+
+`crates/doctree-server/src/backup.rs`. A backup is a ZIP:
+
+- `manifest.json`: the format and version, the workspace (id, name, icon),
+  who made it and when, the docs (id, kind, private) and the files (id, name,
+  type, size).
+- `docs/<id>`: each doc's state as one Yjs update (the stored state merged
+  with its updates that are not compacted yet).
+- `files/<id>`: each stored file, as uploaded.
+
+Only the owner makes one. It has every doc they may open: everyone's pages,
+and their own private pages, but not other members' private pages. The ZIP is
+written to a temporary file and streamed out.
+
+Restoring (`POST /api/v1/workspaces/restore`, signed-in people only, not API
+tokens) keeps every id. Ids are written inside the docs (the page tree, links,
+rows, file links), so a restore makes the workspace again rather than a copy.
+It is refused (409) while the workspace, or any of its docs or files, is on
+the server. The upload goes to a temporary file (8 GB at most). Everything is
+read and checked before anything is written. Files are stored first, then the
+workspace, its docs and files go in one transaction; if that fails, the stored
+files are removed. The person restoring becomes the owner. The backup's private
+pages come back only for whoever made it. Members, guests, comments, versions,
+published links, reminders and API tokens are not in a backup. Search and
+backlinks are rebuilt from the docs in the background.
