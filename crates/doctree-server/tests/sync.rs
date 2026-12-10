@@ -5919,7 +5919,7 @@ async fn webhooks_hear_of_restricted_pages_only_if_their_maker_may_open_them() {
         .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
         .await;
     let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
-    let mut make = async |name: &str| {
+    let make = async |name: &str| {
         let (_, p) = server
             .call(
                 "POST",
