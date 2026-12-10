@@ -60,9 +60,11 @@ class BlockView implements NodeView {
       box.tabIndex = -1;
       box.setAttribute("aria-label", this.messages.todoCheck);
       box.addEventListener("mousedown", (e) => e.preventDefault());
-      box.addEventListener("click", (e) => {
-        e.preventDefault();
+      box.addEventListener("click", () => {
+        // No preventDefault: on a checkbox it puts the old state back after
+        // this handler, undoing what the document now says.
         this.flip("checked");
+        box.checked = Boolean(this.node.attrs.checked);
       });
       marker.append(box);
     } else if (type === "toggle") {
