@@ -99,6 +99,12 @@ export interface ConfluenceImported {
   files: number;
   /** Pictures and attachments the pages name that could not be stored. */
   missing_files: number;
+  /** Comments made (XML exports). */
+  comments: number;
+  /** Pages restricted as they were in Confluence (XML exports). */
+  restricted: number;
+  /** People (and groups) on lists or comments who are not in this workspace. */
+  people_not_found: string[];
 }
 
 export interface Restored {

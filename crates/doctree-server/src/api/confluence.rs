@@ -242,10 +242,27 @@ pub struct Ctx<'a> {
     pub base: &'a str,
     /// Files the pages use, in order: `confluence-file:<n>` is the n-th.
     pub used: &'a mut Vec<String>,
+    /// For the XML export's storage format: what its references name.
+    pub storage: Option<&'a Storage>,
+    /// The Confluence id of the page (or comment) read: its attachments.
+    pub owner: &'a str,
+    /// Inline comment markers met, in order: `ac:ref`s.
+    pub markers: Vec<String>,
+}
+
+/// What the XML export's storage format refers to.
+#[derive(Debug, Default)]
+pub struct Storage {
+    /// Pages by title: their new id and Confluence id.
+    pub titles: HashMap<String, (Uuid, String)>,
+    /// Attachments by (Confluence page id, file name): their file in the export.
+    pub attachments: HashMap<(String, String), String>,
+    /// People's names by user key, account id and user name.
+    pub users: HashMap<String, String>,
 }
 
 impl Ctx<'_> {
-    fn file_ref(&mut self, path: String) -> String {
+    pub(super) fn file_ref(&mut self, path: String) -> String {
         let n = match self.used.iter().position(|p| *p == path) {
             Some(n) => n,
             None => {
@@ -297,12 +314,12 @@ fn name_of(n: &NodeRef) -> String {
         .unwrap_or_default()
 }
 
-fn with_attr(mut b: Block, k: &str, v: impl Into<Any>) -> Block {
+pub(super) fn with_attr(mut b: Block, k: &str, v: impl Into<Any>) -> Block {
     b.attrs.push((k.into(), v.into()));
     b
 }
 
-fn new_block(kind: &str, indent: u32) -> Block {
+pub(super) fn new_block(kind: &str, indent: u32) -> Block {
     Block {
         kind: kind.into(),
         indent: indent.min(doctree_collab::markdown::MAX_INDENT),
@@ -313,7 +330,7 @@ fn new_block(kind: &str, indent: u32) -> Block {
     }
 }
 
-fn text_block(kind: &str, indent: u32, inline: Vec<Inline>) -> Block {
+pub(super) fn text_block(kind: &str, indent: u32, inline: Vec<Inline>) -> Block {
     let mut b = new_block(kind, indent);
     b.inline = inline;
     b
@@ -327,8 +344,27 @@ const INLINE: &[&str] = &[
 ];
 /// Elements with nothing to import.
 const SKIP: &[&str] = &[
-    "style", "script", "noscript", "colgroup", "col", "button", "input", "select", "textarea",
-    "template", "svg", "iframe", "object", "embed",
+    "style",
+    "script",
+    "noscript",
+    "colgroup",
+    "col",
+    "button",
+    "input",
+    "select",
+    "textarea",
+    "template",
+    "svg",
+    "iframe",
+    "object",
+    "embed",
+    "ac:parameter",
+    "ac:placeholder",
+    "ac:task-id",
+    "ac:task-uuid",
+    "ac:task-status",
+    "ac:adf-attribute",
+    "ac:caption",
 ];
 
 /// Text with its formats, gathered from inline elements.
@@ -573,6 +609,20 @@ fn inline_node(child: &NodeRef, marks: &[Mark], indent: u32, ctx: &mut Ctx, acc:
                 let text = collapse(&child.text()).trim().to_uppercase();
                 acc.push_text(&format!(" {text} "), &with_mark(marks, "bold", None));
             }
+            "time" if collapse(&child.text()).trim().is_empty() => {
+                acc.push_text(&child.attr("datetime").unwrap_or_default(), marks);
+            }
+            "ac:inline-comment-marker" => {
+                let n = ctx.markers.len();
+                ctx.markers
+                    .push(child.attr("ac:ref").unwrap_or_default().to_string());
+                acc.push_text(&format!("{MARK_START}{n}{MARK_SEP}"), marks);
+                inline(&child, marks, indent, ctx, acc);
+                acc.push_text(&format!("{MARK_END}{n}{MARK_SEP}"), marks);
+            }
+            n if n.starts_with("ac:") || n.starts_with("ri:") => {
+                storage_inline(&child, marks, indent, ctx, acc);
+            }
             n if INLINE.contains(&n) => inline(&child, marks, indent, ctx, acc),
             // Blocks inside text (a paragraph in a list item, say): a new line.
             _ => {
@@ -679,7 +729,8 @@ fn list(node: &NodeRef, ordered: bool, indent: u32, ctx: &mut Ctx, out: &mut Vec
                         | "h5"
                         | "h6"
                 )
-                || (name == "div" && !child.has_class("content-wrapper"));
+                || (name == "div" && !child.has_class("content-wrapper"))
+                || (name.starts_with("ac:") && !is_storage_inline(&child));
             if block {
                 after.push(child);
             } else if child.is_text() {
@@ -912,6 +963,7 @@ fn blocks_of_node(node: &NodeRef, indent: u32, ctx: &mut Ctx, out: &mut Vec<Bloc
         "dt" | "dd" | "li" | "figcaption" | "summary" | "caption" | "address" => {
             paragraph(node, "paragraph", indent, ctx, out)
         }
+        n if n.starts_with("ac:") => storage_block(node, indent, ctx, out),
         // Text where a block belongs.
         _ => paragraph(node, "paragraph", indent, ctx, out),
     }
@@ -938,7 +990,7 @@ fn blocks_into(node: &NodeRef, indent: u32, ctx: &mut Ctx, out: &mut Vec<Block>)
         }
         let name = name_of(&child);
         // A picture on its own is a block; text formats stay in the paragraph.
-        if INLINE.contains(&name.as_str())
+        if (INLINE.contains(&name.as_str()) || is_storage_inline(&child))
             && !(name == "span" && child.has_class("confluence-embedded-file-wrapper"))
         {
             inline_single(&child, ctx, indent, &mut loose);
@@ -1008,9 +1060,513 @@ pub fn page_blocks(html: &str, ctx: &mut Ctx) -> Vec<Block> {
     out
 }
 
+// ---- the storage format (XML exports) ---------------------------------------
+//
+// The XML export keeps each page's body in Confluence's storage format: XHTML
+// with `ac:` elements for macros, pictures, links and tasks, and `ri:`
+// elements for what they refer to. It is read as HTML (the `ac:` elements
+// keep their names) by the same code as the HTML export.
+
+/// Inline comment markers in text, until the blocks are written: a start
+/// (`MARK_START n MARK_SEP`) and an end (`MARK_END n MARK_SEP`), n the marker's
+/// place in `Ctx::markers`. Private-use characters, which pages do not hold.
+const MARK_START: char = '\u{F8F0}';
+const MARK_END: char = '\u{F8F1}';
+const MARK_SEP: char = '\u{F8F2}';
+
+static CDATA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<!\[CDATA\[(.*?)\]\]\s?>").expect("regex"));
+static SELF_CLOSING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<([A-Za-z][\w:.-]*)((?:\s[^<>]*?)?)\s*/>").expect("regex"));
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
+    "wbr",
+];
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Storage format made fit for an HTML parser: CDATA as text (code), and
+/// elements written `<x/>` closed (an HTML parser would leave them open).
+pub fn storage_html(body: &str) -> String {
+    let body = CDATA.replace_all(body, |c: &regex::Captures| escape_html(&c[1]));
+    SELF_CLOSING
+        .replace_all(&body, |c: &regex::Captures| {
+            let name = &c[1];
+            if VOID.contains(&name.to_ascii_lowercase().as_str()) {
+                format!("<{name}{}>", &c[2])
+            } else {
+                format!("<{name}{}></{name}>", &c[2])
+            }
+        })
+        .into_owned()
+}
+
+/// A page's (or comment's) blocks from its storage format body.
+pub fn storage_blocks(body: &str, ctx: &mut Ctx) -> Vec<Block> {
+    let html = format!(
+        "<html><body><div id=\"main-content\">{}</div></body></html>",
+        storage_html(body)
+    );
+    let doc = Document::from(html.as_str());
+    let mut out = Vec::new();
+    if let Some(main) = doc.select("#main-content").nodes().first() {
+        blocks_into(main, 0, ctx, &mut out);
+    }
+    out
+}
+
+fn macro_name(node: &NodeRef) -> String {
+    node.attr("ac:name")
+        .map(|n| n.to_lowercase())
+        .unwrap_or_default()
+}
+
+/// A macro's parameter.
+fn param(node: &NodeRef, name: &str) -> Option<String> {
+    node.element_children()
+        .into_iter()
+        .find(|c| {
+            name_of(c) == "ac:parameter"
+                && c.attr("ac:name")
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .map(|c| collapse(&c.text()).trim().to_owned())
+        .filter(|t| !t.is_empty())
+}
+
+/// The first element with this name: a child, else further down.
+fn child_named<'a>(node: &NodeRef<'a>, name: &str) -> Option<NodeRef<'a>> {
+    let kids = node.element_children();
+    if let Some(c) = kids.iter().find(|c| name_of(c) == name) {
+        return Some(*c);
+    }
+    kids.iter().find_map(|c| child_named(c, name))
+}
+
+/// Macros that are part of a line of text.
+const INLINE_MACROS: &[&str] = &["status", "jira", "anchor", "emoticon", "mention", "date"];
+/// Macros that showed what was true when the page was viewed, or the space's
+/// structure (the tree has that): nothing to import.
+const LIVE_MACROS: &[&str] = &[
+    "children",
+    "recently-updated",
+    "contributors",
+    "contributors-summary",
+    "pagetree",
+    "pagetreesearch",
+    "livesearch",
+    "attachments",
+    "create-from-template",
+    "content-by-label",
+    "blog-posts",
+    "popular-labels",
+    "listlabels",
+    "related-labels",
+    "tasks-report-macro",
+    "page-index",
+    "recently-updated-dashboard",
+    "space-details",
+    "spaces",
+    "network",
+    "profile",
+    "include",
+    "excerpt-include",
+    "createbutton",
+];
+
+fn is_storage_inline(node: &NodeRef) -> bool {
+    match name_of(node).as_str() {
+        "ac:link"
+        | "ac:emoticon"
+        | "ac:inline-comment-marker"
+        | "ac:image"
+        | "ri:user"
+        | "ac:parameter"
+        | "ac:placeholder" => true,
+        "ac:structured-macro" | "ac:macro" => INLINE_MACROS.contains(&macro_name(node).as_str()),
+        _ => false,
+    }
+}
+
+/// A person's name from an `ri:user`.
+fn user_name(user: &NodeRef, ctx: &Ctx) -> String {
+    let users = ctx.storage.map(|s| &s.users);
+    ["ri:userkey", "ri:account-id", "ri:username"]
+        .iter()
+        .filter_map(|a| user.attr(a))
+        .find_map(|k| users.and_then(|u| u.get(&*k)).cloned())
+        .or_else(|| user.attr("ri:username").map(|u| u.to_string()))
+        .unwrap_or_else(|| "someone".into())
+}
+
+/// The export file of an attachment named in `ri:attachment` (on this page,
+/// or on the page its `ri:page` names).
+fn storage_attachment(att: &NodeRef, ctx: &Ctx) -> Option<String> {
+    let storage = ctx.storage?;
+    let file = att.attr("ri:filename")?.to_string();
+    let owner = match att
+        .element_children()
+        .into_iter()
+        .find(|c| name_of(c) == "ri:page")
+    {
+        Some(page) => {
+            let title = page.attr("ri:content-title")?;
+            storage.titles.get(&*title)?.1.clone()
+        }
+        None => ctx.owner.to_owned(),
+    };
+    storage.attachments.get(&(owner, file)).cloned()
+}
+
+fn storage_picture(img: &NodeRef, indent: u32, ctx: &mut Ctx) -> Option<Block> {
+    let alt = img
+        .attr("ac:alt")
+        .or_else(|| img.attr("ac:title"))
+        .unwrap_or_default()
+        .to_string();
+    if let Some(att) = child_named(img, "ri:attachment") {
+        let path = storage_attachment(&att, ctx)?;
+        let src = ctx.file_ref(path);
+        return Some(with_attr(
+            with_attr(new_block("image", indent), "src", src),
+            "alt",
+            alt,
+        ));
+    }
+    let url = child_named(img, "ri:url")?.attr("ri:value")?.to_string();
+    (url.starts_with("https://") || url.starts_with("http://")).then(|| {
+        with_attr(
+            with_attr(new_block("image", indent), "src", url),
+            "alt",
+            alt,
+        )
+    })
+}
+
+fn storage_inline(node: &NodeRef, marks: &[Mark], indent: u32, ctx: &mut Ctx, acc: &mut Inlines) {
+    match name_of(node).as_str() {
+        "ac:link" => {
+            let label_node = child_named(node, "ac:link-body")
+                .or_else(|| child_named(node, "ac:plain-text-link-body"));
+            let label = label_node
+                .as_ref()
+                .map(|l| collapse(&l.text()).trim().to_owned())
+                .unwrap_or_default();
+            let target = node
+                .element_children()
+                .into_iter()
+                .find(|c| name_of(c).starts_with("ri:"));
+            match target.as_ref().map(|t| (name_of(t), t)) {
+                Some((kind, t)) if kind == "ri:page" || kind == "ri:blog-post" => {
+                    let title = t.attr("ri:content-title").unwrap_or_default().to_string();
+                    let found = ctx
+                        .storage
+                        .and_then(|s| s.titles.get(&title))
+                        .map(|(id, _)| *id);
+                    match found {
+                        Some(id) => acc.out.push(Inline::Mention {
+                            kind: "page".into(),
+                            id: id.to_string(),
+                            label: if label.is_empty() { title } else { label },
+                        }),
+                        None => {
+                            acc.push_text(if label.is_empty() { &title } else { &label }, marks)
+                        }
+                    }
+                }
+                Some((kind, t)) if kind == "ri:user" => {
+                    let name = user_name(t, ctx);
+                    acc.push_text(&format!(" @{name} "), marks);
+                }
+                Some((kind, t)) if kind == "ri:url" => {
+                    let href = t.attr("ri:value").unwrap_or_default().to_string();
+                    let text = if label.is_empty() {
+                        href.clone()
+                    } else {
+                        label
+                    };
+                    acc.push_text(&text, &with_mark(marks, "link", Some(href)));
+                }
+                Some((_, t)) => {
+                    let text = if label.is_empty() {
+                        t.attr("ri:filename").unwrap_or_default().to_string()
+                    } else {
+                        label
+                    };
+                    acc.push_text(&text, marks);
+                }
+                None => {
+                    if let Some(l) = label_node {
+                        inline(&l, marks, indent, ctx, acc);
+                    }
+                }
+            }
+        }
+        "ri:user" => {
+            let name = user_name(node, ctx);
+            acc.push_text(&format!(" @{name} "), marks);
+        }
+        "ac:emoticon" => {
+            let fallback = node
+                .attr("ac:emoji-fallback")
+                .unwrap_or_default()
+                .to_string();
+            let e = if !fallback.is_empty() && !fallback.starts_with(':') {
+                fallback
+            } else {
+                let name = node.attr("ac:name").unwrap_or_default().to_string();
+                let html = format!(
+                    r#"<img class="emoticon" data-emoji-id="{}" data-emoticon-name="{name}" data-emoji-fallback="{fallback}">"#,
+                    node.attr("ac:emoji-id").unwrap_or_default()
+                );
+                emoticon(&Document::from(html.as_str()).select("img").nodes()[0])
+            };
+            acc.push_text(&e, marks);
+        }
+        "ac:image" => {
+            if let Some(p) = storage_picture(node, indent, ctx) {
+                acc.pictures.push(p);
+            }
+        }
+        "ac:structured-macro" | "ac:macro" => match macro_name(node).as_str() {
+            "status" => {
+                let title = param(node, "title").unwrap_or_default().to_uppercase();
+                acc.push_text(&format!(" {title} "), &with_mark(marks, "bold", None));
+            }
+            "jira" => {
+                let key = param(node, "key").unwrap_or_default();
+                acc.push_text(&key, marks);
+            }
+            "anchor" => {}
+            _ => {
+                if let Some(body) = child_named(node, "ac:rich-text-body")
+                    .or_else(|| child_named(node, "ac:plain-text-body"))
+                {
+                    inline(&body, marks, indent, ctx, acc);
+                }
+            }
+        },
+        // Other elements: what they hold.
+        _ => inline(node, marks, indent, ctx, acc),
+    }
+}
+
+fn storage_block(node: &NodeRef, indent: u32, ctx: &mut Ctx, out: &mut Vec<Block>) {
+    match name_of(node).as_str() {
+        "ac:structured-macro" | "ac:macro" => storage_macro(node, indent, ctx, out),
+        "ac:task-list" => {
+            for task in node.element_children() {
+                if name_of(&task) != "ac:task" {
+                    continue;
+                }
+                let done = child_named(&task, "ac:task-status")
+                    .is_some_and(|s| s.text().trim() == "complete");
+                let (text, pictures) = match child_named(&task, "ac:task-body") {
+                    Some(body) => inline_of(&body, indent + 1, ctx),
+                    None => (Vec::new(), Vec::new()),
+                };
+                out.push(with_attr(text_block("todo", indent, text), "checked", done));
+                out.extend(pictures);
+            }
+        }
+        "ac:image" => {
+            if let Some(p) = storage_picture(node, indent, ctx) {
+                out.push(p);
+            }
+        }
+        "ac:adf-extension" => match child_named(node, "ac:adf-fallback") {
+            Some(fallback) => blocks_into(&fallback, indent, ctx, out),
+            None => blocks_into(node, indent, ctx, out),
+        },
+        "ac:adf-node" | "ac:adf-content" | "ac:adf-fallback" | "ac:layout"
+        | "ac:layout-section" | "ac:layout-cell" | "ac:rich-text-body" => {
+            blocks_into(node, indent, ctx, out)
+        }
+        "ac:placeholder" | "ac:parameter" => {}
+        _ => blocks_into(node, indent, ctx, out),
+    }
+}
+
+fn storage_macro(node: &NodeRef, indent: u32, ctx: &mut Ctx, out: &mut Vec<Block>) {
+    let name = macro_name(node);
+    let body = child_named(node, "ac:rich-text-body");
+    match name.as_str() {
+        "code" | "noformat" | "sql" | "html" | "xml" | "json" => {
+            let text = child_named(node, "ac:plain-text-body")
+                .map(|b| b.text().to_string())
+                .unwrap_or_default();
+            let text = text.trim_matches('\n').to_owned();
+            let lang = param(node, "language")
+                .or_else(|| (name != "code" && name != "noformat").then(|| name.clone()))
+                .unwrap_or_default()
+                .to_lowercase();
+            let pre = Document::from(format!(
+                r#"<pre data-syntaxhighlighter-params="brush: {}"></pre>"#,
+                escape_html(&lang).replace('"', "")
+            ));
+            let lang = code_language(&pre.select("pre").nodes()[0]);
+            let mut b = with_attr(new_block("code", indent), "language", lang);
+            b.code = Some(text);
+            out.push(b);
+        }
+        "info" | "note" | "warning" | "tip" | "panel" => {
+            let icon = match name.as_str() {
+                "warning" => "⚠️",
+                "note" => "📝",
+                "tip" => "✅",
+                "panel" => "📌",
+                _ => "ℹ️",
+            };
+            callout(icon, param(node, "title"), body, indent, ctx, out);
+        }
+        "expand" => {
+            let title = param(node, "title").unwrap_or_else(|| "Details".into());
+            out.push(with_attr(
+                text_block(
+                    "toggle",
+                    indent,
+                    vec![Inline::Text {
+                        text: title,
+                        marks: Vec::new(),
+                    }],
+                ),
+                "open",
+                false,
+            ));
+            if let Some(body) = body {
+                blocks_into(&body, indent + 1, ctx, out);
+            }
+        }
+        "toc" | "toc-zone" => out.push(with_attr(new_block("embed", indent), "kind", "toc")),
+        "view-file" | "viewpdf" | "viewdoc" | "viewxls" | "viewppt" | "multimedia" => {
+            let Some(att) = child_named(node, "ri:attachment") else {
+                return;
+            };
+            let Some(path) = storage_attachment(&att, ctx) else {
+                return;
+            };
+            let name = att.attr("ri:filename").unwrap_or_default().to_string();
+            let src = ctx.file_ref(path);
+            out.push(with_attr(
+                with_attr(new_block("file", indent), "src", src),
+                "name",
+                name,
+            ));
+        }
+        n if LIVE_MACROS.contains(&n) => {}
+        _ => match body {
+            Some(body) => blocks_into(&body, indent, ctx, out),
+            None => {
+                if let Some(text) = child_named(node, "ac:plain-text-body") {
+                    let t = text.text().trim().to_owned();
+                    if !t.is_empty() {
+                        out.push(text_block(
+                            "paragraph",
+                            indent,
+                            vec![Inline::Text {
+                                text: t,
+                                marks: Vec::new(),
+                            }],
+                        ));
+                    }
+                } else if is_storage_inline(node) {
+                    paragraph(node, "paragraph", indent, ctx, out);
+                }
+            }
+        },
+    }
+}
+
+/// Where an inline comment's text is in a page: its block (by index), and
+/// the start and end as (child of the block, UTF-16 offset in that child).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anchor {
+    pub block: usize,
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+}
+
+/// Take the comment markers out of the blocks' text; returns where each
+/// marker (by its number) starts and ends. Markers in tables, and markers that
+/// end in another block, are dropped without a place.
+pub fn take_markers(blocks: &mut [Block]) -> HashMap<usize, Anchor> {
+    // Text without its markers, and the markers met: (start?, n, UTF-16 offset).
+    fn strip(text: &str) -> (String, Vec<(bool, usize, u32)>) {
+        let mut out = String::with_capacity(text.len());
+        let mut len: u32 = 0;
+        let mut marks = Vec::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == MARK_START || c == MARK_END {
+                let n: String = chars.by_ref().take_while(|d| *d != MARK_SEP).collect();
+                if let Ok(n) = n.parse() {
+                    marks.push((c == MARK_START, n, len));
+                }
+            } else {
+                out.push(c);
+                len += c.len_utf16() as u32;
+            }
+        }
+        (out, marks)
+    }
+    let mut found = HashMap::new();
+    for (bi, block) in blocks.iter_mut().enumerate() {
+        if let Some(rows) = &mut block.rows {
+            for item in rows.iter_mut().flatten().flatten() {
+                if let Inline::Text { text, .. } = item {
+                    *text = strip(text).0;
+                }
+            }
+        }
+        // As the block is written: a run of text items is one child (a Yjs
+        // text), and each mention or formula one more.
+        let mut starts: HashMap<usize, (u32, u32)> = HashMap::new();
+        let mut child: u32 = 0;
+        let mut run: u32 = 0;
+        let mut in_text = false;
+        for item in block.inline.iter_mut() {
+            let Inline::Text { text, .. } = item else {
+                if in_text {
+                    child += 1;
+                }
+                child += 1;
+                in_text = false;
+                continue;
+            };
+            if !in_text {
+                in_text = true;
+                run = 0;
+            }
+            let (clean, marks) = strip(text);
+            for (start, n, at) in marks {
+                let at = (child, run + at);
+                if start {
+                    starts.insert(n, at);
+                } else if let Some(s) = starts.remove(&n) {
+                    found.insert(
+                        n,
+                        Anchor {
+                            block: bi,
+                            start: s,
+                            end: at,
+                        },
+                    );
+                }
+            }
+            run += clean.encode_utf16().count() as u32;
+            *text = clean;
+        }
+    }
+    found
+}
+
 // ---- the request --------------------------------------------------------------
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Default, Serialize, ToSchema)]
 pub struct ConfluenceImported {
     /// The first page made at the top of the import.
     pub first_id: Option<Uuid>,
@@ -1020,14 +1576,23 @@ pub struct ConfluenceImported {
     /// Pictures and attachments the pages name that could not be stored
     /// (missing from the export, or too large).
     pub missing_files: usize,
+    /// Comments made (XML exports).
+    pub comments: usize,
+    /// Pages restricted as they were in Confluence (XML exports).
+    pub restricted: usize,
+    /// People on restricted pages' lists, or who wrote comments, who are not
+    /// members of this workspace (by email): invite them, then add them to
+    /// the pages' lists. Their comments are the importer's, with their name.
+    pub people_not_found: Vec<String>,
 }
 
 /// A page ready to make.
-struct Made {
-    id: Uuid,
-    parent: Option<String>,
-    title: String,
-    blocks: Vec<Block>,
+pub(super) struct Made {
+    pub id: Uuid,
+    /// Its parent's new id; None: at the top of the import.
+    pub parent: Option<Uuid>,
+    pub title: String,
+    pub blocks: Vec<Block>,
 }
 
 #[utoipa::path(
@@ -1035,14 +1600,15 @@ struct Made {
     path = "/api/v1/workspaces/{workspace}/import/confluence",
     tag = "pages",
     params(("workspace" = Uuid, Path), ImportQuery),
-    request_body(content = Vec<u8>, content_type = "application/zip", description = "A Confluence space export, HTML (up to 512 MB)"),
+    request_body(content = Vec<u8>, content_type = "application/zip", description = "A Confluence space export, HTML or XML (up to 512 MB)"),
     responses((status = 201, body = ConfluenceImported), (status = 400, body = ErrorBody), (status = 413, body = ErrorBody)),
     security(("token" = []))
 )]
-/// Import a Confluence space export (Space settings → Export space → HTML):
-/// its pages in their tree, with their pictures, attachments and the links
-/// between them. Under `parent_id`, or at the top of the workspace (or, with
-/// `private=true`, of the caller's private pages).
+/// Import a Confluence space export (Space settings → Export space → HTML or
+/// XML): its pages in their tree, with their pictures, attachments and the
+/// links between them; from XML, their comments and restrictions too. Under
+/// `parent_id`, or at the top of the workspace (or, with `private=true`, of
+/// the caller's private pages).
 pub async fn import(
     State(state): State<AppState>,
     caller: Caller,
@@ -1065,17 +1631,29 @@ pub async fn import(
     };
     let folders = Folders::load(&store).await?;
     let (parent, place) = import_target(&folders, &q, caller.user)?;
+    let export = tokio::task::spawn_blocking(move || {
+        Export::open_zip(
+            body,
+            "This is not a ZIP file: in Confluence, export the space as HTML or XML.",
+        )
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    if let Some(entities) = super::confluence_xml::entities_path(&export) {
+        let result = super::confluence_xml::import(
+            &state, &caller, workspace, &store, &folders, parent, place, export, entities,
+        )
+        .await?;
+        return Ok((StatusCode::CREATED, Json(result)));
+    }
 
     // Read and convert the pages (off the async threads).
-    let (mut export, made, used) = tokio::task::spawn_blocking(move || {
-        let mut export = Export::open_zip(
-            body,
-            "This is not a ZIP file: in Confluence, export the space as HTML.",
-        )?;
+    let (export, made, used) = tokio::task::spawn_blocking(move || {
+        let mut export = export;
         let texts = export.texts_of(&["html"])?;
         if !texts.keys().any(|p| base_of(p) == "index.html") {
             return Err(bad_export(
-                "This is not a Confluence HTML export: it has no index.html. In Confluence, export the space as HTML.",
+                "This is not a Confluence export: it has no index.html or entities.xml. In Confluence, export the space as HTML or XML.",
             ));
         }
         let tree = plan_tree(&texts);
@@ -1105,29 +1683,108 @@ pub async fn import(
                     files: &files,
                     base: &base,
                     used: &mut used,
+                    storage: None,
+                    owner: "",
+                    markers: Vec::new(),
                 };
                 Made {
                     id: ids[&p.path],
-                    parent: p.parent.as_ref().map(|parent| ids[parent].to_string()),
+                    parent: p.parent.as_ref().map(|parent| ids[parent]),
                     title: p.title.clone(),
                     blocks: page_blocks(&texts[&p.path], &mut ctx),
                 }
             })
             .collect();
-        if used.len() > MAX_FILES {
-            return Err(bad_export(format!(
-                "The pages use more than {MAX_FILES} pictures and attachments."
-            )));
-        }
+        too_many_files(&used)?;
         Ok::<_, ApiError>((export, made, used))
     })
     .await
     .map_err(ApiError::internal)??;
 
-    // Store the pictures and attachments, one at a time.
+    let stored = store_files(
+        &state,
+        workspace,
+        caller.user,
+        export,
+        &used,
+        &HashMap::new(),
+    )
+    .await?;
+    let mut result = ConfluenceImported {
+        pages: made.len(),
+        files: stored.iter().flatten().count(),
+        ..Default::default()
+    };
+    let mut docs = Vec::new();
+    let mut entries: Vec<(Uuid, String, String, &'static str)> = Vec::new();
+    for page in made {
+        let (blocks, missing) = point_blocks(page.blocks, &stored, &used, &HashMap::new());
+        result.missing_files += missing;
+        docs.push(document(page.id, &blocks));
+        let under = match page.parent {
+            Some(p) => p.to_string(),
+            None => {
+                result.first_id.get_or_insert(page.id);
+                parent.clone()
+            }
+        };
+        entries.push((page.id, under, page.title, "document"));
+    }
+
+    let user = caller.user.to_string();
+    add_imported(&store, &folders, place, docs, &entries, &user, now_ms()).await?;
+    audit_import(&state, workspace, caller.user, &result).await;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+pub(super) fn too_many_files(used: &[String]) -> ApiResult<()> {
+    if used.len() > MAX_FILES {
+        return Err(bad_export(format!(
+            "The pages use more than {MAX_FILES} pictures and attachments."
+        )));
+    }
+    Ok(())
+}
+
+pub(super) async fn audit_import(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    result: &ConfluenceImported,
+) {
+    crate::audit::record(
+        state,
+        workspace,
+        Some(user),
+        "workspace.imported",
+        serde_json::json!({
+            "source": "confluence",
+            "pages": result.pages,
+            "files": result.files,
+            "comments": result.comments,
+            "restricted": result.restricted,
+        }),
+    )
+    .await;
+}
+
+/// A stored file: its `src`, size, and whether it is a picture.
+pub(super) type Stored = Option<(String, i64, bool)>;
+
+/// Store the files the pages use, one at a time, as `user`'s uploads, named
+/// by `names` (else by their file name). None for each that is missing or
+/// too large.
+pub(super) async fn store_files(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    mut export: Export,
+    used: &[String],
+    names: &HashMap<String, String>,
+) -> ApiResult<Vec<Stored>> {
     let max = state.max_upload_bytes;
-    let mut stored: Vec<Option<(String, i64)>> = Vec::with_capacity(used.len());
-    for path in &used {
+    let mut stored = Vec::with_capacity(used.len());
+    for path in used {
         let p = path.clone();
         let (back, bytes) = tokio::task::spawn_blocking(move || {
             let bytes = export.read(&p, max).ok();
@@ -1136,97 +1793,62 @@ pub async fn import(
         .await
         .map_err(ApiError::internal)?;
         export = back;
+        let name = names.get(path).map_or(base_of(path), String::as_str);
         stored.push(match bytes {
-            Some(b) => {
-                crate::files::store_bytes(&state, workspace, caller.user, b.into(), base_of(path))
-                    .await?
-            }
+            Some(b) => crate::files::store_bytes(state, workspace, user, b.into(), name).await?,
             None => None,
         });
     }
-    drop(export);
-
-    // Point the blocks at the stored files.
-    let mut missing = 0;
-    let mut result = ConfluenceImported {
-        first_id: None,
-        pages: made.len(),
-        files: stored.iter().flatten().count(),
-        missing_files: 0,
-    };
-    let mut docs = Vec::new();
-    let mut entries: Vec<(Uuid, String, String, &'static str)> = Vec::new();
-    for page in made {
-        let mut blocks = Vec::with_capacity(page.blocks.len());
-        for mut b in page.blocks {
-            let n = b
-                .attrs
-                .iter()
-                .find(|(k, _)| k == "src")
-                .and_then(|(_, v)| match v {
-                    Any::String(s) => s.strip_prefix("confluence-file:")?.parse::<usize>().ok(),
-                    _ => None,
-                });
-            let Some(n) = n else {
-                blocks.push(b);
-                continue;
-            };
-            let src = stored.get(n).cloned().flatten();
-            let picture = b.kind == "image";
-            match src {
-                // Pictures that are not pictures (or files) show as files.
-                Some((src, size)) => {
-                    let name = base_of(&used[n]).to_owned();
-                    let is_picture = notion_picture(&used[n]);
-                    if picture && !is_picture {
-                        b = with_attr(new_block("file", b.indent), "name", name);
-                    }
-                    b.attrs.retain(|(k, _)| k != "src");
-                    b.attrs.push(("src".into(), src.into()));
-                    if b.kind == "file" {
-                        b.attrs.retain(|(k, _)| k != "size");
-                        b.attrs.push(("size".into(), (size as f64).into()));
-                    }
-                    blocks.push(b);
-                }
-                None => missing += 1,
-            }
-        }
-        if blocks.is_empty() {
-            blocks.push(new_block("paragraph", 0));
-        }
-        docs.push(document(page.id, &blocks));
-        let under = match page.parent {
-            Some(p) => p,
-            None => {
-                result.first_id.get_or_insert(page.id);
-                parent.clone()
-            }
-        };
-        entries.push((page.id, under, page.title, "document"));
-    }
-    result.missing_files = missing;
-
-    let user = caller.user.to_string();
-    add_imported(&store, &folders, place, docs, &entries, &user, now_ms()).await?;
-    crate::audit::record(
-        &state,
-        workspace,
-        Some(caller.user),
-        "workspace.imported",
-        serde_json::json!({
-            "source": "confluence",
-            "pages": result.pages,
-            "files": result.files,
-        }),
-    )
-    .await;
-    Ok((StatusCode::CREATED, Json(result)))
+    Ok(stored)
 }
 
-/// Whether a file name is a picture's.
-fn notion_picture(path: &str) -> bool {
-    super::notion::PICTURE.contains(&super::notion::ext(path).as_str())
+/// Point blocks at their stored files (`confluence-file:<n>`): a picture that
+/// is not one becomes a file block, and blocks whose file is missing go.
+/// Returns the blocks and how many files were missing.
+pub(super) fn point_blocks(
+    blocks: Vec<Block>,
+    stored: &[Stored],
+    used: &[String],
+    names: &HashMap<String, String>,
+) -> (Vec<Block>, usize) {
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut missing = 0;
+    for mut b in blocks {
+        let n = b
+            .attrs
+            .iter()
+            .find(|(k, _)| k == "src")
+            .and_then(|(_, v)| match v {
+                Any::String(s) => s.strip_prefix("confluence-file:")?.parse::<usize>().ok(),
+                _ => None,
+            });
+        let Some(n) = n else {
+            out.push(b);
+            continue;
+        };
+        match stored.get(n).cloned().flatten() {
+            Some((src, size, picture)) => {
+                if b.kind == "image" && !picture {
+                    let name = names
+                        .get(&used[n])
+                        .map_or(base_of(&used[n]), String::as_str);
+                    b = with_attr(new_block("file", b.indent), "name", name.to_owned());
+                }
+                b.attrs.retain(|(k, _)| k != "src");
+                b.attrs.push(("src".into(), src.into()));
+                if b.kind == "file" {
+                    b.attrs.retain(|(k, _)| k != "size");
+                    b.attrs.push(("size".into(), (size as f64).into()));
+                }
+                out.push(b);
+            }
+            None => missing += 1,
+        }
+    }
+    if out.is_empty() {
+        out.push(new_block("paragraph", 0));
+    }
+    (out, missing)
 }
 
 #[cfg(test)]
@@ -1328,6 +1950,9 @@ mod tests {
             files: &all,
             base: "SP/",
             used: &mut used,
+            storage: None,
+            owner: "",
+            markers: Vec::new(),
         };
         let blocks = page_blocks(&page("Home", body), &mut ctx);
         (blocks, used, other)
@@ -1499,6 +2124,90 @@ print(2)</pre></div></div>
     }
 
     #[test]
+    fn storage_format_becomes_blocks() {
+        let other = Uuid::new_v4();
+        let mut storage = Storage::default();
+        storage.titles.insert("Guide".into(), (other, "200".into()));
+        storage.attachments.insert(
+            ("100".into(), "shot.png".into()),
+            "attachments/100/7/1".into(),
+        );
+        storage.users.insert("k1".into(), "Ann Lee".into());
+        let body = r#"<h2>Intro</h2>
+<p>See <ac:link><ri:page ri:content-title="Guide" /><ac:plain-text-link-body><![CDATA[the guide]]></ac:plain-text-link-body></ac:link>
+and <ac:link><ri:user ri:userkey="k1" /></ac:link> <ac:emoticon ac:name="tick" /> ok.</p>
+<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">js</ac:parameter><ac:plain-text-body><![CDATA[if (a < b) {
+  go();
+}]] ></ac:plain-text-body></ac:structured-macro>
+<ac:structured-macro ac:name="warning"><ac:parameter ac:name="title">Hot</ac:parameter><ac:rich-text-body><p>Do not touch.</p></ac:rich-text-body></ac:structured-macro>
+<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body>Done it</ac:task-body></ac:task>
+<ac:task><ac:task-id>2</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>Not yet</ac:task-body></ac:task></ac:task-list>
+<p><ac:image ac:alt="a shot"><ri:attachment ri:filename="shot.png" /></ac:image></p>
+<ac:structured-macro ac:name="children" />
+<p>Line <ac:inline-comment-marker ac:ref="r1">two</ac:inline-comment-marker> and <ac:link><ri:page ri:content-title="Guide" /></ac:link> <ac:inline-comment-marker ac:ref="r2">three</ac:inline-comment-marker></p>"#;
+        let empty = HashMap::new();
+        let files = HashSet::new();
+        let mut used = Vec::new();
+        let mut ctx = Ctx {
+            from: "",
+            pages: &empty,
+            by_id: &empty,
+            files: &files,
+            base: "",
+            used: &mut used,
+            storage: Some(&storage),
+            owner: "100",
+            markers: Vec::new(),
+        };
+        let mut blocks = storage_blocks(body, &mut ctx);
+        let markers = ctx.markers.clone();
+        let kinds: Vec<&str> = blocks.iter().map(|b| b.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "heading",
+                "paragraph",
+                "code",
+                "callout",
+                "paragraph",
+                "todo",
+                "todo",
+                "image",
+                "paragraph"
+            ]
+        );
+        assert_eq!(text(&blocks[1]), "See [the guide] and @Ann Lee ✅ ok.");
+        assert_eq!(blocks[2].code.as_deref(), Some("if (a < b) {\n  go();\n}"));
+        assert_eq!(attr(&blocks[2], "language"), Some(&Any::from("javascript")));
+        assert_eq!(text(&blocks[3]), "Hot");
+        assert_eq!(text(&blocks[4]), "Do not touch.");
+        assert_eq!(attr(&blocks[5], "checked"), Some(&Any::Bool(true)));
+        assert_eq!(text(&blocks[6]), "Not yet");
+        assert_eq!(attr(&blocks[7], "alt"), Some(&Any::from("a shot")));
+        assert_eq!(used, vec!["attachments/100/7/1".to_owned()]);
+        assert_eq!(markers, vec!["r1".to_owned(), "r2".to_owned()]);
+        let anchors = take_markers(&mut blocks);
+        assert_eq!(text(&blocks[8]), "Line two and [Guide] three");
+        // "Line " is 5 long; the mention is the second child, " three" the third.
+        assert_eq!(
+            anchors[&0],
+            Anchor {
+                block: 8,
+                start: (0, 5),
+                end: (0, 8)
+            }
+        );
+        assert_eq!(
+            anchors[&1],
+            Anchor {
+                block: 8,
+                start: (2, 1),
+                end: (2, 6)
+            }
+        );
+    }
+
+    #[test]
     fn an_empty_page_has_a_paragraph() {
         let mut used = Vec::new();
         let empty = HashMap::new();
@@ -1509,6 +2218,9 @@ print(2)</pre></div></div>
             files: &HashSet::new(),
             base: "SP/",
             used: &mut used,
+            storage: None,
+            owner: "",
+            markers: Vec::new(),
         };
         let blocks = page_blocks("<div id=main-content></div>", &mut ctx);
         assert_eq!(blocks.len(), 1);

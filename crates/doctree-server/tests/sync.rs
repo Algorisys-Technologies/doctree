@@ -6125,3 +6125,280 @@ async fn restricted_pages_may_also_need_the_page_above() {
         .await;
     assert_eq!(level(bob_token).await.as_deref(), Some("edit"));
 }
+
+#[tokio::test]
+async fn confluence_xml_exports_bring_comments_and_restrictions() {
+    use std::io::Write as _;
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let owner_id = owner["user"]["id"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let alice = join(&server, workspace, token, None).await;
+    let bob = join(&server, workspace, token, None).await;
+    let alice_id = alice["user"]["id"].as_str().unwrap();
+    let alice_email = alice["user"]["email"].as_str().unwrap();
+    let bob_token = bob["access_token"].as_str().unwrap();
+    let (status, group) = server
+        .call(
+            "POST",
+            &format!("{v1}/groups"),
+            Some(token),
+            json!({"name": "Finance", "members": []}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+
+    // An XML export: Home (with an inline comment thread, resolved, and its
+    // picture) and Secrets under it (only alice may edit it, the finance
+    // group view it, and a footer comment by someone not in the workspace).
+    let entities = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<hibernate-generic>
+<object class="Page" package="p"><id name="id">10</id>
+<property name="title"><![CDATA[Home]]></property>
+<collection name="bodyContents"><element class="BodyContent" package="c"><id name="id">100</id></element></collection>
+<property name="contentStatus"><![CDATA[current]]></property></object>
+<object class="Page" package="p"><id name="id">13</id>
+<property name="title"><![CDATA[Secrets]]></property>
+<property name="parent" class="Page" package="p"><id name="id">10</id></property>
+<collection name="bodyContents"><element class="BodyContent" package="c"><id name="id">101</id></element></collection>
+<property name="contentStatus"><![CDATA[current]]></property></object>
+<object class="BodyContent" package="c"><id name="id">100</id><property name="bodyType">2</property>
+<property name="body"><![CDATA[<p>Hi <ac:inline-comment-marker ac:ref="m1">there</ac:inline-comment-marker>, see <ac:link><ri:page ri:content-title="Secrets" /></ac:link>.</p><ac:image><ri:attachment ri:filename="dot.png" /></ac:image>]]></property></object>
+<object class="BodyContent" package="c"><id name="id">101</id><property name="bodyType">2</property>
+<property name="body"><![CDATA[<p>The numbers.</p>]]></property></object>
+<object class="Attachment" package="p"><id name="id">200</id>
+<property name="title"><![CDATA[dot.png]]></property><property name="version">1</property>
+<property name="containerContent" class="Page" package="p"><id name="id">10</id></property></object>
+<object class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-alice]]></id>
+<property name="name"><![CDATA[alice]]></property><property name="email"><![CDATA[{alice_email}]]></property></object>
+<object class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-sam]]></id>
+<property name="name"><![CDATA[sam@elsewhere.test]]></property></object>
+<object class="Comment" package="p"><id name="id">300</id>
+<collection name="bodyContents"><element class="BodyContent" package="c"><id name="id">301</id></element></collection>
+<collection name="contentProperties"><element class="ContentProperty" package="c"><id name="id">400</id></element><element class="ContentProperty" package="c"><id name="id">401</id></element><element class="ContentProperty" package="c"><id name="id">402</id></element></collection>
+<property name="creator" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-alice]]></id></property>
+<property name="creationDate">2024-01-02 10:00:00.000</property>
+<property name="containerContent" class="Page" package="p"><id name="id">10</id></property></object>
+<object class="Comment" package="p"><id name="id">302</id>
+<collection name="bodyContents"><element class="BodyContent" package="c"><id name="id">303</id></element></collection>
+<property name="creator" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-sam]]></id></property>
+<property name="creationDate">2024-01-03 10:00:00.000</property>
+<property name="parent" class="Comment" package="p"><id name="id">300</id></property>
+<property name="containerContent" class="Page" package="p"><id name="id">10</id></property></object>
+<object class="Comment" package="p"><id name="id">304</id>
+<collection name="bodyContents"><element class="BodyContent" package="c"><id name="id">305</id></element></collection>
+<property name="creator" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-sam]]></id></property>
+<property name="creationDate">2024-01-04 10:00:00.000</property>
+<property name="containerContent" class="Page" package="p"><id name="id">13</id></property></object>
+<object class="BodyContent" package="c"><id name="id">301</id><property name="body"><![CDATA[<p>Who?</p>]]></property></object>
+<object class="BodyContent" package="c"><id name="id">303</id><property name="body"><![CDATA[<p>Everyone.</p>]]></property></object>
+<object class="BodyContent" package="c"><id name="id">305</id><property name="body"><![CDATA[<p>Up 5%.</p>]]></property></object>
+<object class="ContentProperty" package="c"><id name="id">400</id><property name="name"><![CDATA[inline-marker-ref]]></property><property name="stringValue"><![CDATA[m1]]></property></object>
+<object class="ContentProperty" package="c"><id name="id">401</id><property name="name"><![CDATA[inline-original-selection]]></property><property name="stringValue"><![CDATA[there]]></property></object>
+<object class="ContentProperty" package="c"><id name="id">402</id><property name="name"><![CDATA[status]]></property><property name="stringValue"><![CDATA[resolved]]></property></object>
+<object class="ContentPermissionSet" package="s"><id name="id">500</id><property name="type"><![CDATA[View]]></property>
+<property name="owningContent" class="Page" package="p"><id name="id">13</id></property></object>
+<object class="ContentPermissionSet" package="s"><id name="id">510</id><property name="type"><![CDATA[Edit]]></property>
+<property name="owningContent" class="Page" package="p"><id name="id">13</id></property></object>
+<object class="ContentPermission" package="s"><id name="id">501</id><property name="type">View</property>
+<property name="userSubject" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-alice]]></id></property>
+<property name="owningSet" class="ContentPermissionSet" package="s"><id name="id">500</id></property></object>
+<object class="ContentPermission" package="s"><id name="id">502</id><property name="type">View</property>
+<property name="groupName"><![CDATA[finance]]></property>
+<property name="owningSet" class="ContentPermissionSet" package="s"><id name="id">500</id></property></object>
+<object class="ContentPermission" package="s"><id name="id">503</id><property name="type">View</property>
+<property name="userSubject" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-sam]]></id></property>
+<property name="owningSet" class="ContentPermissionSet" package="s"><id name="id">500</id></property></object>
+<object class="ContentPermission" package="s"><id name="id">511</id><property name="type">Edit</property>
+<property name="userSubject" class="ConfluenceUserImpl" package="u"><id name="key"><![CDATA[k-alice]]></id></property>
+<property name="owningSet" class="ContentPermissionSet" package="s"><id name="id">510</id></property></object>
+</hibernate-generic>"#
+    );
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+    ];
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    for (name, bytes) in [
+        ("entities.xml", entities.as_bytes()),
+        ("attachments/10/200/1", png),
+        (
+            "exportDescriptor.properties",
+            b"exportType=space".as_slice(),
+        ),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    let (status, _, body) = server
+        .raw(
+            "POST",
+            &format!("{v1}/import/confluence"),
+            token,
+            out.into_inner(),
+        )
+        .await;
+    let made: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        (
+            &made["pages"],
+            &made["files"],
+            &made["comments"],
+            &made["restricted"]
+        ),
+        (&json!(2), &json!(1), &json!(3), &json!(1))
+    );
+    assert_eq!(made["people_not_found"], json!(["sam@elsewhere.test"]));
+
+    let (_, tree) = server
+        .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
+        .await;
+    let find = |name: &str| {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}: {tree}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (home, secrets) = (find("Home"), find("Secrets"));
+    let (_, page) = server
+        .call(
+            "GET",
+            &format!("{v1}/pages/{home}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    let md = page["markdown"].as_str().unwrap();
+    assert!(md.starts_with("Hi there, see Secrets."), "{md}");
+    assert!(md.contains("doctree-file:"), "{md}");
+
+    // The inline thread: on "there", resolved, alice's and then sam's (by
+    // the importer, with sam's name).
+    let (status, threads) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/docs/{home}/comments"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threads}");
+    let t = &threads["threads"][0];
+    assert_eq!(t["quote"], "there");
+    assert!(t["resolvedAt"].is_string(), "{t}");
+    assert!(!t["anchorStart"].as_str().unwrap().is_empty());
+    let said: Vec<(&str, &str)> = t["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["authorId"].as_str().unwrap(), c["body"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            (alice_id, "Who?"),
+            (owner_id, "sam@elsewhere.test wrote:\nEveryone.")
+        ]
+    );
+
+    // Secrets: restricted to alice (edit) and the group (view); its footer
+    // comment is on a heading at its end.
+    let (status, perms) = server
+        .call(
+            "GET",
+            &format!("{v1}/pages/{secrets}/permissions"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{perms}");
+    assert_eq!(perms["restricted"], true);
+    let mut access: Vec<(String, String)> = perms["access"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["name"].as_str().unwrap().to_owned(),
+                g["level"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    access.sort();
+    let alice_name = perms["access"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == alice_id)
+        .map(|g| g["name"].as_str().unwrap().to_owned())
+        .expect("alice is on the list");
+    let mut want = vec![
+        ("Finance".to_owned(), "view".to_owned()),
+        (alice_name, "edit".to_owned()),
+    ];
+    // And the importer, who may edit it.
+    want.push((
+        perms["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == owner_id)
+            .map(|g| g["name"].as_str().unwrap().to_owned())
+            .expect("the importer is on the list"),
+        "edit".to_owned(),
+    ));
+    want.sort();
+    assert_eq!(access, want);
+    let (status, _) = server
+        .call(
+            "GET",
+            &format!("{v1}/pages/{secrets}"),
+            Some(bob_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, page) = server
+        .call(
+            "GET",
+            &format!("{v1}/pages/{secrets}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert!(
+        page["markdown"]
+            .as_str()
+            .unwrap()
+            .trim_end()
+            .ends_with("## Comments"),
+        "{page}"
+    );
+    let (_, threads) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/docs/{secrets}/comments"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        threads["threads"][0]["comments"][0]["body"],
+        "sam@elsewhere.test wrote:\nUp 5%."
+    );
+    let _ = group;
+}

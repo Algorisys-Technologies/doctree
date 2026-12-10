@@ -46,11 +46,14 @@ web, the desktop and mobile.
   sidebar's import. Pages keep their nesting, pictures and links between
   them. Databases keep their rows and the rows' pages. Other apps can do the
   same through the API (`POST /api/v1/workspaces/{id}/import/notion`).
-- Confluence import: export a space as HTML (Space settings → Export space)
-  and pick the .zip in the sidebar's import. Pages keep their tree, text,
-  tables, code, panels, expands, task lists, pictures and attachments, and
-  links between them become page mentions. The server does the work, so it
-  is also in the API (`POST /api/v1/workspaces/{id}/import/confluence`).
+- Confluence import: export a space as HTML or XML (Space settings → Export
+  space) and pick the .zip in the sidebar's import. Pages keep their tree,
+  text, tables, code, panels, expands, task lists, pictures and attachments,
+  and links between them become page mentions. An XML export also brings
+  comments (inline ones on the text they were on, resolved ones resolved)
+  and page restrictions, matched to this workspace's members by email and to
+  groups by name. The server does the work, so it is also in the API
+  (`POST /api/v1/workspaces/{id}/import/confluence`).
 - HTML export, and "Print or save as PDF" through the browser's print dialog.
   The HTML is one file, with pictures inside. The API exports documents too
   (`GET /api/v1/workspaces/{id}/pages/{page}/export?format=html|markdown`).

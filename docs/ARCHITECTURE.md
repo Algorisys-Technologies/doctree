@@ -851,6 +851,52 @@ added to the tree in one folder update) are the Notion import's. The HTML
 export has no comments and no page restrictions; the XML export does.
 The import is in the audit log (`workspace.imported`, `source: confluence`).
 
+### XML exports
+
+A ZIP with an `entities.xml` in its top folder is an XML export
+(`crates/doctree-server/src/api/confluence_xml.rs`; the app checks for it the
+same way). `entities.xml` is Confluence's database as Hibernate objects. It
+is read as a stream (`quick-xml`), and only these classes are kept: Page,
+BodyContent, Comment, Attachment, ConfluenceUserImpl, InternalUser,
+ContentPermissionSet, ContentPermission, ContentProperty and Space.
+
+1. Pages: only current ones (no old versions, drafts or deleted pages).
+   Children are ordered by `position`, then title. With more than one space,
+   each space gets a page with its pages under it.
+2. Bodies are in the storage format (XHTML with `ac:`/`ri:` elements). It
+   goes through the HTML import's converter, plus the storage elements:
+   links to pages (by title), users, attachments; pictures; emoticons; task
+   lists; layouts; and the macros (code, panels, expand, toc, status, jira,
+   view-file). Live macros (children, recently updated, …) are left out.
+   Others keep their body.
+3. Attachments are at `attachments/<page>/<attachment>/<version>`: that
+   version's file, or the newest one there.
+4. Comments become threads. A reply joins its first comment's thread.
+   - Inline comments: the text inside the `ac:inline-comment-marker` with
+     the thread's `inline-marker-ref` gets the thread's anchor. The marker
+     is turned into private-use characters while converting, then taken out
+     with its place noted (`take_markers`). The doc is written with UTF-16
+     offsets so that `sticky_index` gives the same Yjs relative positions
+     the app makes.
+   - Other comments, and inline ones whose marker is gone (Confluence takes
+     resolved ones out of the text), are on a "Comments" heading added at
+     the end of the page.
+   - A comment by a member (matched by email) is theirs. Otherwise it is the
+     importer's, starting "Name wrote:". Threads marked `resolved` or
+     `dangling` are resolved. Comments are made in order, one transaction
+     each, so their times keep that order; Confluence's dates are not kept.
+5. Restrictions: a page with a View list is restricted (through the
+   permissions endpoint, outer pages first; an inner one inherits when a
+   page above it is restricted). People on it may edit if the page has no
+   Edit list or they are on it, else view. People are matched by email, and
+   guests are left off; groups are matched by name. A page with only an Edit
+   list stays open, since a restricted page cannot be open to all for
+   viewing.
+
+The response counts comments and restricted pages, and lists the people and
+groups it could not match (`people_not_found`); the app shows them so they
+can be invited.
+
 ## Workspace backups
 
 `crates/doctree-server/src/backup.rs`. A backup is a ZIP:

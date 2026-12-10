@@ -509,6 +509,17 @@ impl Export {
         Ok(export)
     }
 
+    /// A file of the export, to read as it unpacks.
+    pub(super) fn reader(&mut self, path: &str) -> ApiResult<impl Read + '_> {
+        let (a, i) = *self
+            .files
+            .get(path)
+            .ok_or_else(|| bad_export(format!("{path} is not in the export.")))?;
+        self.archives[a]
+            .by_index(i)
+            .map_err(|e| bad_export(format!("The export cannot be read: {e}")))
+    }
+
     pub(super) fn read(&mut self, path: &str, max: u64) -> ApiResult<Vec<u8>> {
         let (a, i) = *self
             .files

@@ -323,8 +323,17 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
           if (session && (await isConfluenceExport(readZip(new Uint8Array(await file.arrayBuffer()))))) {
             const mine = parent === folder.privateRootId;
             const r = await session.importConfluence(props.ws.id, file, mine ? { private: true } : { parentId: parent });
-            const missing = r.missing_files ? ` ${r.missing_files} attachments could not be stored.` : "";
-            toast.success(`Imported ${r.pages} ${r.pages === 1 ? "page" : "pages"} from Confluence.${missing}`);
+            const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+            const parts = [plural(r.pages, "page", "pages")];
+            if (r.comments) parts.push(plural(r.comments, "comment", "comments"));
+            const restricted = r.restricted ? ` ${plural(r.restricted, "page is", "pages are")} restricted as in Confluence.` : "";
+            const missing = r.missing_files ? ` ${plural(r.missing_files, "attachment", "attachments")} could not be stored.` : "";
+            toast.success(`Imported ${parts.join(" and ")} from Confluence.${restricted}${missing}`);
+            if (r.people_not_found.length)
+              toast(
+                `Not in this workspace: ${r.people_not_found.slice(0, 5).join(", ")}${r.people_not_found.length > 5 ? ` and ${r.people_not_found.length - 5} more` : ""}. Their comments are under your name, starting with theirs, and they are not on any restricted page.`,
+                { duration: 20000 },
+              );
             if (r.first_id) ids.push(r.first_id);
             continue;
           }

@@ -43,6 +43,8 @@ tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Confluence imports: HTML pages (already built for the desktop app's Tauri).
 dom_query = "0.30"
+# Confluence XML exports: entities.xml (already built for object_store).
+quick-xml = "0.38"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

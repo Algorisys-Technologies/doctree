@@ -1084,6 +1084,7 @@ dependencies = [
  "prost",
  "pulldown-cmark",
  "pulldown-cmark-escape",
+ "quick-xml 0.38.4",
  "regex",
  "reqwest 0.12.28",
  "serde",

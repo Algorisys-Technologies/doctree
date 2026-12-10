@@ -414,23 +414,24 @@ pub async fn store_picture(
     }
     Ok(store_bytes(state, workspace, user, bytes, name)
         .await?
-        .map(|(src, _)| src))
+        .map(|(src, _, _)| src))
 }
 
 /// Store any file the server was given (an import's attachment) as `user`'s
-/// upload. Returns its `src` and size, or None when it is empty or too
-/// large. Out of space is an error.
+/// upload. Returns its `src`, size, and whether it is a picture; None when
+/// it is empty or too large. Out of space is an error.
 pub async fn store_bytes(
     state: &AppState,
     workspace: Uuid,
     user: Uuid,
     bytes: bytes::Bytes,
     name: &str,
-) -> ApiResult<Option<(String, i64)>> {
+) -> ApiResult<Option<(String, i64, bool)>> {
     if bytes.is_empty() || bytes.len() as u64 > state.max_upload_bytes {
         return Ok(None);
     }
-    let content_type = sniff_image(&bytes).unwrap_or_else(|| sniff_other(&bytes));
+    let picture = sniff_image(&bytes);
+    let content_type = picture.unwrap_or_else(|| sniff_other(&bytes));
     let db = state.db()?;
     let size = bytes.len() as i64;
     if doctree_db::workspace_file_bytes(db, workspace).await? + size > WORKSPACE_QUOTA_BYTES {
@@ -454,7 +455,11 @@ pub async fn store_bytes(
         &clean_name(name),
     )
     .await?;
-    Ok(Some((format!("doctree-file:{workspace}/{id}"), size)))
+    Ok(Some((
+        format!("doctree-file:{workspace}/{id}"),
+        size,
+        picture.is_some(),
+    )))
 }
 
 /// `GET /api/workspaces/{id}/files/{file}`.

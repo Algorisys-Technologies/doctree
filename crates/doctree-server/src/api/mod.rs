@@ -7,6 +7,7 @@
 
 pub mod caller;
 pub mod confluence;
+pub mod confluence_xml;
 pub mod databases;
 pub mod groups;
 pub mod notion;

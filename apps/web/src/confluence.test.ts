@@ -15,6 +15,9 @@ describe("isConfluenceExport", () => {
     expect(await isConfluenceExport(files("index.html", "12.html"))).toBe(true);
     // Attachments, and other files, may be anything: Markdown and CSV too.
     expect(await isConfluenceExport(files("Docs/index.html", "Docs/12.html", "Docs/attachments/12/3.csv", "Docs/x.md"))).toBe(true);
+    // The XML export.
+    expect(await isConfluenceExport(files("entities.xml", "exportDescriptor.properties", "attachments/1/2/1"))).toBe(true);
+    expect(await isConfluenceExport(files("a/b/entities.xml"))).toBe(false);
   });
   test("is not fooled by Notion's exports or lone pages", async () => {
     // Notion's index.html is not Confluence's.
