@@ -145,6 +145,8 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
     attributes: { class: "zbe-editor", spellcheck: "true" },
     // `this`, not `view`: plugins (y-prosemirror) dispatch while the view is still being constructed.
     dispatchTransaction(this: EditorView, tr) {
+      // y-prosemirror may still dispatch (on a timer) once the view is gone.
+      if (this.isDestroyed) return;
       this.updateState(this.state.apply(tr));
       opts.onUpdate?.(this);
     },
@@ -167,8 +169,9 @@ export function createBlockEditor(mount: HTMLElement, opts: BlockEditorOptions):
       for (const v of mentionViews) v.refresh();
     },
     destroy() {
-      view.destroy();
+      // The binding first, so it stops writing to the view.
       adapter.destroy?.();
+      view.destroy();
     },
   };
 }
