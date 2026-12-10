@@ -196,6 +196,64 @@ pub async fn set_role(
     }))
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct OwnerChange {
+    /// The member or admin who becomes the owner.
+    pub user_id: Uuid,
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/workspaces/{workspace}/owner",
+    tag = "workspace",
+    params(("workspace" = Uuid, Path)),
+    request_body = OwnerChange,
+    responses(
+        (status = 204, description = "They own it now; the caller is an admin"),
+        (status = 400, body = ErrorBody, description = "Not a member or admin of the workspace, a bot, or the caller"),
+        (status = 403, body = ErrorBody, description = "Only the owner hands the workspace over")
+    ),
+    security(("token" = []))
+)]
+/// Hand the workspace over to a member or admin. The owner becomes an admin.
+/// Owner only, and not with an API token.
+pub async fn transfer_owner(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(workspace): Path<Uuid>,
+    Json(body): Json<OwnerChange>,
+) -> ApiResult<axum::http::StatusCode> {
+    use crate::error::ApiError;
+    caller.check_write(&state, workspace).await?;
+    if caller.token_workspace.is_some()
+        || crate::workspaces::require_role(&state, workspace, caller.user).await? != "owner"
+    {
+        return Err(ApiError::forbidden());
+    }
+    let db = state.db()?;
+    if !doctree_db::transfer_owner(db, workspace, caller.user, body.user_id).await? {
+        return Err(ApiError::bad_request(
+            "bad_owner",
+            "Hand the workspace over to one of its members or admins.",
+        ));
+    }
+    let email = doctree_db::members(db, workspace)
+        .await?
+        .into_iter()
+        .find(|m| m.user_id == body.user_id)
+        .map(|m| m.email);
+    crate::access::changed(&state, workspace);
+    crate::audit::record(
+        &state,
+        workspace,
+        Some(caller.user),
+        "member.made_owner",
+        serde_json::json!({"user": body.user_id, "email": email}),
+    )
+    .await;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(
     delete,
     path = "/api/v1/workspaces/{workspace}/members/{user}",
@@ -461,6 +519,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         members,
         set_role,
         remove_member,
+        transfer_owner,
         groups::list,
         groups::create,
         groups::rename,
@@ -538,6 +597,7 @@ pub fn routes() -> Router<AppState> {
             &format!("{ws}/members/{{user}}"),
             patch(set_role).delete(remove_member),
         )
+        .route(&format!("{ws}/owner"), axum::routing::put(transfer_owner))
         .route(
             &format!("{ws}/groups"),
             get(groups::list).post(groups::create),

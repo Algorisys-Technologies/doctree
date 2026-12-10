@@ -570,6 +570,11 @@ export class Session {
   }
 
   /** Make a member an admin, or an admin a member again (the owner only). */
+  /** Hand the workspace over to a member or admin; we become an admin. */
+  transferOwner(workspaceId: string, userId: string) {
+    return this.authed<void>(`/api/v1/workspaces/${workspaceId}/owner`, { method: "PUT", body: JSON.stringify({ user_id: userId }) });
+  }
+
   /** Take someone out of the workspace; with our own id, leave it. */
   removeMember(workspaceId: string, userId: string) {
     return this.authed<void>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, { method: "DELETE" });

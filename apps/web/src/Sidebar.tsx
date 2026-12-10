@@ -566,6 +566,13 @@ export function Sidebar(props: { ws: Workspace; onSignIn(): void; onSignOut(): v
                 open={sharing()}
                 onOpenChange={setSharing}
                 onLeft={() => void leftWorkspace()}
+                onOwnerChanged={() => {
+                  const session = props.ws.session;
+                  if (!session) return;
+                  toast.success("You handed the workspace over. You are an admin now.");
+                  // Open it again with our new role.
+                  void session.refreshMe().finally(() => props.onSwitch(props.ws.id));
+                }}
               />
               <ProfileDialog
                 session={props.ws.session}

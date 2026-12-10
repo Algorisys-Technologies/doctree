@@ -36,6 +36,8 @@ export function ShareDialog(props: {
   onOpenChange(open: boolean): void;
   /** We left the workspace. */
   onLeft(): void;
+  /** We handed the workspace over: we are an admin now. */
+  onOwnerChanged(): void;
 }) {
   const [members, { refetch }] = createResource(
     () => (props.open ? props.workspaceId : null),
@@ -73,6 +75,24 @@ export function ShareDialog(props: {
       await refetch();
     } catch (err) {
       setRemoving(null);
+      setError(err instanceof ApiError ? err.message : "Could not reach the server.");
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+  const [handing, setHanding] = createSignal<Member | null>(null);
+  const handOver = async () => {
+    const m = handing();
+    if (!m) return;
+    setRemoveBusy(true);
+    setError("");
+    try {
+      await props.session.transferOwner(props.workspaceId, m.user_id);
+      setHanding(null);
+      props.onOpenChange(false);
+      props.onOwnerChanged();
+    } catch (err) {
+      setHanding(null);
       setError(err instanceof ApiError ? err.message : "Could not reach the server.");
     } finally {
       setRemoveBusy(false);
@@ -146,10 +166,18 @@ export function ShareDialog(props: {
                     class="dt-role"
                     aria-label={`Role of ${m.name || m.email}`}
                     value={m.role}
-                    onChange={(e) => void changeRole(m, e.currentTarget.value as "admin" | "member")}
+                    onChange={(e) => {
+                      const role = e.currentTarget.value;
+                      if (role === "owner") {
+                        // Nothing changes until it is confirmed.
+                        e.currentTarget.value = m.role;
+                        setHanding(m);
+                      } else void changeRole(m, role as "admin" | "member");
+                    }}
                   >
                     <option value="member">Member</option>
                     <option value="admin">Admin</option>
+                    <option value="owner">Owner…</option>
                   </NativeSelect>
                 </Show>
                 <Show when={mayRemove(m)}>
@@ -205,6 +233,25 @@ export function ShareDialog(props: {
             </AlertDialogCancel>
             <Button color="error" loading={removeBusy()} onClick={() => void remove()}>
               {removing()?.user_id === me() ? "Leave" : "Remove"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={handing() !== null} onOpenChange={(open) => !open && setHanding(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Make {handing()?.name || handing()?.email} the owner?</AlertDialogTitle>
+            <AlertDialogDescription>
+              A workspace has one owner. They will own it, and you will be an admin: you keep managing people, groups and
+              permissions, but only they can change roles or hand it on again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel as={Button} variant="ghost">
+              Cancel
+            </AlertDialogCancel>
+            <Button color="error" loading={removeBusy()} onClick={() => void handOver()}>
+              Make them the owner
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

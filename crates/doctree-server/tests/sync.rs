@@ -5643,3 +5643,97 @@ async fn members_are_removed_by_owners_and_admins_or_leave() {
         "{actions:?}"
     );
 }
+
+#[tokio::test]
+async fn owners_hand_the_workspace_over() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let owner_id = owner["user"]["id"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let a = join(&server, workspace, token, None).await;
+    let a_token = a["access_token"].as_str().unwrap();
+    let a_id = a["user"]["id"].as_str().unwrap();
+    let put = |who: &str| json!({ "user_id": who });
+
+    // Only the owner hands it over, to a member or admin, not to themselves.
+    let (status, _) = server
+        .call("PUT", &format!("{v1}/owner"), Some(a_token), put(a_id))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = server
+        .call("PUT", &format!("{v1}/owner"), Some(token), put(owner_id))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = server
+        .call(
+            "PUT",
+            &format!("{v1}/owner"),
+            Some(token),
+            put(&Uuid::new_v4().to_string()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = server
+        .call("PUT", &format!("{v1}/owner"), Some(token), put(a_id))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, members) = server
+        .call("GET", &format!("{v1}/members"), Some(token), Value::Null)
+        .await;
+    let role = |id: &str| {
+        members
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["user_id"] == id)
+            .unwrap()["role"]
+            .clone()
+    };
+    assert_eq!(role(a_id), "owner");
+    assert_eq!(role(owner_id), "admin");
+    // The old owner cannot take it back.
+    let (status, _) = server
+        .call("PUT", &format!("{v1}/owner"), Some(token), put(owner_id))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // The former owner may now leave; the new one may not.
+    let (status, _) = server
+        .call(
+            "DELETE",
+            &format!("{v1}/members/{a_id}"),
+            Some(a_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, log) = server
+        .call(
+            "GET",
+            &format!("{v1}/audit?action=member."),
+            Some(a_token),
+            Value::Null,
+        )
+        .await;
+    assert!(
+        log["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "member.made_owner"),
+        "{log}"
+    );
+    let (status, _) = server
+        .call(
+            "DELETE",
+            &format!("{v1}/members/{owner_id}"),
+            Some(token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}

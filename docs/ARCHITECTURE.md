@@ -872,6 +872,11 @@ do what owners do, except changing roles, which only the owner does.
 Groups (`user_group`, `group_member`) are sets of members; owners and admins
 manage them (`api/groups.rs`).
 
+The owner hands the workspace over with `PUT /api/v1/workspaces/{id}/owner`
+(`doctree_db::transfer_owner`, one transaction with the workspace row
+locked): the member or admin named becomes the owner, and the old owner an
+admin. API tokens cannot do it.
+
 Removing someone (`DELETE /api/v1/workspaces/{id}/members/{user}`, or
 leaving with your own id) deletes their membership with their groups,
 restricted pages' entries, page grants, personal API tokens, reminders and

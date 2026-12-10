@@ -596,6 +596,52 @@ pub async fn set_member_role(
     .await
 }
 
+/// Make `to` (a member or admin, not a bot) the workspace's owner; `from`,
+/// its owner now, becomes an admin. False when `from` is not the owner or
+/// `to` cannot own it.
+pub async fn transfer_owner(
+    pool: &PgPool,
+    workspace: Uuid,
+    from: Uuid,
+    to: Uuid,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    // One transfer at a time per workspace.
+    sqlx::query("SELECT 1 FROM workspace WHERE id = $1 FOR UPDATE")
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await?;
+    let ok: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_member WHERE workspace_id = $1 AND user_id = $2 AND role = 'owner')
+            AND EXISTS (SELECT 1 FROM workspace_member m JOIN app_user u ON u.id = m.user_id
+                        WHERE m.workspace_id = $1 AND m.user_id = $3 AND m.role IN ('member', 'admin') AND NOT u.bot)",
+    )
+    .bind(workspace)
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !ok || from == to {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE workspace_member SET role = CASE WHEN user_id = $2 THEN 'admin'::member_role ELSE 'owner'::member_role END
+         WHERE workspace_id = $1 AND user_id IN ($2, $3)",
+    )
+    .bind(workspace)
+    .bind(from)
+    .bind(to)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE workspace SET owner_id = $2 WHERE id = $1")
+        .bind(workspace)
+        .bind(to)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Take someone out of a workspace, with what was theirs in it: groups,
 /// restricted pages' entries, page grants, personal API tokens, reminders
 /// and inbox entries. Their private pages stay, for if they come back.

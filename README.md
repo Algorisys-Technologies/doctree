@@ -95,6 +95,8 @@ web, the desktop and mobile.
 - Groups of members, such as teams. Owners and admins make them.
 - Remove people from a workspace (owners anyone, admins members and guests),
   or leave one yourself, from Share. Their open pages close at once.
+- Hand a workspace over to another member: choose "Owner…" as their role in
+  Share. You become an admin.
 - Restricted pages: limit a page and everything under it (a whole space, or
   any page) to people and groups, who can view, comment or edit. Others do
   not see it at all. Owners and admins can always open it. Use
