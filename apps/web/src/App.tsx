@@ -1,6 +1,7 @@
 import { Match, Show, Switch, createResource, createSignal, onCleanup } from "solid-js";
 import { Button, SidebarProvider, Toaster } from "@algorisys/zen-ui-solid";
 import { ApiError, Session, defaultServer } from "./api";
+import { AppStatusBar } from "./AppStatusBar";
 import { AuthScreen } from "./AuthScreen";
 import { PageView } from "./PageView";
 import { DatabasePage } from "./database/DatabasePage";
@@ -192,50 +193,53 @@ export function App() {
             current = w;
             return (
               <SidebarProvider overlay={{ below: 720 }}>
-                <div class="dt-shell">
-                  <Sidebar
-                    ws={w}
-                    onSignIn={() => switchTo({ kind: "auth" })}
-                    onSignOut={() => w.session && void signOut(w.session)}
-                    onSwitch={(id) => {
-                      if (!w.session) return;
-                      w.session.select(id);
-                      switchTo({ kind: "cloud", session: w.session });
-                    }}
-                  />
-                  <main class="dt-main">
-                    <MobileBar ws={w} onFind={openQuickFind} />
-                    <QuickFind ws={w} open={findOpen()} onOpenChange={setFindOpen} />
-                    <AiPanel />
-                    <Show when={canAsk(w)}>
-                      <AskPanel ws={w} />
-                    </Show>
-                    <Show when={w.session}>
-                      <InboxPanel ws={w} />
-                    </Show>
-                    <Show when={w.status() === "unauthorized"}>
-                      <div class="dt-banner">
-                        Your session ended, so changes are saved on this device only.
-                        <Button size="sm" variant="outline" onClick={() => switchTo({ kind: "auth", reason: "Sign in again to sync." })}>
-                          Sign in
-                        </Button>
-                      </div>
-                    </Show>
-                    <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
-                      <Match
-                        when={(() => {
-                          const r = route();
-                          return r.name === "page" ? r.id : null;
-                        })()}
-                        keyed
-                      >
-                        {(id) => <PageRoute ws={w} id={id} />}
-                      </Match>
-                      <Match when={route().name === "trash"}>
-                        <TrashView ws={w} />
-                      </Match>
-                    </Switch>
-                  </main>
+                <div class="dt-frame">
+                  <div class="dt-shell">
+                    <Sidebar
+                      ws={w}
+                      onSignIn={() => switchTo({ kind: "auth" })}
+                      onSignOut={() => w.session && void signOut(w.session)}
+                      onSwitch={(id) => {
+                        if (!w.session) return;
+                        w.session.select(id);
+                        switchTo({ kind: "cloud", session: w.session });
+                      }}
+                    />
+                    <main class="dt-main">
+                      <MobileBar ws={w} onFind={openQuickFind} />
+                      <QuickFind ws={w} open={findOpen()} onOpenChange={setFindOpen} />
+                      <AiPanel />
+                      <Show when={canAsk(w)}>
+                        <AskPanel ws={w} />
+                      </Show>
+                      <Show when={w.session}>
+                        <InboxPanel ws={w} />
+                      </Show>
+                      <Show when={w.status() === "unauthorized"}>
+                        <div class="dt-banner">
+                          Your session ended, so changes are saved on this device only.
+                          <Button size="sm" variant="outline" onClick={() => switchTo({ kind: "auth", reason: "Sign in again to sync." })}>
+                            Sign in
+                          </Button>
+                        </div>
+                      </Show>
+                      <Switch fallback={<p class="dt-empty">Pick a page in the sidebar, or add one with +.</p>}>
+                        <Match
+                          when={(() => {
+                            const r = route();
+                            return r.name === "page" ? r.id : null;
+                          })()}
+                          keyed
+                        >
+                          {(id) => <PageRoute ws={w} id={id} />}
+                        </Match>
+                        <Match when={route().name === "trash"}>
+                          <TrashView ws={w} />
+                        </Match>
+                      </Switch>
+                    </main>
+                  </div>
+                  <AppStatusBar />
                 </div>
               </SidebarProvider>
             );

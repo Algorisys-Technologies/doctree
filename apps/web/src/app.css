@@ -5,7 +5,9 @@ body {
   background: var(--zen-color-background);
   color: var(--zen-color-foreground);
 }
-.dt-shell { display: flex; height: 100%; }
+.dt-frame { display: flex; flex-direction: column; height: 100%; }
+.dt-shell { display: flex; flex: 1; min-height: 0; }
+.dt-statusbar { flex: none; }
 .dt-sidebar { width: 272px; flex: none; border-right: 1px solid var(--zen-color-border); }
 .dt-search { padding: 4px 8px 8px; }
 .dt-space { padding: 4px 4px 8px; }
