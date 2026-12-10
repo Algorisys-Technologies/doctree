@@ -965,6 +965,12 @@ Events:
 A webhook takes every event, or the names or prefixes it lists (`member`,
 `content.changed`).
 
+An event about a page (`data.doc`, `data.page` or `data.detail.page`) goes
+only to webhooks whose maker may open that page now: not another member's
+private page, and a restricted page only if the maker is on its list (or an
+owner or admin). A webhook whose maker has left gets no such events.
+`doctree_db::queue_deliveries` checks this per webhook when it queues.
+
 Each event for each webhook is a `webhook_delivery` row. The worker claims due
 rows with `FOR UPDATE SKIP LOCKED`, and moves `next_at` two minutes ahead
 while it sends them. Each request is a POST of

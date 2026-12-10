@@ -160,7 +160,16 @@ fn payload(id: Uuid, workspace: Uuid, event: &str, data: &Value) -> String {
     .to_string()
 }
 
-/// Send `event` to the workspace's webhooks that want it.
+/// The page an event is about, if any: `doc` (edits), `page` (comments), or
+/// an audit entry's `detail.page`.
+fn doc_of(data: &Value) -> Option<Uuid> {
+    [&data["doc"], &data["page"], &data["detail"]["page"]]
+        .into_iter()
+        .find_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s).ok()))
+}
+
+/// Send `event` to the workspace's webhooks that want it, and whose maker may
+/// open the page it is about.
 pub async fn emit(state: &AppState, workspace: Uuid, event: &str, data: Value) {
     if !state.webhooks.has_webhooks(workspace) {
         return;
@@ -172,6 +181,7 @@ pub async fn emit(state: &AppState, workspace: Uuid, event: &str, data: Value) {
         db,
         workspace,
         event,
+        doc_of(&data),
         |subs| wants(subs, event),
         |id| payload(id, workspace, event, &data),
     )

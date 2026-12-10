@@ -291,7 +291,9 @@ of up to 8 GB; raise the reverse proxy's limit for
 ### Webhooks
 
 Webhooks call public addresses only. On a private network, set
-`DOCTREE_WEBHOOKS_ALLOW_PRIVATE=1` to let them call addresses there too.
+`DOCTREE_WEBHOOKS_ALLOW_PRIVATE=1` to let them call addresses there too. A
+webhook hears of a restricted page only while the person who made it can
+open that page.
 
 ## Licence
 

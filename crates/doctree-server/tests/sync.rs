@@ -5856,3 +5856,144 @@ async fn restricted_pages_are_shared_with_guests_by_their_editors() {
     let (_, listed) = server.call("GET", &guests, Some(token), Value::Null).await;
     assert_eq!(listed["guests"].as_array().unwrap().len(), 1, "{listed}");
 }
+
+#[tokio::test]
+async fn webhooks_hear_of_restricted_pages_only_if_their_maker_may_open_them() {
+    let Some(server) = start_tweaked(|s| {
+        let s = s.with_webhook_settings(doctree_server::webhooks::Settings {
+            allow_private: true,
+            debounce: Duration::from_millis(200),
+        });
+        doctree_server::webhooks::spawn(s.clone());
+        s
+    })
+    .await
+    else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    // A webhook made by an admin who is a member again by now, and one by the owner.
+    let admin = join(&server, workspace, token, None).await;
+    let admin_token = admin["access_token"].as_str().unwrap();
+    let admin_id = admin["user"]["id"].as_str().unwrap();
+    server
+        .call(
+            "PATCH",
+            &format!("{v1}/members/{admin_id}"),
+            Some(token),
+            json!({"role": "admin"}),
+        )
+        .await;
+    let (theirs_url, mut theirs) = hook_receiver().await;
+    let (mine_url, mut mine) = hook_receiver().await;
+    let (status, made) = server
+        .call(
+            "POST",
+            &format!("{v1}/webhooks"),
+            Some(admin_token),
+            json!({"url": theirs_url}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    server
+        .call(
+            "POST",
+            &format!("{v1}/webhooks"),
+            Some(token),
+            json!({"url": mine_url}),
+        )
+        .await;
+    server
+        .call(
+            "PATCH",
+            &format!("{v1}/members/{admin_id}"),
+            Some(token),
+            json!({"role": "member"}),
+        )
+        .await;
+
+    let (_, tree) = server
+        .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let mut make = async |name: &str| {
+        let (_, p) = server
+            .call(
+                "POST",
+                &format!("{v1}/pages"),
+                Some(token),
+                json!({"parent_id": general, "name": name}),
+            )
+            .await;
+        Uuid::parse_str(p["id"].as_str().unwrap()).unwrap()
+    };
+    let (secret, open) = (make("Salaries").await, make("Lunch menu").await);
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{secret}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": []}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut sock = server.socket(workspace, token).await;
+    ready(&mut sock).await;
+    for (page, words) in [(secret, "Numbers."), (open, "Soup.")] {
+        let doc = yrs::Doc::new();
+        attach(&mut sock, page, CollabKind::Document, &doc).await;
+        write_paragraph(&mut sock, page, &doc, words).await;
+    }
+
+    // Everything each receiver hears until the edit of the open page.
+    async fn until_open(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String, String)>,
+        open: Uuid,
+    ) -> Vec<Value> {
+        let mut seen = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let (_, _, body) = rx.recv().await.unwrap();
+                let v: Value = serde_json::from_str(&body).unwrap();
+                let done = v["event"] == "content.changed" && v["data"]["doc"] == open.to_string();
+                seen.push(v);
+                if done {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the open page's edit");
+        seen
+    }
+    let about = |seen: &[Value], page: Uuid| {
+        let id = page.to_string();
+        seen.iter()
+            .filter(|v| {
+                v["data"]["doc"] == id
+                    || v["data"]["page"] == id
+                    || v["data"]["detail"]["page"] == id
+            })
+            .map(|v| v["event"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let heard_theirs = until_open(&mut theirs, open).await;
+    let heard_mine = until_open(&mut mine, open).await;
+    assert_eq!(
+        about(&heard_theirs, secret),
+        Vec::<String>::new(),
+        "{heard_theirs:?}"
+    );
+    let mine_secret = about(&heard_mine, secret);
+    assert!(
+        mine_secret.contains(&"page.restricted".to_owned()),
+        "{mine_secret:?}"
+    );
+    assert!(
+        mine_secret.contains(&"content.changed".to_owned()),
+        "{mine_secret:?}"
+    );
+}

@@ -3374,14 +3374,30 @@ pub async fn queue_deliveries(
     pool: &PgPool,
     workspace: Uuid,
     event: &str,
+    doc: Option<Uuid>,
     wants: impl Fn(&[String]) -> bool,
     payload: impl Fn(Uuid) -> String,
 ) -> sqlx::Result<usize> {
-    let hooks: Vec<(Uuid, Vec<String>)> =
-        sqlx::query_as("SELECT id, events FROM webhook WHERE workspace_id = $1 AND active")
-            .bind(workspace)
-            .fetch_all(pool)
-            .await?;
+    // An event about a doc goes only to webhooks whose maker may open it: a
+    // private page is its owner's, a restricted page its list's. A restricted
+    // page's own doc may not exist yet; its `page_scope` row says it is one.
+    let hooks: Vec<(Uuid, Vec<String>)> = sqlx::query_as(
+        "WITH d AS (
+            SELECT (SELECT owner_id FROM collab WHERE oid = $2) AS owner,
+                   COALESCE((SELECT scope_id FROM collab WHERE oid = $2),
+                            (SELECT page_id FROM page_scope WHERE page_id = $2)) AS scope
+         )
+         SELECT w.id, w.events FROM webhook w, d
+         WHERE w.workspace_id = $1 AND w.active
+           AND ($2::uuid IS NULL OR (
+                (d.owner IS NULL OR d.owner = w.created_by)
+                AND (d.scope IS NULL OR (w.created_by IS NOT NULL AND scope_level(d.scope, w.created_by) IS NOT NULL))
+           ))",
+    )
+    .bind(workspace)
+    .bind(doc)
+    .fetch_all(pool)
+    .await?;
     let mut queued = 0;
     for (hook, events) in hooks {
         if !wants(&events) {
