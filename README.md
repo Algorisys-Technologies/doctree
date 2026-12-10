@@ -102,7 +102,8 @@ web, the desktop and mobile.
   not see it at all. Owners and admins can always open it. Use
   "Permissions…" in the page menu
   (`PUT /api/v1/workspaces/{id}/pages/{page}/permissions`).
-- Share one page with a guest, without giving them the whole workspace.
+- Share one page with a guest, without giving them the whole workspace. On a
+  restricted page, only people who can edit it share it.
 - Private pages that only their owner can open.
 - Publish a page to the web with a public link.
 

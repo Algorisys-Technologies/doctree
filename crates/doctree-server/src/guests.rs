@@ -32,26 +32,62 @@ pub async fn require_member(state: &AppState, workspace: Uuid, user: Uuid) -> Ap
     }
 }
 
-/// What `grants` give access to, computed from the workspace's folder doc.
+/// What `grants` give access to, computed from the workspace's folder doc and
+/// restricted pages' folder docs (a restricted page and the pages under it are
+/// in its own folder doc).
 pub async fn view_for(
     state: &AppState,
     workspace: Uuid,
     grants: HashMap<String, bool>,
 ) -> ApiResult<doctree_collab::SharedView> {
+    let mut view = doctree_collab::SharedView::default();
+    for (_, part) in views_by_folder(state, workspace, &grants).await? {
+        for (id, can_write) in part.access {
+            *view.access.entry(id).or_insert(false) |= can_write;
+        }
+        view.roots.extend(part.roots);
+    }
+    Ok(view)
+}
+
+/// `grants` in each folder doc that has some of them, with the restricted page
+/// it holds (None: the workspace's own folder).
+async fn views_by_folder(
+    state: &AppState,
+    workspace: Uuid,
+    grants: &HashMap<String, bool>,
+) -> ApiResult<Vec<(Option<Uuid>, doctree_collab::SharedView)>> {
     if grants.is_empty() {
-        return Ok(doctree_collab::SharedView::default());
+        return Ok(Vec::new());
     }
     let db = state.db()?;
-    // Updates first, then the head: see `doctree_db::pending_updates`.
-    let updates = doctree_db::pending_updates(db, workspace).await?;
-    let Some(head) = doctree_db::collab_head(db, workspace).await? else {
-        return Ok(doctree_collab::SharedView::default());
-    };
-    let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
-    tokio::task::spawn_blocking(move || doctree_collab::shared_view(&head.state, &logs, &grants))
+    let mut folders = vec![(None, workspace)];
+    folders.extend(
+        doctree_db::workspace_scopes(db, workspace)
+            .await?
+            .into_iter()
+            .map(|s| (Some(s.page_id), s.folder_oid)),
+    );
+    let mut out = Vec::new();
+    for (scope, folder) in folders {
+        // Updates first, then the head: see `doctree_db::pending_updates`.
+        let updates = doctree_db::pending_updates(db, folder).await?;
+        let Some(head) = doctree_db::collab_head(db, folder).await? else {
+            continue;
+        };
+        let logs: Vec<Vec<u8>> = updates.into_iter().map(|(_, u)| u).collect();
+        let grants = grants.clone();
+        let part = tokio::task::spawn_blocking(move || {
+            doctree_collab::shared_view(&head.state, &logs, &grants)
+        })
         .await
         .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)
+        .map_err(ApiError::internal)?;
+        if !part.roots.is_empty() {
+            out.push((scope, part));
+        }
+    }
+    Ok(out)
 }
 
 /// A guest's view of the workspace.
@@ -185,12 +221,50 @@ pub struct PageAccess {
     invites: Vec<doctree_db::PageInvite>,
 }
 
+/// Refuse unless a member may use `page` at `need`: a restricted page's list
+/// counts. Not found when they cannot open it at all.
+async fn require_page(
+    state: &AppState,
+    workspace: Uuid,
+    user: Uuid,
+    page: Uuid,
+    need: crate::access::AccessLevel,
+) -> ApiResult<()> {
+    require_member(state, workspace, user).await?;
+    let not_found = || ApiError::not_found("page_not_found", "There is no such page.");
+    // Pages have no doc until first opened: find the folder doc they are in.
+    let found =
+        views_by_folder(state, workspace, &HashMap::from([(page.to_string(), true)])).await?;
+    let level = match found.first() {
+        Some((scope, _)) => crate::access::doc_level(state, None, *scope, user).await?,
+        None => match doctree_db::collab_head(state.db()?, page).await? {
+            Some(head) if head.workspace_id != workspace => return Err(not_found()),
+            Some(head) => {
+                crate::access::doc_level(state, head.owner_id, head.scope_id, user).await?
+            }
+            // Gone: nothing to show but what was left behind.
+            None => Some(crate::access::AccessLevel::Edit),
+        },
+    };
+    match level {
+        None => Err(not_found()),
+        level => crate::access::require(level, need).map(|_| ()),
+    }
+}
+
 pub async fn page_access(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
     Path((workspace, page)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<PageAccess>> {
-    require_member(&state, workspace, user).await?;
+    require_page(
+        &state,
+        workspace,
+        user,
+        page,
+        crate::access::AccessLevel::View,
+    )
+    .await?;
     let db = state.db()?;
     Ok(Json(PageAccess {
         guests: doctree_db::page_guests(db, workspace, page).await?,
@@ -215,13 +289,28 @@ pub async fn invite_to_page(
     require_member(&state, workspace, user).await?;
     let db = state.db()?;
     let email = normalize_email(&body.email)?;
-    // The page must exist (and not be in the trash).
-    let view = view_for(&state, workspace, HashMap::from([(page.to_string(), true)])).await?;
+    // The page must exist (and not be in the trash). A restricted page is
+    // shared only by those who may edit it.
+    let found = views_by_folder(
+        &state,
+        workspace,
+        &HashMap::from([(page.to_string(), true)]),
+    )
+    .await?;
+    let not_found = || ApiError::not_found("page_not_found", "There is no such page.");
+    let Some((scope, view)) = found.into_iter().next() else {
+        return Err(not_found());
+    };
+    if scope.is_some() {
+        match crate::access::doc_level(&state, None, scope, user).await? {
+            None => return Err(not_found()),
+            level => {
+                crate::access::require(level, crate::access::AccessLevel::Edit)?;
+            }
+        }
+    }
     let Some(shared) = view.roots.first() else {
-        return Err(ApiError::not_found(
-            "page_not_found",
-            "There is no such page.",
-        ));
+        return Err(not_found());
     };
     let page_name = if shared.name.is_empty() {
         "Untitled".to_owned()
@@ -308,7 +397,14 @@ pub async fn revoke_page_access(
     Path((workspace, page)): Path<(Uuid, Uuid)>,
     Query(q): Query<RevokeAccess>,
 ) -> ApiResult<StatusCode> {
-    require_member(&state, workspace, user).await?;
+    require_page(
+        &state,
+        workspace,
+        user,
+        page,
+        crate::access::AccessLevel::Edit,
+    )
+    .await?;
     let db = state.db()?;
     if let Some(guest) = q.user {
         doctree_db::revoke_grant(db, workspace, page, guest).await?;

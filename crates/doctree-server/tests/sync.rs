@@ -5737,3 +5737,122 @@ async fn owners_hand_the_workspace_over() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn restricted_pages_are_shared_with_guests_by_their_editors() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let viewer = join(&server, workspace, token, None).await;
+    let viewer_token = viewer["access_token"].as_str().unwrap();
+    let outsider = join(&server, workspace, token, None).await;
+    let outsider_token = outsider["access_token"].as_str().unwrap();
+    let (_, tree) = server
+        .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let (_, page) = server
+        .call(
+            "POST",
+            &format!("{v1}/pages"),
+            Some(token),
+            json!({"parent_id": general, "name": "Runbook", "markdown": "Steps.\n"}),
+        )
+        .await;
+    let page = Uuid::parse_str(page["id"].as_str().unwrap()).unwrap();
+    let (_, sub) = server
+        .call(
+            "POST",
+            &format!("{v1}/pages"),
+            Some(token),
+            json!({"parent_id": page, "name": "Night shift"}),
+        )
+        .await;
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{page}/permissions"),
+            Some(token),
+            json!({"restricted": true, "access": [{"user_id": viewer["user"]["id"], "level": "view"}]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let invites = format!("/api/workspaces/{workspace}/pages/{page}/invites");
+    let guests = format!("/api/workspaces/{workspace}/pages/{page}/access");
+
+    // Viewers cannot share it; members off the list do not see it, nor its guests.
+    let (status, body) = server
+        .call(
+            "POST",
+            &invites,
+            Some(viewer_token),
+            json!({"email": new_email("guest")}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, _) = server
+        .call(
+            "POST",
+            &invites,
+            Some(outsider_token),
+            json!({"email": new_email("guest")}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        server
+            .call("GET", &guests, Some(outsider_token), Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        server
+            .call("GET", &guests, Some(viewer_token), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // Its editors can: the guest gets the page and the page under it.
+    let guest = join(&server, workspace, token, Some(page)).await;
+    let guest_token = guest["access_token"].as_str().unwrap();
+    let (status, shared) = server
+        .call(
+            "GET",
+            &format!("/api/workspaces/{workspace}/shared"),
+            Some(guest_token),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_eq!(shared[0]["id"], page.to_string(), "{shared}");
+    assert_eq!(shared[0]["children"][0]["id"], sub["id"], "{shared}");
+    let mut sock = server.socket(workspace, guest_token).await;
+    ready(&mut sock).await;
+    let doc = yrs::Doc::new();
+    send(
+        &mut sock,
+        Frame::SyncRequest(SyncRequest {
+            oid: page.as_bytes().to_vec(),
+            kind: CollabKind::Document as i32,
+            state_vector: doc.transact().state_vector().encode_v1(),
+        }),
+    )
+    .await;
+    // Notices (the guest joining changed the tree) may come first.
+    let update = loop {
+        match next(&mut sock).await {
+            Ok(Frame::Notice(_)) => continue,
+            Ok(Frame::Update(u)) => break u,
+            other => panic!("expected the page, got {other:?}"),
+        }
+    };
+    assert!(!update.update.is_empty());
+    let (_, listed) = server.call("GET", &guests, Some(token), Value::Null).await;
+    assert_eq!(listed["guests"].as_array().unwrap().len(), 1, "{listed}");
+}

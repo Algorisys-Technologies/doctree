@@ -913,6 +913,10 @@ their tree.
   docs (`doctree_db::set_scope`). Pages that the app moves into or out of a
   restricted page's folder doc are tagged again when the folder update
   arrives (`sync::place_pages`), only where the mover may edit them.
+- **Guests.** A guest's grants are looked up in the workspace's folder doc
+  and in every restricted page's folder doc (`guests::views_by_folder`).
+  Only people who can edit a restricted page share it, list its guests
+  (view) or stop sharing it (edit).
 - **Live changes.** Changing groups or lists publishes an empty frame on the
   workspace id. Each member's connection reads their levels again, closes
   docs they lost (`AccessChanged{can_read:false}`), says when edit rights
