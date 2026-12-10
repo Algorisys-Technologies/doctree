@@ -39,13 +39,13 @@ use crate::error::{ApiError, ApiResult};
 /// The largest export taken.
 pub const MAX_EXPORT: usize = 256 * 1024 * 1024;
 /// The most files read from an export (nested ZIPs included).
-const MAX_ENTRIES: usize = 50_000;
+pub(super) const MAX_ENTRIES: usize = 50_000;
 /// The largest page or CSV read.
-const MAX_TEXT: u64 = 10 * 1024 * 1024;
+pub(super) const MAX_TEXT: u64 = 10 * 1024 * 1024;
 /// The most text read in all.
-const MAX_TEXTS: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_TEXTS: u64 = 256 * 1024 * 1024;
 /// The most pages and databases made.
-const MAX_PAGES: usize = 10_000;
+pub(super) const MAX_PAGES: usize = 10_000;
 /// The most rows of one database.
 const MAX_ROWS: usize = 50_000;
 
@@ -78,7 +78,7 @@ fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a valid pattern")
 }
 
-fn ext(p: &str) -> String {
+pub(super) fn ext(p: &str) -> String {
     match p.rfind('.') {
         Some(i)
             if !p[i + 1..].is_empty() && p[i + 1..].bytes().all(|b| b.is_ascii_alphanumeric()) =>
@@ -104,7 +104,7 @@ fn dir_of(p: &str) -> &str {
     p.rfind('/').map_or("", |i| &p[..i])
 }
 
-fn base_of(p: &str) -> &str {
+pub(super) fn base_of(p: &str) -> &str {
     p.rfind('/').map_or(p, |i| &p[i + 1..])
 }
 
@@ -124,7 +124,7 @@ pub fn notion_name(path: &str) -> String {
     }
 }
 
-fn percent_decode(s: &str) -> Option<String> {
+pub(super) fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -405,18 +405,18 @@ fn attr(b: &Block, key: &str) -> Option<String> {
         })
 }
 
-const PICTURE: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp"];
+pub(super) const PICTURE: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "bmp"];
 
 // ---- reading the ZIP --------------------------------------------------------
 
 /// The export's files: each archive (the export, and the ZIPs inside it), and
 /// where each path is.
-struct Export {
+pub(super) struct Export {
     archives: Vec<zip::ZipArchive<Cursor<Bytes>>>,
-    files: HashMap<String, (usize, usize)>,
+    pub(super) files: HashMap<String, (usize, usize)>,
 }
 
-fn bad_export(message: impl Into<String>) -> ApiError {
+pub(super) fn bad_export(message: impl Into<String>) -> ApiError {
     ApiError::bad_request("bad_export", message)
 }
 
@@ -468,9 +468,16 @@ fn entry_names(archive: &mut zip::ZipArchive<Cursor<Bytes>>) -> ApiResult<Vec<(u
 
 impl Export {
     fn open(bytes: Bytes) -> ApiResult<Export> {
-        let first = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| {
-            bad_export("This is not a ZIP file: export from Notion as \"Markdown & CSV\".")
-        })?;
+        Self::open_zip(
+            bytes,
+            "This is not a ZIP file: export from Notion as \"Markdown & CSV\".",
+        )
+    }
+
+    /// Open an export: a ZIP, and the ZIPs inside it. `not_zip`: what to say
+    /// when it is not one.
+    pub(super) fn open_zip(bytes: Bytes, not_zip: &str) -> ApiResult<Export> {
+        let first = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| bad_export(not_zip))?;
         let mut export = Export {
             archives: vec![first],
             files: HashMap::new(),
@@ -502,7 +509,7 @@ impl Export {
         Ok(export)
     }
 
-    fn read(&mut self, path: &str, max: u64) -> ApiResult<Vec<u8>> {
+    pub(super) fn read(&mut self, path: &str, max: u64) -> ApiResult<Vec<u8>> {
         let (a, i) = *self
             .files
             .get(path)
@@ -512,10 +519,15 @@ impl Export {
 
     /// Every page's and CSV's text.
     fn texts(&mut self) -> ApiResult<BTreeMap<String, String>> {
+        self.texts_of(&["md", "csv"])
+    }
+
+    /// The text of every file with one of these extensions.
+    pub(super) fn texts_of(&mut self, exts: &[&str]) -> ApiResult<BTreeMap<String, String>> {
         let mut paths: Vec<String> = self
             .files
             .keys()
-            .filter(|p| matches!(ext(p).as_str(), "md" | "csv"))
+            .filter(|p| exts.contains(&ext(p).as_str()))
             .cloned()
             .collect();
         paths.sort();
@@ -555,7 +567,7 @@ pub struct Imported {
     pub missing_pictures: usize,
 }
 
-fn finish(oid: Uuid, kind: &'static str, doc: &Doc) -> NewDoc {
+pub(super) fn finish(oid: Uuid, kind: &'static str, doc: &Doc) -> NewDoc {
     NewDoc {
         oid,
         kind,
@@ -565,7 +577,7 @@ fn finish(oid: Uuid, kind: &'static str, doc: &Doc) -> NewDoc {
     }
 }
 
-fn document(oid: Uuid, blocks: &[Block]) -> NewDoc {
+pub(super) fn document(oid: Uuid, blocks: &[Block]) -> NewDoc {
     let doc = Doc::new();
     let content = doc.get_or_insert_xml_fragment("content");
     markdown::write_blocks(&mut doc.transact_mut(), &content, 0, blocks);
@@ -736,6 +748,78 @@ fn database_from_csv(
     Ok((finish(oid, "database", &doc), rows, made))
 }
 
+/// Where an import goes: under `parent_id` (a page, not a database), or at the
+/// top of the workspace's or the caller's private pages. The caller must be
+/// able to edit there.
+pub(super) fn import_target(
+    folders: &Folders,
+    q: &ImportQuery,
+    user: Uuid,
+) -> ApiResult<(String, Place)> {
+    let (parent, place) = match q.parent_id {
+        Some(p) => {
+            let (_, place, meta) = folders.live(p)?;
+            if meta.kind == "database" {
+                return Err(ApiError::bad_request(
+                    "bad_parent",
+                    "Import under a page, not a database.",
+                ));
+            }
+            (p.to_string(), place)
+        }
+        None if q.private => {
+            let place = Place::Private(user);
+            (folders.root_of(place), place)
+        }
+        None => (folders.root_of(Place::Shared), Place::Shared),
+    };
+    crate::access::require(Some(folders.level(place)), crate::access::AccessLevel::Edit)?;
+    Ok((parent, place))
+}
+
+/// Make an import's docs, then add its pages to the folder doc: `entries`
+/// are (id, parent, name, kind), parents before their children.
+pub(super) async fn add_imported(
+    store: &Store<'_>,
+    folders: &Folders,
+    place: Place,
+    docs: Vec<NewDoc>,
+    entries: &[(Uuid, String, String, &'static str)],
+    user: &str,
+    now: f64,
+) -> ApiResult<()> {
+    store.create(docs, place).await?;
+    let folder_oid = match place {
+        Place::Private(_) => ensure_private_folder(store, folders).await?,
+        _ => folders.folder_oid(place),
+    };
+    store
+        .edit(folder_oid, |doc| {
+            let f = folder::folder_maps(doc);
+            let mut txn = doc.transact_mut();
+            for (id, under, name, kind) in entries {
+                let name: String = name.chars().take(500).collect();
+                folder::add_page(
+                    &mut txn,
+                    &f,
+                    &NewPage {
+                        id: &id.to_string(),
+                        parent: under,
+                        name: &name,
+                        kind,
+                        icon: "",
+                        after: None,
+                    },
+                    user,
+                    now,
+                );
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
 #[utoipa::path(
     post,
     path = "/api/v1/workspaces/{workspace}/import/notion",
@@ -768,24 +852,7 @@ pub async fn import(
         user: caller.user,
     };
     let folders = Folders::load(&store).await?;
-    let (parent, place) = match q.parent_id {
-        Some(p) => {
-            let (_, place, meta) = folders.live(p)?;
-            if meta.kind == "database" {
-                return Err(ApiError::bad_request(
-                    "bad_parent",
-                    "Import under a page, not a database.",
-                ));
-            }
-            (p.to_string(), place)
-        }
-        None if q.private => {
-            let place = Place::Private(caller.user);
-            (folders.root_of(place), place)
-        }
-        None => (folders.root_of(Place::Shared), Place::Shared),
-    };
-    crate::access::require(Some(folders.level(place)), crate::access::AccessLevel::Edit)?;
+    let (parent, place) = import_target(&folders, &q, caller.user)?;
 
     // Read the export (off the async threads) and plan.
     let (mut export, texts) = tokio::task::spawn_blocking(move || {
@@ -977,35 +1044,7 @@ pub async fn import(
     }
     result.missing_pictures = missing;
 
-    store.create(docs, place).await?;
-    let folder_oid = match place {
-        Place::Private(_) => ensure_private_folder(&store, &folders).await?,
-        _ => folders.folder_oid(place),
-    };
-    store
-        .edit(folder_oid, |doc| {
-            let f = folder::folder_maps(doc);
-            let mut txn = doc.transact_mut();
-            for (id, under, name, kind) in &entries {
-                let name: String = name.chars().take(500).collect();
-                folder::add_page(
-                    &mut txn,
-                    &f,
-                    &NewPage {
-                        id: &id.to_string(),
-                        parent: under,
-                        name: &name,
-                        kind,
-                        icon: "",
-                        after: None,
-                    },
-                    &user,
-                    now,
-                );
-            }
-            Ok(())
-        })
-        .await?;
+    add_imported(&store, &folders, place, docs, &entries, &user, now).await?;
     crate::audit::record(
         &state,
         workspace,

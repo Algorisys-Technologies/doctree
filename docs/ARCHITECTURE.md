@@ -815,6 +815,42 @@ are stored as the caller's uploads (64 MB each at most, within the
 workspace's quota). The import is in the audit log (`workspace.imported`).
 Rows' bodies are made, but the API cannot read them back yet.
 
+## Confluence import
+
+Confluence exports a space as HTML in a ZIP (Space settings → Export space →
+HTML). The import runs on the server
+(`crates/doctree-server/src/api/confluence.rs`,
+`POST /api/v1/workspaces/{id}/import/confluence`, `?parent_id=` or
+`?private=true`, up to 512 MB). The app only tells the ZIP from a Notion
+export (`apps/web/src/confluence.ts`: an `index.html` written by Confluence,
+with pages named by their ids beside it) and uploads it.
+
+1. The tree comes from `index.html`: the nested lists after "Available
+   Pages". Pages it does not list go at the top. Titles are the index's
+   link text, or the page's `#title-text` without the space's name.
+2. Each page's `#main-content` becomes blocks directly (with `dom_query`,
+   not through Markdown): headings, paragraphs with their formats, lists
+   (task lists become to-dos), tables, code (`brush:` gives the language),
+   info/note/warning/tip panels and plain panels (callouts), expands
+   (closed toggles), the table of contents macro, dividers and pictures.
+   Emoticons become emoji, status lozenges bold capitals, and user links
+   "@Name". Hidden elements and the recent-activity macro (true only when
+   the space was exported) are left out. An item with no text of its own
+   gives way to what is in it.
+3. Links to pages of the export become page mentions, by file name,
+   `data-linked-resource-id`, or a `pageId=`/`/pages/<id>` address.
+4. Pictures in `attachments/` (relative, or Data Center's
+   `/download/attachments/…` addresses, full size rather than thumbnails)
+   and the attachments listed under each page are stored as the caller's
+   uploads (`files::store_bytes`); attachments the text does not show
+   become file blocks at the end of the page. The response counts files
+   that could not be stored (missing, or over the upload limit).
+
+The ZIP reading, limits and the final step (all docs made, then the pages
+added to the tree in one folder update) are the Notion import's. The HTML
+export has no comments and no page restrictions; the XML export does.
+The import is in the audit log (`workspace.imported`, `source: confluence`).
+
 ## Workspace backups
 
 `crates/doctree-server/src/backup.rs`. A backup is a ZIP:

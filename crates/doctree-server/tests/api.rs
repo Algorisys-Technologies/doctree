@@ -1449,6 +1449,153 @@ async fn pages_export_as_safe_html_or_markdown() {
 }
 
 #[tokio::test]
+async fn confluence_exports_are_imported_with_their_tree_links_and_attachments() {
+    use std::io::Write as _;
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let (session, ws, _) = server.sign_up().await;
+    let (token, _) = server.token(&session, &ws, "personal", "write").await;
+    let pages = format!("/api/v1/workspaces/{ws}/pages");
+
+    // A space exported as HTML: the index's tree, two pages, a picture and a PDF.
+    let png: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+    ];
+    let page = |title: &str, body: &str| {
+        format!(
+            r#"<html><body><div id="breadcrumbs"><span class="first"><a href="index.html">Team</a></span></div>
+<span id="title-text">Team : {title}</span><div id="main-content">{body}</div>
+<div class="pageSection"><h2 id="attachments">Attachments:</h2>
+<a href="attachments/11/21.png">dot.png</a><a href="attachments/11/22.pdf">plan.pdf</a></div></body></html>"#
+        )
+        .into_bytes()
+    };
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "TEAM/index.html",
+            br#"<html><body><h2 class="pageSectionTitle">Available Pages:</h2>
+<ul><li><a href="Team-Home_11.html">Team Home</a><ul><li><a href="12.html">Runbook</a></li></ul></li></ul>
+</body></html>"#
+                .to_vec(),
+        ),
+        (
+            "TEAM/Team-Home_11.html",
+            page(
+                "Team Home",
+                r#"<p>Read the <a href="12.html">Runbook</a>.</p>
+<p><span class="confluence-embedded-file-wrapper"><img class="confluence-embedded-image" src="attachments/11/21.png"></span></p>"#,
+            ),
+        ),
+        ("TEAM/12.html", page("Runbook", "<h2>Steps</h2><ol><li>Restart</li></ol>")),
+        ("TEAM/attachments/11/21.png", png.to_vec()),
+        ("TEAM/attachments/11/22.pdf", b"%PDF-1.4 hello".to_vec()),
+    ];
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    for (name, bytes) in &files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    let post = |body: Vec<u8>| {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/workspaces/{ws}/import/confluence"))
+            .header("content-type", "application/zip")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let res = server
+        .app
+        .clone()
+        .oneshot(post(out.into_inner()))
+        .await
+        .unwrap();
+    let status = res.status();
+    let made: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        (&made["pages"], &made["files"], &made["missing_files"]),
+        (&json!(2), &json!(2), &json!(0))
+    );
+
+    let tree = server
+        .ok("GET", &pages, &token, Value::Null, StatusCode::OK)
+        .await;
+    let find = |name: &str| {
+        tree["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("no page {name}: {tree}"))
+            .clone()
+    };
+    let (home, runbook) = (find("Team Home"), find("Runbook"));
+    assert_eq!(made["first_id"], home["id"]);
+    assert_eq!(runbook["parent_id"], home["id"]);
+    let md = |id: &Value| {
+        let url = format!("{pages}/{}", id.as_str().unwrap());
+        let server = &server;
+        let token = &token;
+        async move {
+            server
+                .ok("GET", &url, token, Value::Null, StatusCode::OK)
+                .await["markdown"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let home_md = md(&home["id"]).await;
+    assert!(home_md.contains("Read the Runbook."), "{home_md}");
+    assert!(home_md.contains("![](doctree-file:"), "{home_md}");
+    assert!(home_md.contains("📎 plan.pdf"), "{home_md}");
+    let runbook_md = md(&runbook["id"]).await;
+    assert!(
+        runbook_md.contains("## Steps") && runbook_md.contains("1. Restart"),
+        "{runbook_md}"
+    );
+    // The link is a mention of the page.
+    let stored: Vec<Vec<u8>> =
+        doctree_db::sqlx::query_scalar("SELECT update FROM collab_update WHERE oid = $1")
+            .bind(Uuid::parse_str(home["id"].as_str().unwrap()).unwrap())
+            .fetch_all(&server.db)
+            .await
+            .unwrap();
+    assert!(String::from_utf8_lossy(&stored.concat()).contains(runbook["id"].as_str().unwrap()));
+
+    // Not an export.
+    let res = server
+        .app
+        .clone()
+        .oneshot(post(b"hello".to_vec()))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    zip.start_file("a.md", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"# A").unwrap();
+    zip.finish().unwrap();
+    let res = server
+        .app
+        .clone()
+        .oneshot(post(out.into_inner()))
+        .await
+        .unwrap();
+    let body: Value =
+        serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["error"], "bad_export");
+}
+
+#[tokio::test]
 async fn notion_exports_are_imported_with_links_pictures_and_databases() {
     use std::io::Write as _;
     let Some(server) = start().await else {

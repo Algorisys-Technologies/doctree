@@ -41,6 +41,8 @@ base64 = "0.22"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Confluence imports: HTML pages (already built for the desktop app's Tauri).
+dom_query = "0.30"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

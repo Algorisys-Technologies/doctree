@@ -6,6 +6,7 @@
 //! as a Yjs update, stores it, and relays it to everyone who has the page open.
 
 pub mod caller;
+pub mod confluence;
 pub mod databases;
 pub mod groups;
 pub mod notion;
@@ -542,6 +543,7 @@ Changes show at once to everyone who has the page open. Errors are `{\"error\": 
         pages::export,
         pages::create,
         notion::import,
+        confluence::import,
         pages::update,
         pages::trash,
         pages::restore,
@@ -638,6 +640,11 @@ pub fn routes() -> Router<AppState> {
         .route(
             &format!("{ws}/import/notion"),
             post(notion::import).layer(axum::extract::DefaultBodyLimit::max(notion::MAX_EXPORT)),
+        )
+        .route(
+            &format!("{ws}/import/confluence"),
+            post(confluence::import)
+                .layer(axum::extract::DefaultBodyLimit::max(confluence::MAX_EXPORT)),
         )
         .route(
             &format!("{ws}/pages/{{page}}"),

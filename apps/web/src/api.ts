@@ -91,6 +91,16 @@ export interface Group {
 export const isAdminRole = (role: string | undefined) => role === "owner" || role === "admin";
 
 /** A workspace made again from a backup. */
+/** What a Confluence import made. */
+export interface ConfluenceImported {
+  first_id: string | null;
+  pages: number;
+  /** Pictures and attachments stored. */
+  files: number;
+  /** Pictures and attachments the pages name that could not be stored. */
+  missing_files: number;
+}
+
 export interface Restored {
   workspace_id: string;
   name: string;
@@ -514,6 +524,22 @@ export class Session {
     }
     const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? "doctree-backup.zip";
     return { blob: await res.blob(), name };
+  }
+
+  /**
+   * Import a Confluence space export (HTML, a .zip) on the server: under the
+   * page `parentId`, or at the top of my private pages with `private`.
+   */
+  async importConfluence(workspaceId: string, file: Blob, at: { parentId?: string; private?: boolean }): Promise<ConfluenceImported> {
+    const params = new URLSearchParams();
+    if (at.parentId) params.set("parent_id", at.parentId);
+    if (at.private) params.set("private", "true");
+    const query = params.size ? `?${params}` : "";
+    return this.authed<ConfluenceImported>(`/api/v1/workspaces/${workspaceId}/import/confluence${query}`, {
+      method: "POST",
+      headers: { "content-type": "application/zip" },
+      body: file,
+    });
   }
 
   /** Make a workspace again from a backup (on a server that does not have it); we become its owner. */

@@ -46,6 +46,11 @@ web, the desktop and mobile.
   sidebar's import. Pages keep their nesting, pictures and links between
   them. Databases keep their rows and the rows' pages. Other apps can do the
   same through the API (`POST /api/v1/workspaces/{id}/import/notion`).
+- Confluence import: export a space as HTML (Space settings → Export space)
+  and pick the .zip in the sidebar's import. Pages keep their tree, text,
+  tables, code, panels, expands, task lists, pictures and attachments, and
+  links between them become page mentions. The server does the work, so it
+  is also in the API (`POST /api/v1/workspaces/{id}/import/confluence`).
 - HTML export, and "Print or save as PDF" through the browser's print dialog.
   The HTML is one file, with pictures inside. The API exports documents too
   (`GET /api/v1/workspaces/{id}/pages/{page}/export?format=html|markdown`).
@@ -252,6 +257,10 @@ Stop the server, put the new build in place, and start it again. It updates the
 database on start: back the database up first.
 
 Notes for each upgrade:
+
+- **December 2026 (Confluence import):**
+  - Confluence imports take uploads of up to 512 MB. Raise the reverse
+    proxy's limit for `/api/v1/workspaces/*/import/confluence` to match.
 
 - **December 2026 (owners, guests and webhooks on restricted pages):**
   - One database migration, applied on start: restricted pages may also

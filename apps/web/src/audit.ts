@@ -97,6 +97,7 @@ export function describeAudit(e: AuditEvent, pageName: (id: string) => string | 
     case "page.unrestricted":
       return `opened ${page(d.page)} to everyone again`;
     case "workspace.imported":
+      if (d.source === "confluence") return `imported ${plural(num(d.pages), "page")} and ${plural(num(d.files), "file")} from Confluence`;
       return `imported ${plural(num(d.pages), "page")}, ${plural(num(d.databases), "database")} and ${plural(num(d.rows), "row")} from ${d.source === "notion" ? "Notion" : "a file"}`;
     case "docs.deleted":
       return `deleted ${plural(num(d.count), "doc")} for good`;
