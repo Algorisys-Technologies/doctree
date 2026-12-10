@@ -11,7 +11,8 @@ import {
   DialogTitle,
   Icon,
   NativeSelect,
-  Label,
+  RadioGroup,
+  RadioGroupItem,
   toast,
 } from "@algorisys/zen-ui-solid";
 import { ApiError, type AccessLevel, type Grant } from "./api";
@@ -99,29 +100,24 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
           </DialogDescription>
         </DialogHeader>
         <Show when={perms()} fallback={<p class="dt-muted">Loading…</p>}>
-          <div class="dt-field">
-            <Label for="dt-perm-who">Who can open it</Label>
-            <NativeSelect
-              id="dt-perm-who"
-              value={restricted() ? "only" : "everyone"}
-              disabled={!canManage()}
-              onChange={(e) => setRestricted(e.currentTarget.value === "only")}
-            >
-              <option value="everyone">
-                {perms()?.restricted_by ? `Same as “${parentName()}”, the restricted page above` : "Everyone in the workspace"}
-              </option>
-              <option value="only">Only the people and groups below</option>
-            </NativeSelect>
-          </div>
+          <RadioGroup
+            label="Who can open it"
+            value={restricted() ? "only" : "everyone"}
+            disabled={!canManage()}
+            onChange={(v) => setRestricted(v === "only")}
+          >
+            <RadioGroupItem value="everyone">
+              {perms()?.restricted_by ? `Same as “${parentName()}”, the restricted page above` : "Everyone in the workspace"}
+            </RadioGroupItem>
+            <RadioGroupItem value="only">Only the people and groups below</RadioGroupItem>
+          </RadioGroup>
           <Show when={restricted() || perms()?.restricted_by}>
             <ul class="dt-perm-list" aria-label="People and groups who can open the page">
               <For each={list()} fallback={<li class="dt-muted">Nobody yet besides you, the owner and admins.</li>}>
                 {(g) => (
                   <li>
                     <span class="dt-perm-kind" title={g.kind === "group" ? "Group" : "Person"}>
-                      <Show when={g.kind === "group"}>
-                        <Icon name="users" size={14} />
-                      </Show>
+                      <Icon name={g.kind === "group" ? "users" : "user"} size={14} />
                     </span>
                     <span class="dt-perm-who">
                       <span class="dt-member-name">{g.name || g.email}</span>

@@ -200,8 +200,7 @@ export function ShareDialog(props: {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            {/* Kobalte names its close button "Dismiss" unless told otherwise. */}
-            <AlertDialogCancel as={Button} variant="ghost" aria-label="Cancel">
+            <AlertDialogCancel as={Button} variant="ghost">
               Cancel
             </AlertDialogCancel>
             <Button color="error" loading={removeBusy()} onClick={() => void remove()}>
