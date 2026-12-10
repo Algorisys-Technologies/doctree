@@ -9,6 +9,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Checkbox,
   Icon,
   NativeSelect,
   RadioGroup,
@@ -35,6 +36,7 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
   const [members] = createResource(key, () => session.members(props.ws.id));
   const [groups] = createResource(key, () => session.groups(props.ws.id));
   const [restricted, setRestricted] = createSignal(false);
+  const [inherit, setInherit] = createSignal(false);
   const [list, setList] = createSignal<Grant[]>([]);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -44,6 +46,7 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
     on(perms, (p) => {
       if (!p) return;
       setRestricted(p.restricted);
+      setInherit(p.inherit);
       setList(p.access);
       setError("");
     }),
@@ -53,6 +56,12 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
   const parentName = () => {
     const by = perms()?.restricted_by;
     return by ? props.ws.folder.meta(by)?.name || "Untitled" : "";
+  };
+  /** The restricted page this one is (or would be) inside. */
+  const outerName = () => {
+    const p = perms();
+    const outer = p?.outer ?? p?.restricted_by;
+    return outer ? props.ws.folder.meta(outer)?.name || "Untitled" : "";
   };
   const onList = (kind: string, id: string) => list().some((g) => g.kind === kind && g.id === id);
   /** Members and groups not on the list yet, for the add menu. */
@@ -77,7 +86,13 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
     setError("");
     try {
       const access = list().map((g) => (g.kind === "group" ? { group_id: g.id, level: g.level } : { user_id: g.id, level: g.level }));
-      await session.setPermissions(props.ws.id, props.pageId, restricted(), restricted() ? access : []);
+      await session.setPermissions(
+        props.ws.id,
+        props.pageId,
+        restricted(),
+        restricted() ? access : [],
+        restricted() && outerName() ? inherit() : undefined,
+      );
       await props.ws.refreshSections?.();
       await refetch();
       toast.success(restricted() ? "Only the people and groups on the list can open this page now." : "Everyone in the workspace can open this page now.");
@@ -111,6 +126,20 @@ export function PermissionsDialog(props: { ws: Workspace; pageId: string; pageNa
             </RadioGroupItem>
             <RadioGroupItem value="only">Only the people and groups below</RadioGroupItem>
           </RadioGroup>
+          <Show when={restricted() && outerName()}>
+            <Checkbox
+              size="sm"
+              checked={inherit()}
+              disabled={!canManage()}
+              onChange={(on: boolean) => setInherit(on)}
+              label={`People also need access to “${outerName()}”`}
+            />
+            <p class="dt-muted dt-small dt-perm-hint">
+              {inherit()
+                ? `Only people on both lists can open it, at the lower of their two levels.`
+                : `Anyone on this list can open it, even if they cannot open “${outerName()}”.`}
+            </p>
+          </Show>
           <Show when={restricted() || perms()?.restricted_by}>
             <ul class="dt-perm-list" aria-label="People and groups who can open the page">
               <For each={list()} fallback={<li class="dt-muted">Nobody yet besides you, the owner and admins.</li>}>

@@ -4048,7 +4048,7 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
             "PUT",
             &format!("{v1}/pages/{page}/permissions"),
             Some(token),
-            json!({"restricted": true, "access": [{"group_id": group_id, "level": "edit"}]}),
+            json!({"restricted": true, "inherit": true, "access": [{"group_id": group_id, "level": "edit"}]}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{got}");
@@ -4169,6 +4169,7 @@ async fn backups_restore_a_workspace_on_a_server_without_it() {
         .unwrap()
         .unwrap();
     assert_eq!(head.scope_id, Some(page));
+    assert!(doctree_db::scope_inherits(&server.db, page).await.unwrap());
     let entries: Vec<(Option<Uuid>, Option<Uuid>, String)> = doctree_db::sqlx::query_as(
         "SELECT user_id, group_id, level::text FROM scope_access WHERE scope_id = $1
          ORDER BY group_id NULLS LAST",
@@ -5996,4 +5997,131 @@ async fn webhooks_hear_of_restricted_pages_only_if_their_maker_may_open_them() {
         mine_secret.contains(&"content.changed".to_owned()),
         "{mine_secret:?}"
     );
+}
+
+#[tokio::test]
+async fn restricted_pages_may_also_need_the_page_above() {
+    let Some(server) = start().await else {
+        return eprintln!("DATABASE_URL not set: skipped");
+    };
+    let owner = server.sign_up().await;
+    let token = owner["access_token"].as_str().unwrap();
+    let workspace = owner["new_workspace"].as_str().unwrap();
+    let v1 = format!("/api/v1/workspaces/{workspace}");
+    let alice = join(&server, workspace, token, None).await;
+    let bob = join(&server, workspace, token, None).await;
+    let (alice_token, bob_token) = (
+        alice["access_token"].as_str().unwrap(),
+        bob["access_token"].as_str().unwrap(),
+    );
+    let (_, tree) = server
+        .call("GET", &format!("{v1}/pages"), Some(token), Value::Null)
+        .await;
+    let general = tree["pages"][0]["id"].as_str().unwrap().to_owned();
+    let (_, outer) = server
+        .call(
+            "POST",
+            &format!("{v1}/pages"),
+            Some(token),
+            json!({"parent_id": general, "name": "Finance"}),
+        )
+        .await;
+    let outer = outer["id"].as_str().unwrap().to_owned();
+    let (_, inner) = server
+        .call(
+            "POST",
+            &format!("{v1}/pages"),
+            Some(token),
+            json!({"parent_id": outer, "name": "Payroll"}),
+        )
+        .await;
+    let inner = inner["id"].as_str().unwrap().to_owned();
+    let restrict = |access: Value, inherit: Option<bool>| {
+        let mut body = json!({"restricted": true, "access": access});
+        if let Some(i) = inherit {
+            body["inherit"] = json!(i);
+        }
+        body
+    };
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{outer}/permissions"),
+            Some(token),
+            restrict(
+                json!([{"user_id": alice["user"]["id"], "level": "edit"}]),
+                None,
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let inner_list = json!([
+        {"user_id": alice["user"]["id"], "level": "view"},
+        {"user_id": bob["user"]["id"], "level": "edit"},
+    ]);
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{inner}/permissions"),
+            Some(token),
+            restrict(inner_list.clone(), None),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outer"], outer.as_str(), "{body}");
+    assert_eq!(body["inherit"], false);
+    let level = async |t: &str| {
+        let (status, p) = server
+            .call(
+                "GET",
+                &format!("{v1}/pages/{inner}/permissions"),
+                Some(t),
+                Value::Null,
+            )
+            .await;
+        (status == StatusCode::OK).then(|| p["your_access"].as_str().unwrap().to_owned())
+    };
+    // Its own list only: Bob edits it without opening Finance.
+    assert_eq!(level(bob_token).await.as_deref(), Some("edit"));
+    assert_eq!(level(alice_token).await.as_deref(), Some("view"));
+
+    // Inheriting: Bob loses it; Alice keeps the lower of her two levels.
+    let (status, body) = server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{inner}/permissions"),
+            Some(token),
+            restrict(inner_list.clone(), Some(true)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["inherit"], true);
+    assert_eq!(level(bob_token).await, None);
+    assert_eq!(level(alice_token).await.as_deref(), Some("view"));
+    let (_, scopes) = server
+        .call("GET", &format!("{v1}/scopes"), Some(bob_token), Value::Null)
+        .await;
+    assert_eq!(scopes["scopes"], json!([]), "{scopes}");
+    // Owners and admins still open it.
+    assert_eq!(level(token).await.as_deref(), Some("edit"));
+
+    // Left out: unchanged. Back off: Bob again.
+    server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{inner}/permissions"),
+            Some(token),
+            restrict(inner_list.clone(), None),
+        )
+        .await;
+    assert_eq!(level(bob_token).await, None);
+    server
+        .call(
+            "PUT",
+            &format!("{v1}/pages/{inner}/permissions"),
+            Some(token),
+            restrict(inner_list, Some(false)),
+        )
+        .await;
+    assert_eq!(level(bob_token).await.as_deref(), Some("edit"));
 }

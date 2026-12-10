@@ -99,7 +99,8 @@ web, the desktop and mobile.
   Share. You become an admin.
 - Restricted pages: limit a page and everything under it (a whole space, or
   any page) to people and groups, who can view, comment or edit. Others do
-  not see it at all. Owners and admins can always open it. Use
+  not see it at all. Owners and admins can always open it. A restricted page
+  inside another one can also require access to the outer one. Use
   "Permissions…" in the page menu
   (`PUT /api/v1/workspaces/{id}/pages/{page}/permissions`).
 - Share one page with a guest, without giving them the whole workspace. On a
@@ -251,6 +252,12 @@ Stop the server, put the new build in place, and start it again. It updates the
 database on start: back the database up first.
 
 Notes for each upgrade:
+
+- **December 2026 (owners, guests and webhooks on restricted pages):**
+  - One database migration, applied on start: restricted pages may also
+    require access to the restricted page above them (off for pages
+    restricted before).
+  - Webhooks no longer hear of pages their maker cannot open.
 
 - **December 2026 (admins, groups, restricted pages):**
   - Three database migrations, applied on start: the admin role, groups,

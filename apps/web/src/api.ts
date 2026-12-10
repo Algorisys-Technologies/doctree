@@ -73,6 +73,10 @@ export interface Permissions {
   /** The restricted page above whose list applies. */
   restricted_by: string | null;
   access: Grant[];
+  /** For a restricted page inside another restricted page: that page. */
+  outer: string | null;
+  /** People also need to be able to open `outer`. */
+  inherit: boolean;
   your_access: AccessLevel;
   can_manage: boolean;
 }
@@ -628,10 +632,11 @@ export class Session {
     pageId: string,
     restricted: boolean,
     access: Array<{ user_id?: string; group_id?: string; level: AccessLevel }>,
+    inherit?: boolean,
   ) {
     return this.authed<Permissions>(`/api/v1/workspaces/${workspaceId}/pages/${pageId}/permissions`, {
       method: "PUT",
-      body: JSON.stringify({ restricted, access }),
+      body: JSON.stringify({ restricted, access, inherit }),
     });
   }
 

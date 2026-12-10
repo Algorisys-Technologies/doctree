@@ -906,6 +906,32 @@ pub async fn scope(pool: &PgPool, workspace: Uuid, page: Uuid) -> sqlx::Result<O
     .await
 }
 
+/// Whether a restricted page also needs its readers to open the restricted
+/// page above it.
+pub async fn scope_inherits(pool: &PgPool, page: Uuid) -> sqlx::Result<bool> {
+    Ok(
+        sqlx::query_scalar::<_, bool>("SELECT inherit FROM page_scope WHERE page_id = $1")
+            .bind(page)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(false),
+    )
+}
+
+/// Set whether a restricted page also needs the restricted page above it.
+pub async fn set_scope_inherit(
+    tx: &mut Transaction<'_, Postgres>,
+    page: Uuid,
+    inherit: bool,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE page_scope SET inherit = $2 WHERE page_id = $1")
+        .bind(page)
+        .bind(inherit)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// The restricted page whose folder doc this is.
 pub async fn scope_of_folder(pool: &PgPool, folder: Uuid) -> sqlx::Result<Option<Scope>> {
     sqlx::query_as(
@@ -3138,9 +3164,10 @@ pub async fn restore_records(
     .rows_affected() as i64;
     out.restricted = sqlx::query(
         "INSERT INTO page_scope (page_id, workspace_id, folder_oid, parent_folder, parent_id,
-                                 position, created_by, created_at)
+                                 position, created_by, created_at, inherit)
          SELECT s.page_id, $2, s.folder_oid, s.parent_folder, s.parent_id, s.position,
-                (SELECT new FROM restore_map WHERE old = s.created_by), s.created_at
+                (SELECT new FROM restore_map WHERE old = s.created_by), s.created_at,
+                coalesce(s.inherit, false)
          FROM json_populate_recordset(null::page_scope, $1::json->'scopes') s
          WHERE s.folder_oid = ANY($3)
          ON CONFLICT DO NOTHING",

@@ -70,6 +70,11 @@ pub struct Permissions {
     pub restricted_by: Option<Uuid>,
     /// The list that applies (its own, or `restricted_by`'s). Empty: every member.
     pub access: Vec<Grant>,
+    /// For a restricted page inside another restricted page: that page.
+    pub outer: Option<Uuid>,
+    /// People also need to be able to open `outer` (and the levels of both
+    /// count: the lower one applies).
+    pub inherit: bool,
     /// What the caller may do with the page.
     pub your_access: AccessLevel,
     /// Whether the caller may change who may open it.
@@ -92,6 +97,10 @@ pub struct PermissionsChange {
     pub restricted: bool,
     #[serde(default)]
     pub access: Vec<GrantInput>,
+    /// With `restricted`: people also need to be able to open the restricted
+    /// page this one is inside, if any. Left out: unchanged (new: false).
+    #[serde(default)]
+    pub inherit: Option<bool>,
 }
 
 fn store<'a>(state: &'a AppState, workspace: Uuid, user: Uuid) -> Store<'a> {
@@ -209,11 +218,23 @@ pub async fn get(
         Some(s) => grants(&state, workspace, s).await?,
         None => Vec::new(),
     };
+    let db = state.db()?;
+    let (outer, inherit) = match doctree_db::scope(db, workspace, page).await? {
+        Some(own) => (
+            doctree_db::scope_of_folder(db, own.parent_folder)
+                .await?
+                .map(|s| s.page_id),
+            doctree_db::scope_inherits(db, page).await?,
+        ),
+        None => (None, false),
+    };
     Ok(Json(Permissions {
         page_id: page,
         restricted: scope == Some(page),
         restricted_by: scope.filter(|s| *s != page),
         access,
+        outer,
+        inherit,
         your_access: level,
         can_manage: !place.is_private()
             && may_manage(&state, workspace, caller.user, level).await?,
@@ -363,6 +384,9 @@ pub async fn set(
             let list = list_input(&state, workspace, user, &body.access).await?;
             let mut tx = db.begin().await?;
             doctree_db::set_scope_access(&mut tx, page, &list).await?;
+            if let Some(inherit) = body.inherit {
+                doctree_db::set_scope_inherit(&mut tx, page, inherit).await?;
+            }
             tx.commit().await?;
             crate::access::changed(&state, workspace);
             audit(
@@ -406,6 +430,9 @@ pub async fn set(
                     };
                     let mut tx = db.begin().await?;
                     doctree_db::create_scope(&mut tx, workspace, &s, &list, user).await?;
+                    if let Some(inherit) = body.inherit {
+                        doctree_db::set_scope_inherit(&mut tx, page, inherit).await?;
+                    }
                     tx.commit().await?;
                     s
                 }

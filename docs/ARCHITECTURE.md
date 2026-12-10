@@ -902,7 +902,9 @@ itself) carries `collab.scope_id`.
 their own and their groups' entries, else none. Only a page's own list
 counts, not its parents' lists: a restricted page under another one can be
 opened by someone who cannot open the outer one, and shows at the top of
-their tree.
+their tree. Unless it inherits (`page_scope.inherit`, "People also need
+access to …"): then `scope_level` also takes the outer restricted page's
+list (and on up while those inherit too), and the lowest level applies.
 
 - **Server** (`access.rs`, `api/permissions.rs`). Every read checks the
   level: sync attaches, the API's tree and pages, databases, comments and
